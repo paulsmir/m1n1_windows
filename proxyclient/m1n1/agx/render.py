@@ -550,7 +550,9 @@ class GPURenderer:
             wc_3d.struct_1.unk_36 = 0x0
             wc_3d.struct_1.unk_38 = 0x0
             wc_3d.struct_1.unk_3c = 0x1
-            wc_3d.struct_1.unk_40 = 0
+            # Renamed from unk_40 when helper support was documented.  A
+            # disabled helper still requires the serialized field to exist.
+            wc_3d.struct_1.helper_cfg = 0
             wc_3d.struct_1.unk_44_padding = bytes(0x9c)
 
         if not use_registers:
