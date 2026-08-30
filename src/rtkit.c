@@ -3,6 +3,7 @@
 #include "../config.h"
 
 #include "rtkit.h"
+#include "rtkit_deferred.h"
 #include "adt.h"
 #include "asc.h"
 #include "dart.h"
@@ -101,6 +102,7 @@ struct rtkit_dev {
     u32 syslog_cnt, syslog_size;
 
     bool crashed;
+    struct rtkit_deferred_queue deferred;
 };
 
 struct syslog_log {
@@ -162,6 +164,7 @@ rtkit_dev_t *rtkit_init(const char *name, asc_dev_t *asc, dart_dev_t *dart,
     rtk->iop_power = RTKIT_POWER_OFF;
     rtk->ap_power = RTKIT_POWER_OFF;
     rtk->dva_base = 0;
+    rtkit_deferred_init(&rtk->deferred);
 
     int iop_node = asc_get_iop_node(asc);
     ADT_GETPROP(adt, iop_node, "asc-dram-mask", &rtk->dva_base);
@@ -200,6 +203,28 @@ bool rtkit_try_send(rtkit_dev_t *rtk, const struct rtkit_message *msg)
     };
 
     return asc_try_send(rtk->asc, &asc_msg);
+}
+
+bool rtkit_try_reserve_send(rtkit_dev_t *rtk, const void *owner)
+{
+    return !rtk->crashed && asc_try_reserve_send(rtk->asc, owner);
+}
+
+bool rtkit_reserve_send(rtkit_dev_t *rtk, const void *owner, u32 delay_usec)
+{
+    return !rtk->crashed && asc_reserve_send(rtk->asc, owner, delay_usec);
+}
+
+bool rtkit_commit_reserved_send(rtkit_dev_t *rtk, const void *owner,
+                                const struct rtkit_message *msg)
+{
+    struct asc_message asc_msg = {.msg0 = msg->msg, .msg1 = msg->ep};
+    return asc_commit_reserved_send(rtk->asc, owner, &asc_msg);
+}
+
+bool rtkit_cancel_reserved_send(rtkit_dev_t *rtk, const void *owner)
+{
+    return asc_cancel_reserved_send(rtk->asc, owner);
 }
 
 bool rtkit_map(rtkit_dev_t *rtk, void *phys, size_t sz, u64 *dva)
@@ -389,10 +414,15 @@ bool rtkit_can_send(rtkit_dev_t *rtk)
 int rtkit_recv_one_quiet(rtkit_dev_t *rtk, struct rtkit_message *msg)
 {
     struct asc_message asc_msg;
+    struct rtkit_deferred_message deferred;
     u32 msgtype;
 
     if (rtk->crashed)
         return -1;
+    /* Do not consume another mailbox item if a system message is already
+     * waiting for the normal (potentially allocating/blocking) dispatcher. */
+    if (rtkit_deferred_full(&rtk->deferred))
+        return 0;
     if (!asc_recv(rtk->asc, &asc_msg))
         return 0;
     if (asc_msg.msg1 >= 0x100)
@@ -411,7 +441,7 @@ int rtkit_recv_one_quiet(rtkit_dev_t *rtk, struct rtkit_message *msg)
             else if (msgtype == MGMT_MSG_AP_PWR_STATE_ACK)
                 rtk->ap_power = FIELD_GET(MGMT_PWR_STATE, msg->msg);
             else
-                return -1;
+                goto defer_system;
             return 0;
 
         case RTKIT_EP_SYSLOG:
@@ -420,36 +450,57 @@ int rtkit_recv_one_quiet(rtkit_dev_t *rtk, struct rtkit_message *msg)
                 rtk->syslog_size = FIELD_GET(MSG_SYSLOG_INIT_ENTRYSIZE, msg->msg);
                 return 0;
             }
-            if (msgtype == MSG_SYSLOG_LOG)
-                return asc_try_send(rtk->asc, &asc_msg) ? 0 : -1;
-            return -1;
+            if (msgtype == MSG_SYSLOG_LOG) {
+                if (asc_try_send(rtk->asc, &asc_msg)) {
+                    return 0;
+                } else {
+                    goto defer_system;
+                }
+            }
+            goto defer_system;
 
         case RTKIT_EP_CRASHLOG:
-            rtk->crashed = true;
-            return -1;
+            goto defer_system;
 
         case RTKIT_EP_IOREPORT:
-            if (msgtype == 0x8 || msgtype == 0xc)
-                return asc_try_send(rtk->asc, &asc_msg) ? 0 : -1;
-            return -1;
+            if (msgtype == 0x8 || msgtype == 0xc) {
+                if (asc_try_send(rtk->asc, &asc_msg)) {
+                    return 0;
+                } else {
+                    goto defer_system;
+                }
+            }
+            goto defer_system;
 
         case RTKIT_EP_OSLOG:
-            return 0;
+            goto defer_system;
 
         default:
-            return -1;
+            goto defer_system;
     }
+
+defer_system:
+    deferred.ep = msg->ep;
+    deferred.msg = msg->msg;
+    return rtkit_deferred_push(&rtk->deferred, &deferred) ? 0 : -1;
 }
 
 int rtkit_recv(rtkit_dev_t *rtk, struct rtkit_message *msg)
 {
     struct asc_message asc_msg;
+    struct rtkit_deferred_message deferred;
     bool ok = true;
 
     if (rtk->crashed)
         return -1;
 
-    while (asc_recv(rtk->asc, &asc_msg)) {
+    while (true) {
+        if (rtkit_deferred_pop(&rtk->deferred, &deferred)) {
+            asc_msg.msg0 = deferred.msg;
+            asc_msg.msg1 = deferred.ep;
+        } else if (!asc_recv(rtk->asc, &asc_msg)) {
+            break;
+        }
         if (asc_msg.msg1 >= 0x100) {
             rtkit_printf("WARNING: received message for invalid endpoint %x >= 0x100\n",
                          asc_msg.msg1);

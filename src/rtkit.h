@@ -39,6 +39,11 @@ int rtkit_recv(rtkit_dev_t *rtk, struct rtkit_message *msg);
 int rtkit_recv_one_quiet(rtkit_dev_t *rtk, struct rtkit_message *msg);
 bool rtkit_send(rtkit_dev_t *rtk, const struct rtkit_message *msg);
 bool rtkit_try_send(rtkit_dev_t *rtk, const struct rtkit_message *msg);
+bool rtkit_try_reserve_send(rtkit_dev_t *rtk, const void *owner);
+bool rtkit_reserve_send(rtkit_dev_t *rtk, const void *owner, u32 delay_usec);
+bool rtkit_commit_reserved_send(rtkit_dev_t *rtk, const void *owner,
+                                const struct rtkit_message *msg);
+bool rtkit_cancel_reserved_send(rtkit_dev_t *rtk, const void *owner);
 
 bool rtkit_map(rtkit_dev_t *rtk, void *phys, size_t sz, u64 *dva);
 bool rtkit_unmap(rtkit_dev_t *rtk, u64 dva, size_t sz);

@@ -2,6 +2,8 @@
 
 #include "afk.h"
 #include "afk_command_internal.h"
+#include "afk_command_owner.h"
+#include "afk_deferred_message.h"
 #include "assert.h"
 #include "malloc.h"
 #include "string.h"
@@ -108,7 +110,9 @@ struct afk_epic_ep {
     u16 seq;
     u16 command_seq;
 
-    afk_epic_command_t *command;
+    struct afk_epic_command_owner command_owner;
+    struct afk_deferred_message deferred;
+    void *deferred_storage;
 
     u32 num_channels;
 
@@ -325,8 +329,10 @@ static int afk_epic_tx_mode(afk_epic_ep_t *epic, u32 channel, u32 type, void *da
             goto buffer_full;
     }
 
-    if (nonblocking && !rtkit_can_send(epic->afk->rtk))
-        return AFK_EPIC_COMMAND_BUSY;
+    bool reserved = nonblocking ? rtkit_try_reserve_send(epic->afk->rtk, epic) :
+                                  rtkit_reserve_send(epic->afk->rtk, epic, 200000);
+    if (!reserved)
+        return nonblocking ? AFK_EPIC_COMMAND_BUSY : -1;
 
     hdr->magic = QE_MAGIC;
     hdr->channel = channel;
@@ -357,8 +363,7 @@ static int afk_epic_tx_mode(afk_epic_ep_t *epic, u32 channel, u32 type, void *da
         FIELD_PREP(RBEP_TYPE, RBEP_SEND) | FIELD_PREP(SEND_WPTR, wptr),
     };
 
-    bool sent =
-        nonblocking ? rtkit_try_send(epic->afk->rtk, &msg) : rtkit_send(epic->afk->rtk, &msg);
+    bool sent = rtkit_commit_reserved_send(epic->afk->rtk, epic, &msg);
     if (!sent) {
         if (!quiet)
             printf("EPIC: failed to send TX WPTR message\n");
@@ -404,6 +409,11 @@ int afk_epic_work(afk_epic_t *afk, int endpoint)
     while (i < 0x10) {
         afk_epic_ep_t *cur = afk->endpoint[i++];
         if (cur) {
+            if (cur->deferred.valid) {
+                int ret = afk_epic_dispatch_deferred(cur);
+                if (ret < 0)
+                    return ret;
+            }
             struct afk_rb *rb = &cur->rx;
             if (rb->hdr->rptr != rb->hdr->wptr) {
                 if (cur->ep == endpoint) {
@@ -519,22 +529,25 @@ static int afk_epic_handle_std_service(afk_epic_ep_t *epic, int channel, u8 cate
 
 int afk_epic_command_backend_claim(afk_epic_ep_t *epic, afk_epic_command_t *command)
 {
-    afk_epic_command_t *expected = NULL;
-
-    if (!__atomic_compare_exchange_n(&epic->command, &expected, command, false, __ATOMIC_ACQ_REL,
-                                     __ATOMIC_RELAXED))
-        return AFK_EPIC_COMMAND_BUSY;
-
-    return 0;
+    return afk_epic_command_owner_claim(&epic->command_owner, command);
 }
 
 void afk_epic_command_backend_release(afk_epic_ep_t *epic, afk_epic_command_t *command)
 {
-    afk_epic_command_t *expected = command;
-
-    bool released = __atomic_compare_exchange_n(&epic->command, &expected, NULL, false,
-                                                __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+    bool released = afk_epic_command_owner_release(&epic->command_owner, command);
     assert(released);
+}
+
+void afk_epic_command_backend_poison(afk_epic_ep_t *epic, afk_epic_command_t *command)
+{
+    struct afk_epic_command_identity identity = {
+        .channel = command->channel,
+        .sub_type = command->sub_type,
+        .sequence = command->sequence,
+    };
+
+    bool poisoned = afk_epic_command_owner_poison(&epic->command_owner, command, &identity);
+    assert(poisoned);
 }
 
 int afk_epic_command_backend_submit(afk_epic_ep_t *epic, u32 channel, u16 sub_type,
@@ -618,8 +631,11 @@ int afk_epic_command_backend_poll_one(afk_epic_ep_t *epic, struct afk_epic_comma
     if (ret < 0)
         return ret;
     if (rmsg->size < sizeof(*hdr) + sizeof(*sub)) {
+        if (!afk_deferred_message_store(&epic->deferred, rmsg->channel, rmsg->type,
+                                        rmsg->data, rmsg->size))
+            return 0;
         afk_epic_rx_ack(epic);
-        return AFK_EPIC_COMMAND_INVALID;
+        return 0;
     }
 
     memset(reply, 0, sizeof(*reply));
@@ -631,8 +647,13 @@ int afk_epic_command_backend_poll_one(afk_epic_ep_t *epic, struct afk_epic_comma
     reply->sub_type = sub->type;
     reply->sequence = sub->seq;
 
-    if (rmsg->type != TYPE_REPLY || sub->category != CAT_REPLY)
-        return 1;
+    if (rmsg->type != TYPE_REPLY || sub->category != CAT_REPLY) {
+        if (!afk_deferred_message_store(&epic->deferred, rmsg->channel, rmsg->type,
+                                        rmsg->data, rmsg->size))
+            return 0;
+        afk_epic_rx_ack(epic);
+        return 0;
+    }
     if (rmsg->size < min_reply_size || sub->length < sizeof(*rcmd) ||
         sub->length > rmsg->size - sizeof(*hdr) - sizeof(*sub)) {
         afk_epic_rx_ack(epic);
@@ -654,6 +675,49 @@ void afk_epic_command_backend_consume(afk_epic_ep_t *epic)
 void afk_epic_command_backend_copy_reply(afk_epic_ep_t *epic, void *rxbuf, size_t rxsize)
 {
     memcpy(rxbuf, epic->rxbuf.bfr, rxsize);
+}
+
+int afk_epic_command_reap(afk_epic_ep_t *epic)
+{
+    struct afk_epic_command_reply reply;
+    int ret;
+
+    if (!epic || !afk_epic_command_owner_is_poisoned(&epic->command_owner))
+        return 1;
+    ret = afk_epic_command_backend_poll_one(epic, &reply);
+    if (ret <= 0)
+        return ret;
+    afk_epic_command_backend_consume(epic);
+    return afk_epic_command_owner_retire_poison(&epic->command_owner, &reply) ? 1 : 0;
+}
+
+int afk_epic_dispatch_deferred(afk_epic_ep_t *epic)
+{
+    struct afk_deferred_view view;
+    struct epic_hdr *hdr;
+    struct epic_sub_hdr *sub;
+    int ret = 0;
+
+    if (!epic || !afk_deferred_message_take(&epic->deferred, &view))
+        return 0;
+    if (view.size < sizeof(*hdr) + sizeof(*sub)) {
+        ret = AFK_EPIC_COMMAND_INVALID;
+        goto out;
+    }
+    hdr = (void *)view.data;
+    sub = (void *)(hdr + 1);
+    if (sub->category == CAT_NOTIFY && sub->type == SUBTYPE_STD_SERVICE) {
+        size_t header_size = sizeof(*hdr) + sizeof(*sub);
+        ret = afk_epic_handle_std_service(epic, view.channel, sub->category, sub->seq,
+                                          (void *)view.data + header_size,
+                                          view.size - header_size);
+    } else {
+        dprintf("EPIC[0x%02x]: deferred message ch=%u type=%u cat=%x sub=%x\n", epic->ep,
+                view.channel, view.type, sub->category, sub->type);
+    }
+out:
+    afk_deferred_message_release(&epic->deferred);
+    return ret;
 }
 
 #define AFK_EPIC_COMMAND_TIMEOUT_USEC 500000
@@ -722,6 +786,7 @@ afk_epic_ep_t *afk_epic_start_ep(afk_epic_t *afk, int endpoint, const afk_epic_s
     epic->ep = endpoint;
     epic->afk = afk;
     epic->ops = ops;
+    afk_epic_command_owner_init(&epic->command_owner);
     afk->endpoint[endpoint - 0x20] = epic;
 
     if (notify)
@@ -746,9 +811,15 @@ afk_epic_ep_t *afk_epic_start_ep(afk_epic_t *afk, int endpoint, const afk_epic_s
             printf("EPIC: received unexpected message during init\n");
     }
 
+    epic->deferred_storage = calloc(1, epic->rx.bufsz);
+    if (!epic->deferred_storage)
+        goto err;
+    afk_deferred_message_init(&epic->deferred, epic->deferred_storage, epic->rx.bufsz);
+
     return epic;
 
 err:
+    free(epic->deferred_storage);
     afk->endpoint[endpoint - 0x20] = NULL;
     free(epic);
     return NULL;
@@ -765,9 +836,11 @@ int afk_epic_shutdown_ep(afk_epic_ep_t *epic)
     while (epic->started) {
         int ret = afk_epic_poll(epic->afk, epic->ep, true);
         if (ret < 0)
-            break;
+            return ret;
     }
 
+    afk_epic_command_owner_reset(&epic->command_owner);
+    free(epic->deferred_storage);
     rtkit_free_buffer(epic->afk->rtk, &epic->buf);
     rtkit_free_buffer(epic->afk->rtk, &epic->rxbuf);
     rtkit_free_buffer(epic->afk->rtk, &epic->txbuf);

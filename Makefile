@@ -110,8 +110,11 @@ OBJECTS := \
 	adt.o \
 	afk.o \
 	afk_command.o \
+	afk_command_owner.o \
+	afk_deferred_message.o \
 	aic.o \
 	asc.o \
+	asc_tx_gate.o \
 	bootlogo_48.o bootlogo_128.o bootlogo_256.o \
 	boot_options.o \
 	chainload.o \
@@ -163,6 +166,7 @@ OBJECTS := \
 	proxy_boot_identity.o \
 	ringbuffer.o \
 	rtkit.o \
+	rtkit_deferred.o \
 	sart.o \
 	sep.o \
 	sio.o \

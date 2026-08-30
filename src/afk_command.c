@@ -12,6 +12,13 @@ static void afk_epic_command_finish(afk_epic_command_t *command, enum afk_epic_c
     afk_epic_command_backend_release(command->epic, command);
 }
 
+static void afk_epic_command_timeout(afk_epic_command_t *command)
+{
+    command->state = AFK_EPIC_COMMAND_STATE_TIMED_OUT;
+    command->result = AFK_EPIC_COMMAND_TIMEOUT;
+    afk_epic_command_backend_poison(command->epic, command);
+}
+
 void afk_epic_command_init(afk_epic_command_t *command)
 {
     if (command)
@@ -86,8 +93,7 @@ enum afk_epic_command_poll_result afk_epic_command_poll(afk_epic_command_t *comm
     }
 
     if ((int64_t)(now - command->deadline) >= 0) {
-        afk_epic_command_finish(command, AFK_EPIC_COMMAND_STATE_TIMED_OUT,
-                                AFK_EPIC_COMMAND_TIMEOUT);
+        afk_epic_command_timeout(command);
         return AFK_EPIC_COMMAND_TIMED_OUT;
     }
 

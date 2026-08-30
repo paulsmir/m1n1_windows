@@ -16,6 +16,7 @@ static struct afk_epic_ep endpoint;
 static afk_epic_command_t *claimed;
 static int claim_count;
 static int release_count;
+static int poison_count;
 static int submit_count;
 static int poll_count;
 static int consume_count;
@@ -31,6 +32,7 @@ static void reset_backend(void)
     claimed = NULL;
     claim_count = 0;
     release_count = 0;
+    poison_count = 0;
     submit_count = 0;
     poll_count = 0;
     consume_count = 0;
@@ -56,6 +58,14 @@ void afk_epic_command_backend_release(afk_epic_ep_t *epic, afk_epic_command_t *c
     assert(epic == &endpoint);
     assert(claimed == command);
     release_count++;
+    claimed = NULL;
+}
+
+void afk_epic_command_backend_poison(afk_epic_ep_t *epic, afk_epic_command_t *command)
+{
+    assert(epic == &endpoint);
+    assert(claimed == command);
+    poison_count++;
     claimed = NULL;
 }
 
@@ -245,7 +255,8 @@ static void test_deadline_is_bounded_and_inclusive(void)
     assert(afk_epic_command_poll(&command, 100) == AFK_EPIC_COMMAND_TIMED_OUT);
     assert(afk_epic_command_poll(&command, 101) == AFK_EPIC_COMMAND_TIMED_OUT);
     assert(poll_count == 1);
-    assert(release_count == 1);
+    assert(release_count == 0);
+    assert(poison_count == 1);
     assert(afk_epic_command_result(&command) == AFK_EPIC_COMMAND_TIMEOUT);
 }
 

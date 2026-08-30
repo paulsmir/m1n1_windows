@@ -8,6 +8,9 @@ cc=${CC:-cc}
 
 all_tests="
 afk_command_test
+afk_command_owner_test
+afk_deferred_message_test
+asc_tx_gate_test
 boot_options_test
 chainload_layout_test
 hv_assisted_layout_test
@@ -57,6 +60,7 @@ hv_vgic_redist_test
 hv_xhci_handoff_test
 iodev_console_backpressure_test
 ringbuffer_test
+rtkit_deferred_test
 uartproxy_event_test
 usb_dwc3_bulk_state_test
 "
@@ -72,6 +76,15 @@ for name in "$@"; do
     case "$name" in
         afk_command_test)
             sources="$sources src/afk_command.c"
+            ;;
+        afk_command_owner_test)
+            sources="$sources src/afk_command_owner.c"
+            ;;
+        afk_deferred_message_test)
+            sources="$sources src/afk_deferred_message.c"
+            ;;
+        asc_tx_gate_test)
+            sources="$sources src/asc_tx_gate.c"
             ;;
         boot_options_test)
             definitions="-DBOOT_OPTIONS_HOST_TEST"
@@ -240,6 +253,9 @@ for name in "$@"; do
         ringbuffer_test)
             definitions="-DRINGBUFFER_HOST_TEST"
             sources="$sources src/ringbuffer.c"
+            ;;
+        rtkit_deferred_test)
+            sources="$sources src/rtkit_deferred.c"
             ;;
         uartproxy_event_test)
             definitions="-DUARTPROXY_EVENT_HOST_TEST"

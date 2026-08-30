@@ -27,6 +27,12 @@ struct afk_epic_command_reply {
 
 int afk_epic_command_backend_claim(afk_epic_ep_t *epic, afk_epic_command_t *command);
 void afk_epic_command_backend_release(afk_epic_ep_t *epic, afk_epic_command_t *command);
+/*
+ * Preserve endpoint/DMA ownership after a submitted command times out.  The
+ * backend must retain the command identity independently of caller storage
+ * until the matching late reply is drained or the endpoint is reset.
+ */
+void afk_epic_command_backend_poison(afk_epic_ep_t *epic, afk_epic_command_t *command);
 int afk_epic_command_backend_submit(afk_epic_ep_t *epic, uint32_t channel, uint16_t sub_type,
                                     const void *txbuf, size_t txsize, size_t rxsize,
                                     uint16_t *sequence);
