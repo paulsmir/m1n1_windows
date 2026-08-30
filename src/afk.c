@@ -314,6 +314,14 @@ static int afk_epic_tx_mode(afk_epic_ep_t *epic, u32 channel, u32 type, void *da
 {
     struct afk_rb *rb = &epic->tx;
 
+    /* Serialize the entire TX-ring transaction.  Reserving only before the
+     * ASC doorbell is too late: concurrent senders could both select and
+     * populate the same ring slot from an identical stale wptr. */
+    bool reserved = nonblocking ? rtkit_try_reserve_send(epic->afk->rtk, epic) :
+                                  rtkit_reserve_send(epic->afk->rtk, epic, 200000);
+    if (!reserved)
+        return nonblocking ? AFK_EPIC_COMMAND_BUSY : -1;
+
     u32 rptr = rb->hdr->rptr;
     u32 wptr = rb->hdr->wptr;
     struct afk_qe *hdr = rb->buf + wptr;
@@ -328,11 +336,6 @@ static int afk_epic_tx_mode(afk_epic_ep_t *epic, u32 channel, u32 type, void *da
         if (!fits_above_wptr && buf_advance >= rptr)
             goto buffer_full;
     }
-
-    bool reserved = nonblocking ? rtkit_try_reserve_send(epic->afk->rtk, epic) :
-                                  rtkit_reserve_send(epic->afk->rtk, epic, 200000);
-    if (!reserved)
-        return nonblocking ? AFK_EPIC_COMMAND_BUSY : -1;
 
     hdr->magic = QE_MAGIC;
     hdr->channel = channel;
@@ -373,6 +376,7 @@ static int afk_epic_tx_mode(afk_epic_ep_t *epic, u32 channel, u32 type, void *da
     return 1;
 
 buffer_full:
+    assert(rtkit_cancel_reserved_send(epic->afk->rtk, epic));
     if (!quiet)
         printf("EPIC: TX ring buffer is full\n");
     return quiet ? AFK_EPIC_COMMAND_BUSY : -1;
