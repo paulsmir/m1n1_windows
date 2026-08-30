@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "afk.h"
+#include "afk_command_internal.h"
 #include "assert.h"
 #include "malloc.h"
 #include "string.h"
@@ -105,6 +106,9 @@ struct afk_epic_ep {
 
     bool started;
     u16 seq;
+    u16 command_seq;
+
+    afk_epic_command_t *command;
 
     u32 num_channels;
 
@@ -268,14 +272,15 @@ static int afk_epic_poll(afk_epic_t *afk, int endpoint, bool block)
     return 0;
 }
 
-static int afk_epic_rx(afk_epic_ep_t *epic, struct afk_qe **qe)
+static int afk_epic_rx_mode(afk_epic_ep_t *epic, struct afk_qe **qe, bool quiet)
 {
     struct afk_rb *rb = &epic->rx;
     u32 rptr = rb->hdr->rptr;
     struct afk_qe *hdr = rb->buf + rptr;
 
     if (hdr->magic != QE_MAGIC) {
-        printf("EPIC: bad queue entry magic!\n");
+        if (!quiet)
+            printf("EPIC: bad queue entry magic!\n");
         return -1;
     }
 
@@ -283,7 +288,8 @@ static int afk_epic_rx(afk_epic_ep_t *epic, struct afk_qe **qe)
         rptr = 0;
         hdr = rb->buf + rptr;
         if (hdr->magic != QE_MAGIC) {
-            printf("EPIC: bad queue entry magic!\n");
+            if (!quiet)
+                printf("EPIC: bad queue entry magic!\n");
             return -1;
         }
         rb->hdr->rptr = rptr;
@@ -294,7 +300,13 @@ static int afk_epic_rx(afk_epic_ep_t *epic, struct afk_qe **qe)
     return 1;
 }
 
-static int afk_epic_tx(afk_epic_ep_t *epic, u32 channel, u32 type, void *data, size_t size)
+static int afk_epic_rx(afk_epic_ep_t *epic, struct afk_qe **qe)
+{
+    return afk_epic_rx_mode(epic, qe, false);
+}
+
+static int afk_epic_tx_mode(afk_epic_ep_t *epic, u32 channel, u32 type, void *data, size_t size,
+                            bool nonblocking, bool quiet)
 {
     struct afk_rb *rb = &epic->tx;
 
@@ -312,6 +324,9 @@ static int afk_epic_tx(afk_epic_ep_t *epic, u32 channel, u32 type, void *data, s
         if (!fits_above_wptr && buf_advance >= rptr)
             goto buffer_full;
     }
+
+    if (nonblocking && !rtkit_can_send(epic->afk->rtk))
+        return AFK_EPIC_COMMAND_BUSY;
 
     hdr->magic = QE_MAGIC;
     hdr->channel = channel;
@@ -342,16 +357,25 @@ static int afk_epic_tx(afk_epic_ep_t *epic, u32 channel, u32 type, void *data, s
         FIELD_PREP(RBEP_TYPE, RBEP_SEND) | FIELD_PREP(SEND_WPTR, wptr),
     };
 
-    if (!rtkit_send(epic->afk->rtk, &msg)) {
-        printf("EPIC: failed to send TX WPTR message\n");
+    bool sent =
+        nonblocking ? rtkit_try_send(epic->afk->rtk, &msg) : rtkit_send(epic->afk->rtk, &msg);
+    if (!sent) {
+        if (!quiet)
+            printf("EPIC: failed to send TX WPTR message\n");
         return -1;
     }
 
     return 1;
 
 buffer_full:
-    printf("EPIC: TX ring buffer is full\n");
-    return -1;
+    if (!quiet)
+        printf("EPIC: TX ring buffer is full\n");
+    return quiet ? AFK_EPIC_COMMAND_BUSY : -1;
+}
+
+static int afk_epic_tx(afk_epic_ep_t *epic, u32 channel, u32 type, void *data, size_t size)
+{
+    return afk_epic_tx_mode(epic, channel, type, data, size, false, false);
 }
 
 static void afk_epic_rx_ack(afk_epic_ep_t *epic)
@@ -493,8 +517,28 @@ static int afk_epic_handle_std_service(afk_epic_ep_t *epic, int channel, u8 cate
     return -1;
 }
 
-int afk_epic_command(afk_epic_ep_t *epic, int channel, u16 sub_type, void *txbuf, size_t txsize,
-                     void *rxbuf, size_t *rxsize)
+int afk_epic_command_backend_claim(afk_epic_ep_t *epic, afk_epic_command_t *command)
+{
+    afk_epic_command_t *expected = NULL;
+
+    if (!__atomic_compare_exchange_n(&epic->command, &expected, command, false, __ATOMIC_ACQ_REL,
+                                     __ATOMIC_RELAXED))
+        return AFK_EPIC_COMMAND_BUSY;
+
+    return 0;
+}
+
+void afk_epic_command_backend_release(afk_epic_ep_t *epic, afk_epic_command_t *command)
+{
+    afk_epic_command_t *expected = command;
+
+    bool released = __atomic_compare_exchange_n(&epic->command, &expected, NULL, false,
+                                                __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+    assert(released);
+}
+
+int afk_epic_command_backend_submit(afk_epic_ep_t *epic, u32 channel, u16 sub_type,
+                                    const void *txbuf, size_t txsize, size_t rxsize, u16 *sequence)
 {
     struct {
         struct epic_hdr hdr;
@@ -502,8 +546,8 @@ int afk_epic_command(afk_epic_ep_t *epic, int channel, u16 sub_type, void *txbuf
         struct epic_cmd cmd;
     } PACKED msg;
 
-    assert(txsize <= epic->txbuf.sz);
-    assert(!rxsize || *rxsize <= epic->rxbuf.sz);
+    if (txsize > epic->txbuf.sz || rxsize > epic->rxbuf.sz)
+        return AFK_EPIC_COMMAND_OVERFLOW;
 
     memset(&msg, 0, sizeof(msg));
 
@@ -513,79 +557,128 @@ int afk_epic_command(afk_epic_ep_t *epic, int channel, u16 sub_type, void *txbuf
     msg.sub.version = 4;
     msg.sub.category = CAT_COMMAND;
     msg.sub.type = sub_type;
-    msg.sub.seq = 0;
+    msg.sub.seq = epic->command_seq++;
     msg.cmd.txbuf = epic->txbuf.dva;
     msg.cmd.txlen = txsize;
     msg.cmd.rxbuf = epic->rxbuf.dva;
-    msg.cmd.rxlen = rxsize ? *rxsize : 0;
+    msg.cmd.rxlen = rxsize;
 
-    memcpy(epic->txbuf.bfr, txbuf, txsize);
+    if (txsize)
+        memcpy(epic->txbuf.bfr, txbuf, txsize);
 
-    int ret = afk_epic_tx(epic, channel, TYPE_COMMAND, &msg, sizeof msg);
-    if (ret < 0) {
-        printf("EPIC: failed to transmit command\n");
+    int ret = afk_epic_tx_mode(epic, channel, TYPE_COMMAND, &msg, sizeof msg, true, true);
+    if (ret < 0)
         return ret;
+
+    *sequence = msg.sub.seq;
+    return 0;
+}
+
+static int afk_epic_command_transport_step(afk_epic_ep_t *epic)
+{
+    struct rtkit_message msg;
+    int ret;
+
+    if (!rtkit_can_recv(epic->afk->rtk))
+        return 0;
+
+    ret = rtkit_recv_one_quiet(epic->afk->rtk, &msg);
+    if (ret <= 0)
+        return ret;
+
+    if (msg.ep < 0x20 || msg.ep >= 0x30)
+        return 0;
+
+    afk_epic_ep_t *target = epic->afk->endpoint[msg.ep - 0x20];
+    if (!target || FIELD_GET(RBEP_TYPE, msg.msg) != RBEP_RECV)
+        return 0;
+
+    dma_rmb();
+    return target == epic && epic->rx.hdr->rptr != epic->rx.hdr->wptr;
+}
+
+int afk_epic_command_backend_poll_one(afk_epic_ep_t *epic, struct afk_epic_command_reply *reply)
+{
+    struct afk_qe *rmsg;
+    struct epic_hdr *hdr;
+    struct epic_sub_hdr *sub;
+    struct epic_cmd *rcmd;
+    size_t min_reply_size = sizeof(*hdr) + sizeof(*sub) + sizeof(*rcmd);
+    int ret;
+
+    if (epic->rx.hdr->rptr == epic->rx.hdr->wptr) {
+        ret = afk_epic_command_transport_step(epic);
+        if (ret < 0)
+            return ret;
+        if (epic->rx.hdr->rptr == epic->rx.hdr->wptr)
+            return 0;
     }
 
-    struct afk_qe *rmsg;
-    struct epic_cmd *rcmd;
+    ret = afk_epic_rx_mode(epic, &rmsg, true);
+    if (ret < 0)
+        return ret;
+    if (rmsg->size < sizeof(*hdr) + sizeof(*sub)) {
+        afk_epic_rx_ack(epic);
+        return AFK_EPIC_COMMAND_INVALID;
+    }
+
+    memset(reply, 0, sizeof(*reply));
+    hdr = (void *)(rmsg + 1);
+    sub = (void *)(hdr + 1);
+    reply->channel = rmsg->channel;
+    reply->type = rmsg->type;
+    reply->category = sub->category;
+    reply->sub_type = sub->type;
+    reply->sequence = sub->seq;
+
+    if (rmsg->type != TYPE_REPLY || sub->category != CAT_REPLY)
+        return 1;
+    if (rmsg->size < min_reply_size || sub->length < sizeof(*rcmd) ||
+        sub->length > rmsg->size - sizeof(*hdr) - sizeof(*sub)) {
+        afk_epic_rx_ack(epic);
+        return AFK_EPIC_COMMAND_INVALID;
+    }
+
+    rcmd = (void *)(sub + 1);
+    reply->retcode = rcmd->retcode;
+    reply->rxlen = rcmd->rxlen;
+    reply->rxbuf_matches = rcmd->rxbuf == epic->rxbuf.dva;
+    return 1;
+}
+
+void afk_epic_command_backend_consume(afk_epic_ep_t *epic)
+{
+    afk_epic_rx_ack(epic);
+}
+
+void afk_epic_command_backend_copy_reply(afk_epic_ep_t *epic, void *rxbuf, size_t rxsize)
+{
+    memcpy(rxbuf, epic->rxbuf.bfr, rxsize);
+}
+
+#define AFK_EPIC_COMMAND_TIMEOUT_USEC 500000
+
+int afk_epic_command(afk_epic_ep_t *epic, int channel, u16 sub_type, void *txbuf, size_t txsize,
+                     void *rxbuf, size_t *rxsize)
+{
+    afk_epic_command_t command;
+    size_t rx_capacity = rxsize ? *rxsize : 0;
+    int ret;
+
+    afk_epic_command_init(&command);
+    ret = afk_epic_command_submit(&command, epic, channel, sub_type, txbuf, txsize, rxbuf,
+                                  rx_capacity, timeout_calculate(AFK_EPIC_COMMAND_TIMEOUT_USEC));
+    if (ret)
+        return ret;
 
     while (true) {
-        ret = afk_epic_work(epic->afk, epic->ep);
-        if (ret < 0)
-            return ret;
-        else if (ret != EPIC_DATA_READY)
+        enum afk_epic_command_poll_result poll = afk_epic_command_poll(&command, get_ticks());
+        if (poll == AFK_EPIC_COMMAND_PENDING)
             continue;
-        // will not block
-        ret = afk_epic_rx(epic, &rmsg);
-        if (ret < 0)
-            return ret;
-
-        if (rmsg->type != TYPE_REPLY && rmsg->type != TYPE_NOTIFY) {
-            printf("EPIC: got unexpected message type %d during command\n", rmsg->type);
-            afk_epic_rx_ack(epic);
-            continue;
-        }
-
-        struct epic_hdr *hdr = (void *)(rmsg + 1);
-        struct epic_sub_hdr *sub = (void *)(hdr + 1);
-
-        if (sub->category == CAT_NOTIFY && sub->type == SUBTYPE_STD_SERVICE) {
-            void *payload = rmsg->data + sizeof(struct epic_hdr) + sizeof(struct epic_sub_hdr);
-            size_t payload_size =
-                rmsg->size - sizeof(struct epic_hdr) - sizeof(struct epic_sub_hdr);
-            afk_epic_rx_ack(epic);
-            afk_epic_handle_std_service(epic, channel, sub->category, sub->seq, payload,
-                                        payload_size);
-            continue;
-        } else if (sub->category != CAT_REPLY || sub->type != sub_type) {
-            printf("EPIC: got unexpected message %02x:%04x during command\n", sub->category,
-                   sub->type);
-            afk_epic_rx_ack(epic);
-            continue;
-        }
-
-        rcmd = (void *)(sub + 1);
-        break;
+        if (poll == AFK_EPIC_COMMAND_COMPLETE && rxsize)
+            *rxsize = afk_epic_command_reply_size(&command);
+        return afk_epic_command_result(&command);
     }
-
-    if (rcmd->retcode != 0) {
-        printf("EPIC: IOP returned 0x%x\n", rcmd->retcode);
-        afk_epic_rx_ack(epic);
-        return rcmd->retcode; // should be negative already
-    }
-
-    if (rxsize) {
-        assert(*rxsize >= rcmd->rxlen);
-        *rxsize = rcmd->rxlen;
-
-        if (*rxsize && rcmd->rxbuf)
-            memcpy(rxbuf, epic->rxbuf.bfr, *rxsize);
-    }
-
-    afk_epic_rx_ack(epic);
-
-    return 0;
 }
 
 static void afk_epic_notify_handler(afk_epic_ep_t *epic)

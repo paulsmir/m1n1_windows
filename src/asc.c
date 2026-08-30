@@ -115,6 +115,22 @@ bool asc_can_send(asc_dev_t *asc)
     return !(read32(asc->base + ASC_MBOX_A2I_CONTROL) & ASC_MBOX_CONTROL_FULL);
 }
 
+static void asc_send_unchecked(asc_dev_t *asc, const struct asc_message *msg)
+{
+    dma_wmb();
+    write64(asc->base + ASC_MBOX_A2I_SEND0, msg->msg0);
+    write64(asc->base + ASC_MBOX_A2I_SEND1, msg->msg1);
+}
+
+bool asc_try_send(asc_dev_t *asc, const struct asc_message *msg)
+{
+    if (!asc_can_send(asc))
+        return false;
+
+    asc_send_unchecked(asc, msg);
+    return true;
+}
+
 bool asc_send(asc_dev_t *asc, const struct asc_message *msg)
 {
     if (poll32(asc->base + ASC_MBOX_A2I_CONTROL, ASC_MBOX_CONTROL_FULL, 0, 200000)) {
@@ -122,10 +138,6 @@ bool asc_send(asc_dev_t *asc, const struct asc_message *msg)
         return false;
     }
 
-    dma_wmb();
-    write64(asc->base + ASC_MBOX_A2I_SEND0, msg->msg0);
-    write64(asc->base + ASC_MBOX_A2I_SEND1, msg->msg1);
-
-    // printf("sent msg: %lx %x\n", msg->msg0, msg->msg1);
+    asc_send_unchecked(asc, msg);
     return true;
 }

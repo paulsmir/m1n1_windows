@@ -109,6 +109,7 @@ DCP_OBJECTS := $(patsubst %,dcp/%, \
 OBJECTS := \
 	adt.o \
 	afk.o \
+	afk_command.o \
 	aic.o \
 	asc.o \
 	bootlogo_48.o bootlogo_128.o bootlogo_256.o \

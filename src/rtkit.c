@@ -192,6 +192,16 @@ bool rtkit_send(rtkit_dev_t *rtk, const struct rtkit_message *msg)
     return asc_send(rtk->asc, &asc_msg);
 }
 
+bool rtkit_try_send(rtkit_dev_t *rtk, const struct rtkit_message *msg)
+{
+    struct asc_message asc_msg = {
+        .msg0 = msg->msg,
+        .msg1 = msg->ep,
+    };
+
+    return asc_try_send(rtk->asc, &asc_msg);
+}
+
 bool rtkit_map(rtkit_dev_t *rtk, void *phys, size_t sz, u64 *dva)
 {
     sz = ALIGN_UP(sz, 16384);
@@ -366,6 +376,69 @@ bool rtkit_can_recv(rtkit_dev_t *rtk)
         return false;
 
     return asc_can_recv(rtk->asc);
+}
+
+bool rtkit_can_send(rtkit_dev_t *rtk)
+{
+    if (rtk->crashed)
+        return false;
+
+    return asc_can_send(rtk->asc);
+}
+
+int rtkit_recv_one_quiet(rtkit_dev_t *rtk, struct rtkit_message *msg)
+{
+    struct asc_message asc_msg;
+    u32 msgtype;
+
+    if (rtk->crashed)
+        return -1;
+    if (!asc_recv(rtk->asc, &asc_msg))
+        return 0;
+    if (asc_msg.msg1 >= 0x100)
+        return -1;
+
+    msg->msg = asc_msg.msg0;
+    msg->ep = (u8)asc_msg.msg1;
+    if (msg->ep >= 0x20)
+        return 1;
+
+    msgtype = FIELD_GET(MGMT_TYPE, msg->msg);
+    switch (msg->ep) {
+        case RTKIT_EP_MGMT:
+            if (msgtype == MGMT_MSG_IOP_PWR_STATE_ACK)
+                rtk->iop_power = FIELD_GET(MGMT_PWR_STATE, msg->msg);
+            else if (msgtype == MGMT_MSG_AP_PWR_STATE_ACK)
+                rtk->ap_power = FIELD_GET(MGMT_PWR_STATE, msg->msg);
+            else
+                return -1;
+            return 0;
+
+        case RTKIT_EP_SYSLOG:
+            if (msgtype == MSG_SYSLOG_INIT) {
+                rtk->syslog_cnt = FIELD_GET(MSG_SYSLOG_INIT_COUNT, msg->msg);
+                rtk->syslog_size = FIELD_GET(MSG_SYSLOG_INIT_ENTRYSIZE, msg->msg);
+                return 0;
+            }
+            if (msgtype == MSG_SYSLOG_LOG)
+                return asc_try_send(rtk->asc, &asc_msg) ? 0 : -1;
+            return -1;
+
+        case RTKIT_EP_CRASHLOG:
+            rtk->crashed = true;
+            return -1;
+
+        case RTKIT_EP_IOREPORT:
+            if (msgtype == 0x8 || msgtype == 0xc)
+                return asc_try_send(rtk->asc, &asc_msg) ? 0 : -1;
+            return -1;
+
+        case RTKIT_EP_OSLOG:
+            return 0;
+
+        default:
+            return -1;
+    }
 }
 
 int rtkit_recv(rtkit_dev_t *rtk, struct rtkit_message *msg)

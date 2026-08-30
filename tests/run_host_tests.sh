@@ -7,6 +7,7 @@ trap 'rm -rf "$build_dir"' EXIT HUP INT TERM
 cc=${CC:-cc}
 
 all_tests="
+afk_command_test
 boot_options_test
 chainload_layout_test
 hv_assisted_layout_test
@@ -69,6 +70,9 @@ for name in "$@"; do
     definitions=""
     sources="tests/$name.c"
     case "$name" in
+        afk_command_test)
+            sources="$sources src/afk_command.c"
+            ;;
         boot_options_test)
             definitions="-DBOOT_OPTIONS_HOST_TEST"
             sources="$sources src/boot_options.c"
