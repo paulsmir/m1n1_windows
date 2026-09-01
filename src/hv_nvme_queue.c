@@ -89,8 +89,10 @@ void vnvme_intx_delivery_mark_injected(struct vnvme_intx_delivery *delivery)
 
 void vnvme_intx_delivery_eoi(struct vnvme_intx_delivery *delivery)
 {
-    if (delivery)
+    if (delivery) {
         delivery->outstanding = false;
+        delivery->assertion_notified = false;
+    }
 }
 
 bool vnvme_intx_delivery_should_kick_owner(struct vnvme_intx_delivery *delivery, bool asserted,

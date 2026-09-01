@@ -166,11 +166,10 @@ int main(void)
     assert(vnvme_intx_can_inject(true, 0, false, true, 0));
 
     /*
-     * One continuously asserted completion source is one notification generation.  An
-     * early guest EOI must not immediately inject the same CQE again before its DPC can
-     * acknowledge the CQ head.  A real deassert/reassert transition starts a new generation;
-     * if that transition happens while the old LR is Active, the new generation waits for
-     * the old EOI and is then deliverable.
+     * INTx is level-triggered.  A continuously asserted line must become deliverable again
+     * after the guest EOIs the current LR; otherwise a CQE that remains pending across EOI
+     * can never notify Storport again.  Marking the re-delivery outstanding still suppresses
+     * duplicates until the next EOI.
      */
     vnvme_intx_delivery_update_line(&delivery, true);
     assert(vnvme_intx_delivery_can_inject(&delivery, true, 0, true, 0));
@@ -178,7 +177,11 @@ int main(void)
     assert(!vnvme_intx_delivery_can_inject(&delivery, false, 0, true, 0));
     assert(!vnvme_intx_delivery_can_inject(&delivery, true, 0, true, 0));
     vnvme_intx_delivery_eoi(&delivery);
+    assert(vnvme_intx_delivery_can_inject(&delivery, true, 0, true, 0));
+    vnvme_intx_delivery_mark_injected(&delivery);
     assert(!vnvme_intx_delivery_can_inject(&delivery, true, 0, true, 0));
+    vnvme_intx_delivery_eoi(&delivery);
+    assert(vnvme_intx_delivery_can_inject(&delivery, true, 0, true, 0));
     vnvme_intx_delivery_update_line(&delivery, false);
     vnvme_intx_delivery_update_line(&delivery, true);
     assert(vnvme_intx_delivery_can_inject(&delivery, true, 0, true, 0));
