@@ -114,6 +114,14 @@ static void backend_publish(void *opaque)
     dma_wmb();
 }
 
+static void backend_cq_progress(void *opaque, u16 cqid, u16 consumed)
+{
+    UNUSED(opaque);
+    UNUSED(cqid);
+    UNUSED(consumed);
+    vnvme_intx_delivery_note_progress(&irq_delivery);
+}
+
 static void try_raise_intx(void)
 {
     /* Until vGIC affinity routing is implemented, keep this INTx and its LR on CPU0. */
@@ -274,6 +282,7 @@ static const struct vnvme_backend_ops backend_ops = {
     .write_blocks = backend_write_blocks,
     .flush = backend_flush,
     .publish = backend_publish,
+    .cq_progress = backend_cq_progress,
     .irq = backend_irq,
     .trace = backend_trace,
 };
@@ -456,6 +465,8 @@ static bool doorbell_write(u32 index, u32 value)
     bool ok;
     if (index & 1) {
         ok = vnvme_cq_doorbell(&queue_ctrl, qid, value);
+        if (ok)
+            try_raise_intx();
     } else {
         dma_rmb();
         ok = vnvme_sq_doorbell(&queue_ctrl, qid, value);

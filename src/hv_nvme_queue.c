@@ -75,6 +75,7 @@ void vnvme_intx_delivery_update_line(struct vnvme_intx_delivery *delivery, bool 
     if (delivery && !asserted) {
         delivery->assertion_notified = false;
         delivery->owner_kick_pending = false;
+        delivery->progress_pending = delivery->outstanding;
     }
 }
 
@@ -84,6 +85,7 @@ void vnvme_intx_delivery_mark_injected(struct vnvme_intx_delivery *delivery)
         delivery->outstanding = true;
         delivery->assertion_notified = true;
         delivery->owner_kick_pending = false;
+        delivery->progress_pending = false;
     }
 }
 
@@ -91,8 +93,20 @@ void vnvme_intx_delivery_eoi(struct vnvme_intx_delivery *delivery)
 {
     if (delivery) {
         delivery->outstanding = false;
-        delivery->assertion_notified = false;
+        if (delivery->progress_pending)
+            delivery->assertion_notified = false;
+        delivery->progress_pending = false;
     }
+}
+
+void vnvme_intx_delivery_note_progress(struct vnvme_intx_delivery *delivery)
+{
+    if (!delivery)
+        return;
+    if (delivery->outstanding)
+        delivery->progress_pending = true;
+    else
+        delivery->assertion_notified = false;
 }
 
 bool vnvme_intx_delivery_should_kick_owner(struct vnvme_intx_delivery *delivery, bool asserted,
@@ -581,6 +595,8 @@ bool vnvme_cq_doorbell(struct vnvme_ctrl *ctrl, u16 qid, u16 new_head)
         consumed = cq->cq_size;
     if (consumed > cq->cq_pending)
         return false;
+    if (consumed && ctrl->ops->cq_progress)
+        ctrl->ops->cq_progress(ctrl->opaque, qid, consumed);
     ctrl->stats.cq_doorbells++;
     cq->cq_head = new_head;
     cq->cq_pending -= consumed;

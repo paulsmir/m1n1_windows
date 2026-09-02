@@ -113,6 +113,7 @@ struct vnvme_backend_ops {
     bool (*write_blocks)(void *opaque, u64 lba, u32 blocks, const void *buffer);
     bool (*flush)(void *opaque);
     void (*publish)(void *opaque);
+    void (*cq_progress)(void *opaque, u16 cqid, u16 consumed);
     void (*irq)(void *opaque, bool asserted);
     void (*trace)(void *opaque, const struct vnvme_trace_event *event);
 };
@@ -158,6 +159,7 @@ struct vnvme_intx_delivery {
     bool outstanding;
     bool assertion_notified;
     bool owner_kick_pending;
+    bool progress_pending;
 };
 
 struct vnvme_ctrl {
@@ -185,6 +187,7 @@ bool vnvme_intx_delivery_can_inject(const struct vnvme_intx_delivery *delivery, 
 void vnvme_intx_delivery_update_line(struct vnvme_intx_delivery *delivery, bool asserted);
 void vnvme_intx_delivery_mark_injected(struct vnvme_intx_delivery *delivery);
 void vnvme_intx_delivery_eoi(struct vnvme_intx_delivery *delivery);
+void vnvme_intx_delivery_note_progress(struct vnvme_intx_delivery *delivery);
 bool vnvme_intx_delivery_should_kick_owner(struct vnvme_intx_delivery *delivery, bool asserted,
                                            u32 intms, int current_cpu, int owner_cpu);
 void vnvme_intx_delivery_owner_polled(struct vnvme_intx_delivery *delivery);

@@ -27,6 +27,8 @@ uint64_t hv_ipa_to_pa(uint64_t ipa)
 static uint8_t disk[BLOCKS][VNVME_LBA_SIZE];
 static unsigned irq_asserts;
 static unsigned irq_deasserts;
+static unsigned cq_progress_events;
+static unsigned cq_progress_consumed;
 static bool cqe_published;
 static struct vnvme_trace_event trace_events[64];
 static unsigned trace_count;
@@ -98,6 +100,17 @@ static void backend_publish(void *opaque)
     cqe_published = true;
 }
 
+static void backend_cq_progress(void *opaque, uint16_t cqid, uint16_t consumed)
+{
+    (void)opaque;
+    assert(cqid < VNVME_MAX_QUEUES);
+    assert(consumed);
+    /* The callback is an observation of validated consumption before IRQ/queue mutation. */
+    assert(cqe_published);
+    cq_progress_events++;
+    cq_progress_consumed += consumed;
+}
+
 static void backend_trace(void *opaque, const struct vnvme_trace_event *event)
 {
     (void)opaque;
@@ -152,6 +165,7 @@ int main(void)
         .write_blocks = backend_write_blocks,
         .flush = backend_flush,
         .publish = backend_publish,
+        .cq_progress = backend_cq_progress,
         .irq = backend_irq,
         .trace = backend_trace,
     };
@@ -166,28 +180,40 @@ int main(void)
     assert(vnvme_intx_can_inject(true, 0, false, true, 0));
 
     /*
-     * INTx is level-triggered.  A continuously asserted line must become deliverable again
-     * after the guest EOIs the current LR; otherwise a CQE that remains pending across EOI
-     * can never notify Storport again.  Marking the re-delivery outstanding still suppresses
-     * duplicates until the next EOI.
+     * EOI only retires the currently injected LR.  It must not by itself create a new
+     * notification while the same CQ state keeps the level asserted: Windows can EOI before
+     * its Storport DPC advances CQ head, and immediate EOI rearm then becomes an unbounded
+     * interrupt storm.  A real CQ-head/line-state transition opens exactly one new delivery
+     * generation.
      */
     vnvme_intx_delivery_update_line(&delivery, true);
     assert(vnvme_intx_delivery_can_inject(&delivery, true, 0, true, 0));
     vnvme_intx_delivery_mark_injected(&delivery);
     assert(!vnvme_intx_delivery_can_inject(&delivery, false, 0, true, 0));
     assert(!vnvme_intx_delivery_can_inject(&delivery, true, 0, true, 0));
-    vnvme_intx_delivery_eoi(&delivery);
+    for (unsigned duplicate_eoi = 0; duplicate_eoi < 256; duplicate_eoi++) {
+        vnvme_intx_delivery_eoi(&delivery);
+        assert(!vnvme_intx_delivery_can_inject(&delivery, true, 0, true, 0));
+    }
+    vnvme_intx_delivery_note_progress(&delivery);
     assert(vnvme_intx_delivery_can_inject(&delivery, true, 0, true, 0));
     vnvme_intx_delivery_mark_injected(&delivery);
     assert(!vnvme_intx_delivery_can_inject(&delivery, true, 0, true, 0));
     vnvme_intx_delivery_eoi(&delivery);
-    assert(vnvme_intx_delivery_can_inject(&delivery, true, 0, true, 0));
+    assert(!vnvme_intx_delivery_can_inject(&delivery, true, 0, true, 0));
     vnvme_intx_delivery_update_line(&delivery, false);
     vnvme_intx_delivery_update_line(&delivery, true);
     assert(vnvme_intx_delivery_can_inject(&delivery, true, 0, true, 0));
     vnvme_intx_delivery_mark_injected(&delivery);
     vnvme_intx_delivery_update_line(&delivery, false);
     vnvme_intx_delivery_update_line(&delivery, true);
+    assert(!vnvme_intx_delivery_can_inject(&delivery, true, 0, true, 0));
+    vnvme_intx_delivery_eoi(&delivery);
+    assert(vnvme_intx_delivery_can_inject(&delivery, true, 0, true, 0));
+
+    /* Progress while the LR is still active becomes effective only after that LR's EOI. */
+    vnvme_intx_delivery_mark_injected(&delivery);
+    vnvme_intx_delivery_note_progress(&delivery);
     assert(!vnvme_intx_delivery_can_inject(&delivery, true, 0, true, 0));
     vnvme_intx_delivery_eoi(&delivery);
     assert(vnvme_intx_delivery_can_inject(&delivery, true, 0, true, 0));
@@ -209,6 +235,14 @@ int main(void)
     assert(vnvme_intx_delivery_should_kick_owner(&delivery, true, 0, 4, 0));
     vnvme_intx_delivery_mark_injected(&delivery);
     assert(!vnvme_intx_delivery_should_kick_owner(&delivery, true, 0, 4, 0));
+
+    /* An EOI without device progress must not kick the owner into the same IRQ again. */
+    delivery = (struct vnvme_intx_delivery){0};
+    vnvme_intx_delivery_mark_injected(&delivery);
+    vnvme_intx_delivery_eoi(&delivery);
+    assert(!vnvme_intx_delivery_should_kick_owner(&delivery, true, 0, 4, 0));
+    vnvme_intx_delivery_note_progress(&delivery);
+    assert(vnvme_intx_delivery_should_kick_owner(&delivery, true, 0, 4, 0));
 
     vnvme_init(&ctrl, BLOCKS, &ops, NULL);
     struct vnvme_snapshot state = snapshot(&ctrl);
@@ -259,6 +293,8 @@ int main(void)
     /* Start the functional command tests with clean queue and trace state. */
     irq_asserts = 0;
     irq_deasserts = 0;
+    cq_progress_events = 0;
+    cq_progress_consumed = 0;
     cqe_published = false;
     trace_count = 0;
     vnvme_init(&ctrl, BLOCKS, &ops, NULL);
@@ -297,11 +333,18 @@ int main(void)
     assert(trace_events[1].phase == 1);
     assert(trace_events[1].irq_asserted);
     assert(vnvme_cq_doorbell(&ctrl, 0, 1));
+    assert(cq_progress_events == 1);
+    assert(cq_progress_consumed == 1);
     state = snapshot(&ctrl);
     assert(state.stats.cq_doorbells == 1);
     assert(state.queues[0].cq_head == 1);
     assert(state.queues[0].cq_tail == 1);
     assert(irq_deasserts == 1);
+    assert(vnvme_cq_doorbell(&ctrl, 0, 1));
+    assert(cq_progress_events == 1);
+    assert(cq_progress_consumed == 1);
+    assert(!vnvme_cq_doorbell(&ctrl, 0, 4));
+    assert(cq_progress_events == 1);
 
     cmd = put_cmd(admin_sq, 1, VNVME_ADMIN_CREATE_CQ, 0x102);
     cmd->prp1 = (uint64_t)io_cq;
