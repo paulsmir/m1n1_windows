@@ -100,11 +100,15 @@ static bool hv_guest_ipa_pa_is_ram(u64 pa, u64 size, void *opaque)
 static bool hv_handle_guest_ipa_pa(struct exc_info *ctx)
 {
     u32 status;
+    u32 immediate = FIELD_GET(ESR_ISS, ctx->esr);
+    u64 request_ipa = ctx->regs[0];
 
-    if (!hv_guest_ipa_pa_handle(FIELD_GET(ESR_ISS, ctx->esr), ctx->regs[0],
+    if (!hv_guest_ipa_pa_handle(immediate, request_ipa,
                                 hv_guest_ipa_pa_translate, hv_guest_ipa_pa_is_ram, NULL, &status))
         return false;
     ctx->regs[0] = status;
+    printf("HV: guest IPA/PA HVC imm=%#x request=%#lx status=%u\n", immediate,
+           request_ipa, status);
     return true;
 }
 static int num_cpus;
