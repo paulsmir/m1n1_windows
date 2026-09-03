@@ -164,8 +164,15 @@ static bool smp_start_cpu(int index, int die, int cluster, int core, u64 impl,
         udelay(1000);
     }
 
-    if (i >= 100)
-        printf("Failed!\n");
+    if (i >= 100) {
+        /* Receipt only: retain the hardware's start/status view when a
+         * secondary cannot publish its spin-table flag.  This path makes no
+         * additional PMGR writes and is used solely to distinguish a rejected
+         * start request from a CPU that accepted the request but never ran. */
+        printf("Failed! impl=%#lx status=%#lx sys=%#x start=%#x\n", impl,
+               read64(impl + 0x100), read32(cpu_start_base + 0x4),
+               read32(cpu_start_base + 0x8 + 4 * cluster));
+    }
     else
         printf("  Started.\n");
 
