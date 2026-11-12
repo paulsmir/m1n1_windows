@@ -61,7 +61,7 @@ typedef struct dcp_dev {
     u32 iomfb_abandoned_swap_id;    /* RQ-2: latch no longer awaited */
     u32 iomfb_late_latches_ignored; /* RQ-2: D589s of abandoned swaps */
     /* RQ-2 fault injection (proxy only): one-shot counts, 0 = no effect. */
-    u32 iomfb_inject_refuse_a408;   /* next swaps refused at the A408 stage */
+    u32 iomfb_inject_refuse_a408;   /* next swaps refused before A407 */
     u32 iomfb_inject_drop_d589;     /* next exact D589s treated as not arrived */
     u32 iomfb_injected_refusals;
     u32 iomfb_dropped_latches;

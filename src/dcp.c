@@ -697,6 +697,16 @@ static int dcp_iomfb_owner_submit_built(dcp_dev_t *dcp, const u8 *start_input)
     u8 submit_output[DCP_IOMFB_V13_5_SWAP_SUBMIT_OUTPUT_SIZE] = {0};
     u32 swap_id = 0;
 
+    /* RQ-2 fault injection: refuse this swap at its beginning, before A407,
+     * so DCP never sees a swap_start without its swap_submit (an untested
+     * firmware state); the broker sees the same synchronous failure. */
+    if (dcp_iomfb_take_injection(&dcp->iomfb_inject_refuse_a408)) {
+        dcp->iomfb_injected_refusals++;
+        printf("dcp-iomfb: injected swap refusal before A407 (count=%u)\n",
+               dcp->iomfb_injected_refusals);
+        return -1;
+    }
+
     if (!dcp_iomfb_owner_call(dcp, "A407", start_input,
                                DCP_IOMFB_V13_5_SWAP_START_SIZE,
                                start_output, sizeof(start_output)) ||
@@ -705,15 +715,6 @@ static int dcp_iomfb_owner_submit_built(dcp_dev_t *dcp, const u8 *start_input)
         !dcp_iomfb_present_set_swap_id_v13_5(&dcp->iomfb_present_request,
                                               swap_id))
         return -1;
-
-    /* RQ-2 fault injection: refuse this swap at the A408 stage.  A408 is
-     * not sent, so DCP is left with this A407 swap_start only. */
-    if (dcp_iomfb_take_injection(&dcp->iomfb_inject_refuse_a408)) {
-        dcp->iomfb_injected_refusals++;
-        printf("dcp-iomfb: injected A408 refusal swap_id=%u (count=%u)\n",
-               swap_id, dcp->iomfb_injected_refusals);
-        return -1;
-    }
 
     /* D589 may arrive while the synchronous A408 ACK is being pumped. */
     dcp_iomfb_owner_arm(dcp, swap_id);
