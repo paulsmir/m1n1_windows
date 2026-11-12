@@ -937,6 +937,14 @@ int display_scanout_latch_poll(u32 expected_swap_id)
     return dcp_iomfb_owner_poll_latch(dcp, expected_swap_id);
 }
 
+void display_scanout_latch_abandon(u32 swap_id)
+{
+    /* Also after a latch-poll error, when the owner may no longer be
+     * active: the expected id must not outlive the abandoned present. */
+    if (swap_id && swap_id == scanout_owner_swap_id)
+        dcp_iomfb_owner_abandon_swap(dcp, swap_id);
+}
+
 bool display_scanout_observe_latched(u32 *swap_id, u64 *surface_iova)
 {
     if (!swap_id || !surface_iova || !dcp || !dcp_iomfb_owner_active(dcp))

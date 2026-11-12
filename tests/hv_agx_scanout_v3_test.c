@@ -698,16 +698,35 @@ static void test_slot1_failure_paths(void)
     drive();
     assert(fake.removal_swaps == 1 && active_layers() == HV_AGX_SCANOUT_ACTIVE_SLOT0);
 
-    /* a removal swap whose latch fails: slot 1 stays tracked, the broker
-     * stays busy for presents, RELEASE carries the removal */
+    /* a removal swap whose latch fails: slot 1 stays tracked; RQ-2: the
+     * commit fails like a synchronous failure (receipt of the two-layer
+     * commit restored), the next one-layer commit is accepted and carries
+     * the removal again; RELEASE carries it too */
     commit(2, &spec[0], &spec[1]);
     drive();
-    fake.latch_result = HV_AGX_SCANOUT_LATCH_FAILED;
+    {
+        uint64_t two_layer_seq = seq;
+        uint32_t two_layer_swap = fake.swap_id;
+
+        fake.latch_result = HV_AGX_SCANOUT_LATCH_FAILED;
+        commit(1, &spec[0], NULL);
+        drive();
+        assert(active_layers() & HV_AGX_SCANOUT_ACTIVE_SLOT1);
+        assert(r32(HV_AGX_SCANOUT_REG_RESULT) ==
+               HV_AGX_SCANOUT_RESULT_PRESENT_FAILED);
+        assert(r32(HV_AGX_SCANOUT_REG_IRQ_STATUS) & HV_AGX_SCANOUT_IRQ_ERROR);
+        assert(r64(HV_AGX_SCANOUT_REG_RECEIPT_SEQUENCE) == seq);
+        assert(r64(HV_AGX_SCANOUT_REG_APPLIED_SEQUENCE) == two_layer_seq);
+        assert(r64(HV_AGX_SCANOUT_REG_LATCHED_SEQUENCE) == two_layer_seq);
+        assert(r32(HV_AGX_SCANOUT_REG_SWAP_ID) == two_layer_swap);
+        assert(r64(HV_AGX_SCANOUT_REG_ACTIVE_OFFSET_1) == TOP_OFFSET);
+        assert(broker.slot1_removal_sequence == 0);
+    }
     commit(1, &spec[0], NULL);
+    assert(r32(HV_AGX_SCANOUT_REG_RESULT) == HV_AGX_SCANOUT_RESULT_OK);
+    assert(broker.pending.RemoveSlot1);
     drive();
     assert(active_layers() & HV_AGX_SCANOUT_ACTIVE_SLOT1);
-    commit(1, &spec[0], NULL);
-    assert(r32(HV_AGX_SCANOUT_REG_RESULT) == HV_AGX_SCANOUT_RESULT_BUSY);
     command(HV_AGX_SCANOUT_CMD_RELEASE);
     assert(broker.pending.RemoveSlot1);
     drive();

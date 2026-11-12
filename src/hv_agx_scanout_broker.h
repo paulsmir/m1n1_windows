@@ -291,6 +291,13 @@ struct hv_agx_scanout_broker {
     bool slot1_latched;
     uint64_t slot1_removal_sequence;
     uint64_t active_offset_1;
+    /* RQ-2: what an applied present replaced, restored when its latch is
+     * abandoned (hv_agx_scanout_broker_fail_latch). */
+    enum hv_agx_scanout_state latch_rollback_state;
+    uint32_t latch_rollback_swap_id;
+    uint64_t latch_rollback_applied_sequence;
+    uint64_t latch_rollback_active_offset;
+    uint64_t latch_rollback_active_offset_1;
 };
 
 void hv_agx_scanout_broker_init(struct hv_agx_scanout_broker *broker);
@@ -318,6 +325,13 @@ bool hv_agx_scanout_broker_complete_present(struct hv_agx_scanout_broker *broker
                                             uint32_t swap_id);
 bool hv_agx_scanout_broker_mark_latched(struct hv_agx_scanout_broker *broker,
                                         uint64_t sequence);
+/* RQ-2: the latch of the applied present `sequence` will never be reported
+ * (deadline expired or latch poll failed).  Fails it like a synchronous
+ * present failure: RESULT PRESENT_FAILED, IRQ_ERROR, and the state, applied
+ * sequence, swap id and active offsets it replaced are restored, so later
+ * commits are accepted.  Slot 1 stays tracked as it does for a synchronous
+ * failure.  While a RELEASE is queued (QUIESCING) only the receipt fields and
+ * the state that RELEASE returns to on failure are restored. */
 bool hv_agx_scanout_broker_fail_latch(struct hv_agx_scanout_broker *broker,
                                       uint64_t sequence);
 bool hv_agx_scanout_broker_take_irq_edge(

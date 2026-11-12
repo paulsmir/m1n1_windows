@@ -58,6 +58,8 @@ typedef struct dcp_dev {
     struct dcp_iomfb_resources iomfb_resources;
     u32 iomfb_expected_swap_id;
     u32 iomfb_latched_swap_id;
+    u32 iomfb_abandoned_swap_id;    /* RQ-2: latch no longer awaited */
+    u32 iomfb_late_latches_ignored; /* RQ-2: D589s of abandoned swaps */
     bool iomfb_surfaces_cleared;
     bool iomfb_diag_verbose; /* R13: print D591/D592 while a diagnostic runs */
     u32 die;
@@ -75,6 +77,9 @@ bool dcp_iomfb_owner_supported(void);
 bool dcp_iomfb_owner_active(const dcp_dev_t *dcp);
 void dcp_iomfb_owner_arm(dcp_dev_t *dcp, u32 swap_id);
 int dcp_iomfb_owner_poll_latch(dcp_dev_t *dcp, u32 expected_swap_id);
+/* RQ-2: stop expecting the D589 of swap_id; its late D589 is ignored by id
+ * and counted in iomfb_late_latches_ignored. */
+void dcp_iomfb_owner_abandon_swap(dcp_dev_t *dcp, u32 swap_id);
 /* destination: panel rectangle the source is scaled into; NULL = identity. */
 int dcp_iomfb_owner_present(dcp_dev_t *dcp, u64 surface_iova, u32 width,
                             u32 height, u32 stride, u32 dcp_format,

@@ -705,9 +705,152 @@ static void test_v2_wrong_swap_latch_fails_closed_without_retirement(void)
     fake.latch_result = HV_AGX_SCANOUT_LATCH_WRONG_SWAP;
     assert(step(&service, &broker, &fake) == HV_AGX_SCANOUT_SERVICE_PROGRESSED);
     assert(service.state == HV_AGX_SCANOUT_SERVICE_IDLE);
-    assert(broker.applied_sequence == 2);
+    /* RQ-2: a latch-poll error fails the present like a synchronous
+     * failure: the register receipt is applied again, nothing retired. */
+    assert(broker.state == HV_AGX_SCANOUT_READY);
+    assert(broker.result == HV_AGX_SCANOUT_RESULT_PRESENT_FAILED);
+    assert(broker.receipt_sequence == 2);
+    assert(broker.applied_sequence == 1);
     assert(broker.latched_sequence == 0);
+    assert(broker.swap_id == 0);
     assert((broker.irq_status & HV_AGX_SCANOUT_IRQ_ERROR) != 0);
+    assert((broker.irq_status & HV_AGX_SCANOUT_IRQ_LATCHED) == 0);
+    assert(service.latch_poll_errors == 1);
+    assert(service.latch_deadline_expiries == 0);
+}
+
+/* Drives a V2 present of `sequence` to the latch poll with swap `swap_id`. */
+static void present_to_latch_poll(struct hv_agx_scanout_service *service,
+                                  struct hv_agx_scanout_broker *broker,
+                                  struct fake_platform *fake, uint64_t sequence,
+                                  uint64_t offset, uint32_t swap_id)
+{
+    fake->present_result = HV_AGX_SCANOUT_ASYNC_PENDING;
+    submit_present(broker, sequence, offset);
+    assert(broker->state == HV_AGX_SCANOUT_PENDING);
+    step(service, broker, fake);
+    step(service, broker, fake);
+    fake->present_result = HV_AGX_SCANOUT_ASYNC_APPLIED;
+    fake->applied_swap_id = swap_id;
+    assert(step(service, broker, fake) == HV_AGX_SCANOUT_SERVICE_PROGRESSED);
+    assert(service->state == HV_AGX_SCANOUT_SERVICE_PRESENT_LATCH_POLL);
+    assert(broker->applied_sequence == sequence);
+}
+
+static uint32_t abandon_calls;
+static uint32_t abandoned_swap_id;
+
+static void fake_present_latch_abandon(void *opaque, uint32_t swap_id)
+{
+    (void)opaque;
+    abandon_calls++;
+    abandoned_swap_id = swap_id;
+}
+
+/* RQ-2: no latch within the deadline fails the present like a synchronous
+ * failure and returns the broker to an accepting state; the late latch of
+ * the abandoned swap retires nothing. */
+static void test_v2_latch_deadline_restores_accepting_state(void)
+{
+    struct hv_agx_scanout_platform_ops deadline_ops = ops;
+    struct hv_agx_scanout_broker broker;
+    struct hv_agx_scanout_service service;
+    struct fake_platform fake;
+
+    deadline_ops.diagnostic_late_snapshot = NULL;
+    deadline_ops.diagnostic_window_snapshot = NULL;
+    deadline_ops.present_latch_abandon = fake_present_latch_abandon;
+    abandon_calls = 0;
+    abandoned_swap_id = 0;
+    fake_init(&fake);
+    fake.now_ms = 1000;
+    hv_agx_scanout_broker_init_v2(&broker, true);
+    hv_agx_scanout_service_init(&service, &deadline_ops, &fake);
+    register_pool(&service, &broker, &fake);
+
+    /* sequence 2 latches in time: the baseline ACTIVE receipt */
+    present_to_latch_poll(&service, &broker, &fake, 2, UINT64_C(0x10000), 41);
+    fake.now_ms += HV_AGX_SCANOUT_SERVICE_LATCH_DEADLINE_MS - 1;
+    assert(step(&service, &broker, &fake) == HV_AGX_SCANOUT_SERVICE_WAITING);
+    fake.latch_result = HV_AGX_SCANOUT_LATCHED;
+    assert(step(&service, &broker, &fake) == HV_AGX_SCANOUT_SERVICE_PROGRESSED);
+    assert(broker.latched_sequence == 2 && broker.swap_id == 41);
+    assert(abandon_calls == 0 && service.latch_deadline_expiries == 0);
+    broker.irq_status = 0;
+
+    /* sequence 3: no D589 within the deadline */
+    fake.latch_result = HV_AGX_SCANOUT_LATCH_PENDING;
+    present_to_latch_poll(&service, &broker, &fake, 3, UINT64_C(0x20000), 42);
+    assert(broker.active_offset == UINT64_C(0x20000));
+    submit_present(&broker, 4, UINT64_C(0x30000));
+    assert(broker.result == HV_AGX_SCANOUT_RESULT_BUSY);
+    fake.now_ms += HV_AGX_SCANOUT_SERVICE_LATCH_DEADLINE_MS - 1;
+    assert(step(&service, &broker, &fake) == HV_AGX_SCANOUT_SERVICE_WAITING);
+    assert(service.state == HV_AGX_SCANOUT_SERVICE_PRESENT_LATCH_POLL);
+    fake.now_ms += 1;
+    assert(step(&service, &broker, &fake) == HV_AGX_SCANOUT_SERVICE_PROGRESSED);
+    assert(service.state == HV_AGX_SCANOUT_SERVICE_IDLE);
+    assert(service.latch_deadline_expiries == 1);
+    assert(service.latch_poll_errors == 0);
+    assert(abandon_calls == 1 && abandoned_swap_id == 42);
+    /* exactly the receipt of a synchronous PRESENT_FAILED of sequence 3 */
+    assert(broker.state == HV_AGX_SCANOUT_ACTIVE);
+    assert(broker.result == HV_AGX_SCANOUT_RESULT_PRESENT_FAILED);
+    assert(broker.receipt_sequence == 3);
+    assert(broker.applied_sequence == 2 && broker.latched_sequence == 2);
+    assert(broker.swap_id == 41);
+    assert(broker.active_offset == UINT64_C(0x10000));
+    assert(broker.irq_status == HV_AGX_SCANOUT_IRQ_ERROR);
+
+    /* the late latch of the abandoned sequence retires nothing */
+    assert(!hv_agx_scanout_broker_mark_latched(&broker, 3));
+    assert(broker.latched_sequence == 2);
+    assert((broker.irq_status & HV_AGX_SCANOUT_IRQ_LATCHED) == 0);
+
+    /* later commits are accepted and latch normally */
+    broker.irq_status = 0;
+    present_to_latch_poll(&service, &broker, &fake, 4, UINT64_C(0x30000), 43);
+    fake.latch_result = HV_AGX_SCANOUT_LATCHED;
+    assert(step(&service, &broker, &fake) == HV_AGX_SCANOUT_SERVICE_PROGRESSED);
+    assert(fake.latch_expected_swap_id == 43);
+    assert(broker.latched_sequence == 4 && broker.swap_id == 43);
+    assert(broker.result == HV_AGX_SCANOUT_RESULT_OK);
+    assert(broker.irq_status == HV_AGX_SCANOUT_IRQ_LATCHED);
+    assert(abandon_calls == 1 && service.latch_deadline_expiries == 1);
+}
+
+/* RQ-2: a deadline expiry while a RELEASE is queued restores the state that
+ * RELEASE returns to; the RELEASE then runs. */
+static void test_v2_latch_deadline_with_release_queued(void)
+{
+    struct hv_agx_scanout_platform_ops deadline_ops = ops;
+    struct hv_agx_scanout_broker broker;
+    struct hv_agx_scanout_service service;
+    struct fake_platform fake;
+
+    deadline_ops.diagnostic_late_snapshot = NULL;
+    deadline_ops.diagnostic_window_snapshot = NULL;
+    fake_init(&fake);
+    hv_agx_scanout_broker_init_v2(&broker, true);
+    hv_agx_scanout_service_init(&service, &deadline_ops, &fake);
+    register_pool(&service, &broker, &fake);
+    present_to_latch_poll(&service, &broker, &fake, 2, UINT64_C(0x10000), 41);
+    write64(&broker, HV_AGX_SCANOUT_REG_REQUEST_SEQUENCE, 3);
+    write32(&broker, HV_AGX_SCANOUT_REG_COMMAND, HV_AGX_SCANOUT_CMD_RELEASE);
+    assert(broker.state == HV_AGX_SCANOUT_QUIESCING);
+    fake.now_ms = HV_AGX_SCANOUT_SERVICE_LATCH_DEADLINE_MS;
+    assert(step(&service, &broker, &fake) == HV_AGX_SCANOUT_SERVICE_PROGRESSED);
+    assert(service.latch_deadline_expiries == 1);
+    assert(broker.state == HV_AGX_SCANOUT_QUIESCING);
+    assert(broker.state_before_pending == HV_AGX_SCANOUT_READY);
+    assert(broker.applied_sequence == 1);
+    assert((broker.irq_status & HV_AGX_SCANOUT_IRQ_ERROR) != 0);
+    fake.quiesce_result = HV_AGX_SCANOUT_ASYNC_FAILED;
+    drive_until_idle(&service, &broker, &fake);
+    step(&service, &broker, &fake);
+    drive_until_idle(&service, &broker, &fake);
+    assert(broker.result == HV_AGX_SCANOUT_RESULT_NOT_QUIESCED);
+    assert(broker.state == HV_AGX_SCANOUT_READY);
 }
 
 static void test_async_failures_preserve_registered_pool_ownership(void)
@@ -800,6 +943,8 @@ int main(void)
     test_latched_surface_has_late_window_observations();
     test_release_cancels_delayed_primary_read();
     test_v2_wrong_swap_latch_fails_closed_without_retirement();
+    test_v2_latch_deadline_restores_accepting_state();
+    test_v2_latch_deadline_with_release_queued();
     test_async_failures_preserve_registered_pool_ownership();
     test_release_preserves_ownership_until_quiesced_then_unmaps_bounded();
     puts("hv_agx_scanout_service_test: ok");

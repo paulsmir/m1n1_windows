@@ -749,6 +749,11 @@ bool hv_agx_scanout_broker_complete_present(struct hv_agx_scanout_broker *broker
         broker->slot1_removal_sequence = 0;
     }
     if (result == HV_AGX_SCANOUT_RESULT_OK && swap_id != 0) {
+        broker->latch_rollback_state = broker->state_before_pending;
+        broker->latch_rollback_swap_id = broker->swap_id;
+        broker->latch_rollback_applied_sequence = broker->applied_sequence;
+        broker->latch_rollback_active_offset = broker->active_offset;
+        broker->latch_rollback_active_offset_1 = broker->active_offset_1;
         broker->active_offset = broker->pending.SurfaceOffset;
         broker->swap_id = swap_id;
         broker->applied_sequence = sequence;
@@ -796,11 +801,24 @@ bool hv_agx_scanout_broker_fail_latch(struct hv_agx_scanout_broker *broker,
                                       uint64_t sequence)
 {
     if (!broker || broker->abi_version != HV_AGX_SCANOUT_ABI_VERSION_V2 ||
-        broker->state != HV_AGX_SCANOUT_ACTIVE || sequence == 0 ||
-        sequence != broker->applied_sequence ||
+        (broker->state != HV_AGX_SCANOUT_ACTIVE &&
+         broker->state != HV_AGX_SCANOUT_QUIESCING) ||
+        sequence == 0 || sequence != broker->applied_sequence ||
         sequence <= broker->latched_sequence)
         return false;
-    broker->result = HV_AGX_SCANOUT_RESULT_PRESENT_FAILED;
+    /* RQ-2: as if complete_present had failed this present. */
+    broker->applied_sequence = broker->latch_rollback_applied_sequence;
+    broker->swap_id = broker->latch_rollback_swap_id;
+    broker->active_offset = broker->latch_rollback_active_offset;
+    broker->active_offset_1 = broker->latch_rollback_active_offset_1;
+    if (broker->slot1_removal_sequence == sequence)
+        broker->slot1_removal_sequence = 0;
+    if (broker->state == HV_AGX_SCANOUT_QUIESCING) {
+        broker->state_before_pending = broker->latch_rollback_state;
+    } else {
+        broker->state = broker->latch_rollback_state;
+        broker->result = HV_AGX_SCANOUT_RESULT_PRESENT_FAILED;
+    }
     broker->irq_status |= HV_AGX_SCANOUT_IRQ_ERROR;
     return true;
 }

@@ -691,6 +691,14 @@ static bool scanout_diagnostic_fill(void *opaque, uint64_t surface_pa,
 }
 #endif
 
+/* The scanout service clock: the RQ-2 latch deadline and the EXP808/890
+ * delayed snapshots. */
+static uint64_t scanout_now_ms(void *opaque)
+{
+    (void)opaque;
+    return ticks_to_msecs(get_ticks());
+}
+
 #if defined(EXP807_SCANOUT_SNAPSHOT) || defined(EXP808_SCANOUT_DELAYED)
 static void scanout_snapshot_report(const char *label, uint64_t surface_pa,
                                     uint64_t surface_iova,
@@ -729,12 +737,6 @@ static void scanout_diagnostic_snapshot(void *opaque, uint64_t surface_pa,
                             request);
 }
 #ifdef EXP808_SCANOUT_DELAYED
-static uint64_t scanout_now_ms(void *opaque)
-{
-    (void)opaque;
-    return ticks_to_msecs(get_ticks());
-}
-
 static void scanout_diagnostic_late_snapshot(
     void *opaque, uint64_t surface_pa, uint64_t surface_iova,
     const struct hv_agx_scanout_request *request)
@@ -811,6 +813,12 @@ static enum hv_agx_scanout_latch_result scanout_present_latch_poll(
                                     : HV_AGX_SCANOUT_LATCH_FAILED;
 }
 
+static void scanout_present_latch_abandon(void *opaque, uint32_t swap_id)
+{
+    (void)opaque;
+    display_scanout_latch_abandon(swap_id);
+}
+
 static bool scanout_quiesce_begin(void *opaque, uint64_t *cookie)
 {
     (void)opaque;
@@ -842,8 +850,8 @@ static const struct hv_agx_scanout_platform_ops scanout_ops = {
 #if defined(EXP807_SCANOUT_SNAPSHOT) || defined(EXP808_SCANOUT_DELAYED)
     .diagnostic_snapshot = scanout_diagnostic_snapshot,
 #endif
-#ifdef EXP808_SCANOUT_DELAYED
     .now_ms = scanout_now_ms,
+#ifdef EXP808_SCANOUT_DELAYED
     .diagnostic_late_snapshot = scanout_diagnostic_late_snapshot,
 #ifdef EXP890_SCANOUT_WINDOW
     .diagnostic_window_snapshot = scanout_diagnostic_window_snapshot,
@@ -856,6 +864,7 @@ static const struct hv_agx_scanout_platform_ops scanout_ops = {
     .quiesce_poll = scanout_quiesce_poll,
     .present_layers_begin = scanout_present_layers_begin,
     .quiesce_slot1_begin = scanout_quiesce_slot1_begin,
+    .present_latch_abandon = scanout_present_latch_abandon,
 };
 
 static u32 ov5_beacon[12];

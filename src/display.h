@@ -48,6 +48,9 @@ bool display_scanout_present_begin(u64 surface_iova, u32 width, u32 height,
                                    const dcp_rect_t *destination, u64 *cookie);
 int display_scanout_present_poll(u64 cookie, u32 *swap_id);
 int display_scanout_latch_poll(u32 expected_swap_id);
+/* RQ-2: the broker service stopped waiting for the latch of swap_id; the
+ * next swap may start and a late D589 of swap_id is ignored. */
+void display_scanout_latch_abandon(u32 swap_id);
 bool display_scanout_observe_latched(u32 *swap_id, u64 *surface_iova);
 bool display_scanout_quiesce_begin(u64 *cookie);
 int display_scanout_quiesce_poll(u64 cookie);

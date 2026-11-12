@@ -206,6 +206,12 @@ static int dcp_iomfb_owner_platform(void *opaque, unsigned int callback_id,
         dcp->iomfb_latched_swap_id = completed;
         dcp->iomfb_expected_swap_id = 0;
         printf("dcp-iomfb: exact D589 latch swap_id=%u\n", completed);
+    } else if (completed == dcp->iomfb_abandoned_swap_id) {
+        /* RQ-2: the broker already failed this swap; never latch it. */
+        dcp->iomfb_abandoned_swap_id = 0;
+        dcp->iomfb_late_latches_ignored++;
+        printf("dcp-iomfb: late D589 swap_id=%u of an abandoned swap ignored "
+               "(count=%u)\n", completed, dcp->iomfb_late_latches_ignored);
     } else {
         printf("dcp-iomfb: stale D589 swap_id=%u expected=%u\n", completed,
                dcp->iomfb_expected_swap_id);
@@ -649,6 +655,18 @@ int dcp_iomfb_owner_poll_latch(dcp_dev_t *dcp, u32 expected_swap_id)
     if (afk_epic_work(dcp->afk, -1) < 0)
         return -1;
     return dcp->iomfb_latched_swap_id == expected_swap_id;
+}
+
+void dcp_iomfb_owner_abandon_swap(dcp_dev_t *dcp, u32 swap_id)
+{
+    if (!dcp || !dcp->iomfb_owner_registered || !swap_id ||
+        dcp->iomfb_latched_swap_id == swap_id)
+        return;
+    if (dcp->iomfb_expected_swap_id == swap_id)
+        dcp->iomfb_expected_swap_id = 0;
+    dcp->iomfb_abandoned_swap_id = swap_id;
+    printf("dcp-iomfb: D589 of swap_id=%u abandoned; a late one is ignored\n",
+           swap_id);
 }
 
 /* Submits the request already built in dcp->iomfb_present_request:

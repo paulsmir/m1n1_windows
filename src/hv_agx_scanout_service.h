@@ -15,6 +15,10 @@
     (HV_AGX_SCANOUT_SERVICE_PAGE_SIZE * HV_AGX_SCANOUT_SERVICE_PAGES_PER_STEP)
 #define HV_AGX_SCANOUT_SERVICE_PAGE_COUNT                                      \
     (HV_AGX_SCANOUT_J313_POOL_SIZE / HV_AGX_SCANOUT_SERVICE_PAGE_SIZE)
+/* RQ-2: the longest wait for the latch (D589) of a submitted swap, measured
+ * with ops->now_ms from the successful present begin (A408 accepted).  At
+ * 60 Hz that is six frames.  Without now_ms there is no deadline. */
+#define HV_AGX_SCANOUT_SERVICE_LATCH_DEADLINE_MS UINT64_C(100)
 
 enum hv_agx_scanout_dart {
     HV_AGX_SCANOUT_DART_DISPLAY = 0,
@@ -85,6 +89,10 @@ struct hv_agx_scanout_platform_ops {
                                  const struct hv_agx_scanout_request *request,
                                  uint64_t *cookie);
     bool (*quiesce_slot1_begin)(void *opaque, uint64_t *cookie);
+    /* RQ-2, optional.  The service stopped waiting for the latch of
+     * swap_id (deadline or latch-poll error): the platform stops expecting
+     * it so the next swap may start, and ignores its late latch. */
+    void (*present_latch_abandon)(void *opaque, uint32_t swap_id);
 };
 
 enum hv_agx_scanout_service_state {
@@ -135,6 +143,11 @@ struct hv_agx_scanout_service {
     bool window_snapshot_armed;
     uint32_t window_snapshot_index;
     uint64_t window_latch_ms;
+    /* RQ-2 latch deadline and counters. */
+    bool latch_deadline_armed;
+    uint64_t swap_submit_ms;
+    uint64_t latch_deadline_expiries;
+    uint64_t latch_poll_errors;
 };
 
 void hv_agx_scanout_service_init(struct hv_agx_scanout_service *service,

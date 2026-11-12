@@ -300,6 +300,40 @@ poll_present(struct hv_agx_scanout_service *service,
     return HV_AGX_SCANOUT_SERVICE_PROGRESSED;
 }
 
+/* RQ-2: the deadline starts when the swap was submitted (begin returned). */
+static void arm_latch_deadline(struct hv_agx_scanout_service *service)
+{
+    service->latch_deadline_armed = service->ops->now_ms != NULL;
+    service->swap_submit_ms =
+        service->latch_deadline_armed ? service->ops->now_ms(service->opaque) : 0;
+}
+
+static bool latch_deadline_expired(const struct hv_agx_scanout_service *service)
+{
+    uint64_t now;
+
+    if (!service->latch_deadline_armed)
+        return false;
+    now = service->ops->now_ms(service->opaque);
+    return now >= service->swap_submit_ms &&
+           now - service->swap_submit_ms >=
+               HV_AGX_SCANOUT_SERVICE_LATCH_DEADLINE_MS;
+}
+
+/* RQ-2: stop waiting for the latch of applied_swap_id and fail the present
+ * like a synchronous failure; a late latch of that swap is the platform's
+ * to ignore. */
+static void abandon_latch(struct hv_agx_scanout_service *service,
+                          struct hv_agx_scanout_broker *broker)
+{
+    if (service->ops && service->ops->present_latch_abandon)
+        service->ops->present_latch_abandon(service->opaque,
+                                            service->applied_swap_id);
+    (void)hv_agx_scanout_broker_fail_latch(broker, service->request.Sequence);
+    service->latch_deadline_armed = false;
+    service->state = HV_AGX_SCANOUT_SERVICE_IDLE;
+}
+
 static enum hv_agx_scanout_service_step_result
 poll_present_latch(struct hv_agx_scanout_service *service,
                    struct hv_agx_scanout_broker *broker)
@@ -307,15 +341,20 @@ poll_present_latch(struct hv_agx_scanout_service *service,
     enum hv_agx_scanout_latch_result result;
 
     if (!service->ops || !service->ops->present_latch_poll) {
-        (void)hv_agx_scanout_broker_fail_latch(
-            broker, service->request.Sequence);
-        service->state = HV_AGX_SCANOUT_SERVICE_IDLE;
+        service->latch_poll_errors++;
+        abandon_latch(service, broker);
         return HV_AGX_SCANOUT_SERVICE_PROGRESSED;
     }
     result = service->ops->present_latch_poll(service->opaque,
                                                service->applied_swap_id);
-    if (result == HV_AGX_SCANOUT_LATCH_PENDING)
-        return HV_AGX_SCANOUT_SERVICE_WAITING;
+    if (result == HV_AGX_SCANOUT_LATCH_PENDING) {
+        if (!latch_deadline_expired(service))
+            return HV_AGX_SCANOUT_SERVICE_WAITING;
+        service->latch_deadline_expiries++;
+        abandon_latch(service, broker);
+        return HV_AGX_SCANOUT_SERVICE_PROGRESSED;
+    }
+    service->latch_deadline_armed = false;
     if (result == HV_AGX_SCANOUT_LATCHED) {
         bool latched = hv_agx_scanout_broker_mark_latched(
             broker, service->request.Sequence);
@@ -338,9 +377,11 @@ poll_present_latch(struct hv_agx_scanout_service *service,
                     service->ops->diagnostic_window_snapshot != NULL;
             }
         }
-    } else
-        (void)hv_agx_scanout_broker_fail_latch(
-            broker, service->request.Sequence);
+    } else {
+        service->latch_poll_errors++;
+        abandon_latch(service, broker);
+        return HV_AGX_SCANOUT_SERVICE_PROGRESSED;
+    }
     service->state = HV_AGX_SCANOUT_SERVICE_IDLE;
     return HV_AGX_SCANOUT_SERVICE_PROGRESSED;
 }
@@ -479,6 +520,7 @@ hv_agx_scanout_service_step(struct hv_agx_scanout_service *service,
                 fail_present(service, broker);
                 break;
             }
+            arm_latch_deadline(service);
             service->state = HV_AGX_SCANOUT_SERVICE_PRESENT_POLL;
             break;
         }
@@ -511,6 +553,7 @@ hv_agx_scanout_service_step(struct hv_agx_scanout_service *service,
             fail_present(service, broker);
             break;
         }
+        arm_latch_deadline(service);
         service->state = HV_AGX_SCANOUT_SERVICE_PRESENT_POLL;
         break;
     case HV_AGX_SCANOUT_SERVICE_PRESENT_POLL:
