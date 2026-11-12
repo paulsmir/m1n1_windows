@@ -84,6 +84,7 @@ hv_xhci_handoff_test
 hv_usb_typec_test
 hv_usb_dma_policy_test
 tps6598x_cmd_test
+hv_apgpio_filter_test
 iodev_console_backpressure_test
 ringbuffer_test
 rtkit_deferred_test
@@ -385,6 +386,10 @@ for name in "$@"; do
         hv_usb_dma_policy_test)
             definitions="-DHV_USB_DMA_POLICY_HOST_TEST"
             sources="$sources src/hv_usb_dma_policy.c"
+            ;;
+        hv_apgpio_filter_test)
+            definitions="-DHV_APGPIO_FILTER_HOST_TEST"
+            sources="$sources src/hv_apgpio_filter.c"
             ;;
         tps6598x_cmd_test)
             definitions="-DTPS6598X_CMD_HOST_TEST"
