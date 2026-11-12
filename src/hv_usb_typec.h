@@ -1,0 +1,147 @@
+/* SPDX-License-Identifier: MIT */
+
+#ifndef HV_USB_TYPEC_H
+#define HV_USB_TYPEC_H
+
+/*
+ * EL2-owned Type-C port state machine for the guest USB port of the J313.
+ *
+ * Pure policy: it consumes CD3217 snapshots and guest/executor events and emits an
+ * ordered list of hardware steps.  It performs no MMIO or I2C itself, so it is
+ * host-testable (tests/hv_usb_typec_test.c).
+ *
+ * Hardware contract (docs/drivers/usb/DESIGN.md, section "hardware-ASAHI CONTRACT"):
+ *  - CD3217 = Apple variant of TI TPS6598x, one per port on /arm-io/i2c0
+ *    (ADT hpm0 @0x38, hpm1 @0x3f), shared level-low interrupt on AP GPIO 106.
+ *  - Register offsets CMD1/DATA1/INT_EVENT1/INT_MASK1/INT_CLEAR1 as in m1n1
+ *    src/tps6598x.c; STATUS 0x1a, POWER_STATUS 0x3f, DATA_STATUS 0x5f and the
+ *    Apple INT_EVENT1 bit layout as observed by Asahi tipd (read for behaviour).
+ *  - Every cable connect/disconnect and every role change needs a complete
+ *    DWC3 + PHY teardown and re-initialisation: the USB2 lines pass a stateful
+ *    eUSB2 repeater that the CD3217 resets out of band on every CC change, after
+ *    which xHCI reports the port in PORTSC but never raises another interrupt
+ *    (Asahi drivers/usb/dwc3/dwc3-apple.c, state documentation).
+ *  - Bring-up order: PHY power-on for the mode, USB2 PHY host mode while DWC3 is
+ *    still in reset, DWC3 reset release, DWC3 core init (soft reset, Apple CIO
+ *    registers, PRTCAP host, SUSPHY), then xHCI may start.  Teardown order: xHCI
+ *    stopped, DWC3 core exit, DWC3 reset assert (PIPE to dummy, USB2 PHY off),
+ *    PHY off.
+ */
+
+#ifdef HV_USB_TYPEC_HOST_TEST
+#include <stdbool.h>
+#include <stdint.h>
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+#else
+#include "types.h"
+#endif
+
+#define HV_CD3217_REG_CMD1         0x08
+#define HV_CD3217_REG_DATA1        0x09
+#define HV_CD3217_REG_INT_EVENT1   0x14
+#define HV_CD3217_REG_INT_MASK1    0x16
+#define HV_CD3217_REG_INT_CLEAR1   0x18
+#define HV_CD3217_REG_STATUS       0x1a
+#define HV_CD3217_REG_POWER_STATE  0x20
+#define HV_CD3217_REG_POWER_STATUS 0x3f
+#define HV_CD3217_REG_DATA_STATUS  0x5f
+
+/* Apple layout of INT_EVENT1/INT_MASK1/INT_CLEAR1 (9-byte registers). */
+#define HV_CD3217_INT_PLUG_EVENT          (1U << 1)
+#define HV_CD3217_INT_STATUS_UPDATE       (1U << 8)
+#define HV_CD3217_INT_POWER_STATUS_UPDATE (1U << 9)
+#define HV_CD3217_INT_DATA_STATUS_UPDATE  (1U << 10)
+#define HV_CD3217_INT_TYPEC_MASK                                                                   \
+    (HV_CD3217_INT_PLUG_EVENT | HV_CD3217_INT_POWER_STATUS_UPDATE |                                \
+     HV_CD3217_INT_DATA_STATUS_UPDATE)
+
+#define HV_CD3217_STATUS_PLUG_PRESENT     (1U << 0)
+#define HV_CD3217_STATUS_PLUG_UPSIDE_DOWN (1U << 4)
+
+#define HV_CD3217_DATA_CONNECTION    (1U << 0)
+#define HV_CD3217_DATA_USB2          (1U << 4)
+#define HV_CD3217_DATA_USB3          (1U << 5)
+#define HV_CD3217_DATA_USB_DATA_ROLE (1U << 7) /* set: we are the USB device (UFP) */
+#define HV_CD3217_DATA_DP            (1U << 8)
+#define HV_CD3217_DATA_TBT           (1U << 16)
+
+/* Asahi tipd uses a 500 ms debounce before acting on CD321x status changes. */
+#define HV_TYPEC_DEBOUNCE_MS 500
+/* Bound on how long EL2 waits for the guest to stop its xHCI stack (hypothesis,
+ * to be replaced by the measured URS role-None latency, see DESIGN.md). */
+#define HV_TYPEC_GUEST_RELEASE_TIMEOUT_MS 2000
+
+struct hv_cd3217_snapshot {
+    u32 status;
+    u32 data_status;
+    u16 power_status;
+};
+
+enum hv_typec_state {
+    HV_TYPEC_OFF,         /* no partner; DWC3 in reset, PHY off, xHCI unmapped */
+    HV_TYPEC_DEBOUNCE,    /* change seen, waiting for the CD3217 to settle */
+    HV_TYPEC_HOST_UP,     /* DWC3 host ready, xHCI window mapped to the guest */
+    HV_TYPEC_TEARDOWN,    /* guest asked to release xHCI; waiting or timing out */
+    HV_TYPEC_UNSUPPORTED, /* partner present but not a USB device we can host */
+    HV_TYPEC_FAULT,       /* a hardware step failed; everything is held down */
+};
+
+enum hv_typec_step {
+    HV_TYPEC_STEP_GUEST_RELEASE_REQUEST, /* tell the guest the host role ends */
+    HV_TYPEC_STEP_XHCI_UNMAP,            /* guest xHCI window becomes RAZ/WI */
+    HV_TYPEC_STEP_XHCI_HALT,             /* EL2 stops the controller (RS=0, HCH) */
+    HV_TYPEC_STEP_DWC3_EXIT,             /* SUSPHY + DWC3 core exit */
+    HV_TYPEC_STEP_DWC3_RESET_ASSERT,     /* PIPE->dummy, USB2 PHY off, DWC3 reset */
+    HV_TYPEC_STEP_PHY_OFF,
+    HV_TYPEC_STEP_PHY_ON_USB2,           /* ATC PHY power-on, USB2-only mode */
+    HV_TYPEC_STEP_USB2_PHY_HOST_MODE,    /* while DWC3 is still in reset */
+    HV_TYPEC_STEP_DWC3_RESET_DEASSERT,
+    HV_TYPEC_STEP_DWC3_CORE_INIT_HOST,   /* soft reset, CIO regs, PRTCAP host, SUSPHY */
+    HV_TYPEC_STEP_XHCI_MAP,              /* guest xHCI window becomes pass-through */
+    HV_TYPEC_STEP_GUEST_ATTACH_NOTIFY,   /* tell the guest the host role exists */
+    HV_TYPEC_STEP_COUNT,
+};
+
+#define HV_TYPEC_MAX_STEPS 16
+
+struct hv_typec_plan {
+    u32 count;
+    enum hv_typec_step steps[HV_TYPEC_MAX_STEPS];
+};
+
+enum hv_typec_role {
+    HV_TYPEC_ROLE_NONE,        /* nothing attached */
+    HV_TYPEC_ROLE_HOST,        /* partner is a USB device: we host it */
+    HV_TYPEC_ROLE_UNSUPPORTED, /* partner attached without a USB host role for us */
+};
+
+struct hv_typec_port {
+    enum hv_typec_state state;
+    bool guest_owned; /* false for the m1n1 proxy port: observe only */
+    bool have_snapshot;
+    bool flipped;
+    struct hv_cd3217_snapshot snapshot;
+    u64 deadline_ms;
+    u32 attaches;
+    u32 detaches;
+    u32 forced_teardowns;
+    u32 faults;
+};
+
+void hv_typec_port_init(struct hv_typec_port *port, bool guest_owned);
+enum hv_typec_role hv_typec_desired_role(const struct hv_cd3217_snapshot *snapshot);
+/* A CD3217 snapshot read after INT_EVENT1 was read (events) and cleared. */
+void hv_typec_on_snapshot(struct hv_typec_port *port, const struct hv_cd3217_snapshot *snapshot,
+                          u32 events, u64 now_ms, struct hv_typec_plan *plan);
+void hv_typec_on_tick(struct hv_typec_port *port, u64 now_ms, struct hv_typec_plan *plan);
+void hv_typec_on_guest_released(struct hv_typec_port *port, u64 now_ms,
+                                struct hv_typec_plan *plan);
+void hv_typec_on_step_failed(struct hv_typec_port *port, struct hv_typec_plan *plan);
+/* True only while the guest may touch the xHCI window. */
+bool hv_typec_xhci_guest_visible(const struct hv_typec_port *port);
+const char *hv_typec_step_name(enum hv_typec_step step);
+const char *hv_typec_state_name(enum hv_typec_state state);
+
+#endif
