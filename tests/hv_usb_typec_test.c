@@ -26,7 +26,7 @@ static const struct hv_cd3217_snapshot DP_ONLY = {
 };
 
 static const enum hv_typec_step BRINGUP[] = {
-    HV_TYPEC_STEP_PHY_ON_USB2,          HV_TYPEC_STEP_USB2_PHY_HOST_MODE,
+    HV_TYPEC_STEP_PHY_ON,          HV_TYPEC_STEP_USB2_PHY_HOST_MODE,
     HV_TYPEC_STEP_DWC3_RESET_DEASSERT,  HV_TYPEC_STEP_DWC3_CORE_INIT_HOST,
     HV_TYPEC_STEP_XHCI_MAP,             HV_TYPEC_STEP_GUEST_ATTACH_NOTIFY,
 };
@@ -60,6 +60,7 @@ static void attach(struct hv_typec_port *port, const struct hv_cd3217_snapshot *
     *now += HV_TYPEC_DEBOUNCE_MS;
     hv_typec_on_tick(port, *now, &plan);
     EXPECT(&plan, BRINGUP);
+    assert(plan.phy_mode == HV_TYPEC_PHY_USB2);
     assert(port->state == HV_TYPEC_HOST_UP);
     assert(hv_typec_xhci_guest_visible(port));
 }
@@ -242,12 +243,103 @@ static void failed_step_holds_down_until_next_change(void)
     EXPECT(&plan, BRINGUP);
 }
 
+static const struct hv_cd3217_snapshot DOCK_PIN_D = {
+    .status = HV_CD3217_STATUS_PLUG_PRESENT | HV_CD3217_STATUS_PLUG_UPSIDE_DOWN,
+    .data_status = HV_CD3217_DATA_CONNECTION | HV_CD3217_DATA_USB2 | HV_CD3217_DATA_USB3 |
+                   HV_CD3217_DATA_DP,
+};
+
+static void guest_managed_dp_entry_restarts_xhci(void)
+{
+    /* Architect decision 2026-11-12: the Windows port driver owns the port; EL2
+     * executes its PHY requests but never changes the PHY under a running xHCI. */
+    struct hv_typec_port port;
+    struct hv_typec_plan plan;
+    static const enum hv_typec_step notify[] = {HV_TYPEC_STEP_GUEST_STATUS_NOTIFY};
+    static const enum hv_typec_step release_then_notify[] = {
+        HV_TYPEC_STEP_XHCI_UNMAP,        HV_TYPEC_STEP_XHCI_HALT, HV_TYPEC_STEP_DWC3_EXIT,
+        HV_TYPEC_STEP_DWC3_RESET_ASSERT, HV_TYPEC_STEP_PHY_OFF,
+        HV_TYPEC_STEP_GUEST_STATUS_NOTIFY};
+    static const enum hv_typec_step host_after_dp[] = {
+        HV_TYPEC_STEP_PHY_ON,              HV_TYPEC_STEP_USB2_PHY_HOST_MODE,
+        HV_TYPEC_STEP_DWC3_RESET_DEASSERT, HV_TYPEC_STEP_DWC3_CORE_INIT_HOST,
+        HV_TYPEC_STEP_XHCI_MAP,            HV_TYPEC_STEP_GUEST_ATTACH_NOTIFY};
+    u64 now = 0;
+
+    hv_typec_port_init(&port, true);
+    attach(&port, &HUB, &now); /* EL2 policy before the driver loads (boot, Mu) */
+    hv_typec_set_guest_managed(&port, true);
+    /* Driver asks for USB3+DP while its xHCI child still runs: refused. */
+    assert(!hv_typec_on_guest_request(&port, HV_TYPEC_PHY_USB3_DP, true, now, &plan));
+    assert(plan.count == 0 && hv_typec_xhci_guest_visible(&port));
+
+    /* Dock arrives (replug): guest must release, then EL2 reports and waits. */
+    hv_typec_on_snapshot(&port, &DOCK_PIN_D, HV_CD3217_INT_PLUG_EVENT, now, &plan);
+    hv_typec_on_guest_released(&port, now + 5, &plan);
+    hv_typec_on_tick(&port, now + 5 + HV_TYPEC_DEBOUNCE_MS, &plan);
+    EXPECT(&plan, notify);
+    assert(port.state == HV_TYPEC_AWAIT_GUEST && port.flipped);
+
+    /* Port driver: pin D -> USB3+DP with host. */
+    assert(hv_typec_on_guest_request(&port, HV_TYPEC_PHY_USB3_DP, true, now + 600, &plan));
+    EXPECT(&plan, host_after_dp);
+    assert(plan.phy_mode == HV_TYPEC_PHY_USB3_DP && plan.flipped);
+    assert(hv_typec_xhci_guest_visible(&port));
+
+    /* Driver leaves DP (monitor unplugged from dock): removes its xHCI child first. */
+    hv_typec_on_guest_released(&port, now + 700, &plan);
+    EXPECT(&plan, release_then_notify);
+    assert(!hv_typec_xhci_guest_visible(&port) && port.phy_mode == HV_TYPEC_PHY_OFF);
+    assert(hv_typec_on_guest_request(&port, HV_TYPEC_PHY_USB3, true, now + 710, &plan));
+    assert(plan.count == 6 && plan.steps[0] == HV_TYPEC_STEP_PHY_ON &&
+           plan.phy_mode == HV_TYPEC_PHY_USB3);
+}
+
+static void guest_requests_are_validated(void)
+{
+    struct hv_typec_port port;
+    struct hv_typec_plan plan;
+    static const enum hv_typec_step dp_only[] = {HV_TYPEC_STEP_PHY_ON};
+    static const enum hv_typec_step off_then_dp[] = {HV_TYPEC_STEP_PHY_OFF, HV_TYPEC_STEP_PHY_ON};
+
+    hv_typec_port_init(&port, true);
+    /* EL2-managed port ignores guest requests. */
+    assert(!hv_typec_on_guest_request(&port, HV_TYPEC_PHY_DP, false, 0, &plan));
+    hv_typec_set_guest_managed(&port, true);
+    /* No partner: only OFF is accepted. */
+    assert(!hv_typec_on_guest_request(&port, HV_TYPEC_PHY_DP, false, 0, &plan));
+    assert(hv_typec_on_guest_request(&port, HV_TYPEC_PHY_OFF, false, 0, &plan));
+    assert(plan.count == 0);
+    /* DP-only monitor: no USB data path, so host is refused but DP is fine. */
+    hv_typec_on_snapshot(&port, &DP_ONLY, HV_CD3217_INT_PLUG_EVENT, 0, &plan);
+    assert(!hv_typec_on_guest_request(&port, HV_TYPEC_PHY_DP, false, 1, &plan)); /* debounce */
+    hv_typec_on_tick(&port, HV_TYPEC_DEBOUNCE_MS, &plan);
+    assert(port.state == HV_TYPEC_AWAIT_GUEST);
+    assert(!hv_typec_on_guest_request(&port, HV_TYPEC_PHY_DP, true, 600, &plan));
+    assert(!hv_typec_on_guest_request(&port, HV_TYPEC_PHY_MODE_COUNT, false, 600, &plan));
+    assert(hv_typec_on_guest_request(&port, HV_TYPEC_PHY_DP, false, 600, &plan));
+    EXPECT(&plan, dp_only);
+    assert(port.state == HV_TYPEC_PHY_ONLY && !hv_typec_xhci_guest_visible(&port));
+    /* Re-request in PHY_ONLY switches mode with the PHY going down first. */
+    assert(hv_typec_on_guest_request(&port, HV_TYPEC_PHY_DP, false, 700, &plan));
+    EXPECT(&plan, off_then_dp);
+    /* Unplug while DP-only: PHY goes down at once, guest decides after debounce. */
+    hv_typec_on_snapshot(&port, &NOTHING, HV_CD3217_INT_PLUG_EVENT, 800, &plan);
+    assert(plan.count == 5 && plan.steps[4] == HV_TYPEC_STEP_PHY_OFF);
+    assert(port.phy_mode == HV_TYPEC_PHY_OFF && port.state == HV_TYPEC_DEBOUNCE);
+    /* Proxy port can never become guest-managed. */
+    hv_typec_port_init(&port, false);
+    hv_typec_set_guest_managed(&port, true);
+    assert(!port.guest_managed);
+}
+
 static void names_cover_all_steps(void)
 {
     for (u32 i = 0; i < HV_TYPEC_STEP_COUNT; i++)
         assert(strcmp(hv_typec_step_name((enum hv_typec_step)i), "invalid"));
     assert(!strcmp(hv_typec_step_name(HV_TYPEC_STEP_COUNT), "invalid"));
     assert(!strcmp(hv_typec_state_name(HV_TYPEC_TEARDOWN), "teardown"));
+    assert(!strcmp(hv_typec_state_name(HV_TYPEC_PHY_ONLY), "phy-only"));
 }
 
 int main(void)
@@ -261,6 +353,8 @@ int main(void)
     role_change_under_host_tears_down();
     proxy_port_is_observe_only();
     failed_step_holds_down_until_next_change();
+    guest_managed_dp_entry_restarts_xhci();
+    guest_requests_are_validated();
     names_cover_all_steps();
     puts("hv_usb_typec_test: OK");
     return 0;
