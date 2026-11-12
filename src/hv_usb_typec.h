@@ -26,6 +26,16 @@
  *    registers, PRTCAP host, SUSPHY), then xHCI may start.  Teardown order: xHCI
  *    stopped, DWC3 core exit, DWC3 reset assert (PIPE to dummy, USB2 PHY off),
  *    PHY off.
+ *  - The ATC PHY mode (USB2/USB3/DP/USB3+DP, orientation) must not change while DWC3
+ *    and xHCI run, so DisplayPort alternate-mode entry/exit is the same stop-change-
+ *    restart cycle (architect decision 2026-11-12: one port driver owns the port).
+ *
+ * Two policies:
+ *  - EL2-managed (default, boot and bench): USB host bring-up on every attach.
+ *  - Guest-managed (after the Windows port driver registers): EL2 only reports the
+ *    CD3217 state and executes the guest's PHY-mode requests, still enforcing the
+ *    ordering above (a request is refused while the guest xHCI window is mapped)
+ *    and the bounded release timeout.
  */
 
 #ifdef HV_USB_TYPEC_HOST_TEST
@@ -86,6 +96,17 @@ enum hv_typec_state {
     HV_TYPEC_TEARDOWN,    /* guest asked to release xHCI; waiting or timing out */
     HV_TYPEC_UNSUPPORTED, /* partner present but not a USB device we can host */
     HV_TYPEC_FAULT,       /* a hardware step failed; everything is held down */
+    HV_TYPEC_AWAIT_GUEST, /* guest-managed: partner state reported, no PHY mode yet */
+    HV_TYPEC_PHY_ONLY,    /* guest-managed: PHY up without host (e.g. DP only) */
+};
+
+enum hv_typec_phy_mode {
+    HV_TYPEC_PHY_OFF,
+    HV_TYPEC_PHY_USB2,    /* PIPE on the dummy PHY; what m1n1 does today */
+    HV_TYPEC_PHY_USB3,
+    HV_TYPEC_PHY_DP,      /* DP pin C/E: all four lanes DP, USB2 still available */
+    HV_TYPEC_PHY_USB3_DP, /* DP pin D: two lanes each */
+    HV_TYPEC_PHY_MODE_COUNT,
 };
 
 enum hv_typec_step {
@@ -95,12 +116,13 @@ enum hv_typec_step {
     HV_TYPEC_STEP_DWC3_EXIT,             /* SUSPHY + DWC3 core exit */
     HV_TYPEC_STEP_DWC3_RESET_ASSERT,     /* PIPE->dummy, USB2 PHY off, DWC3 reset */
     HV_TYPEC_STEP_PHY_OFF,
-    HV_TYPEC_STEP_PHY_ON_USB2,           /* ATC PHY power-on, USB2-only mode */
+    HV_TYPEC_STEP_PHY_ON,                /* ATC PHY power-on in plan->phy_mode */
     HV_TYPEC_STEP_USB2_PHY_HOST_MODE,    /* while DWC3 is still in reset */
     HV_TYPEC_STEP_DWC3_RESET_DEASSERT,
     HV_TYPEC_STEP_DWC3_CORE_INIT_HOST,   /* soft reset, CIO regs, PRTCAP host, SUSPHY */
     HV_TYPEC_STEP_XHCI_MAP,              /* guest xHCI window becomes pass-through */
     HV_TYPEC_STEP_GUEST_ATTACH_NOTIFY,   /* tell the guest the host role exists */
+    HV_TYPEC_STEP_GUEST_STATUS_NOTIFY,   /* guest-managed: new CD3217 state to report */
     HV_TYPEC_STEP_COUNT,
 };
 
@@ -108,6 +130,8 @@ enum hv_typec_step {
 
 struct hv_typec_plan {
     u32 count;
+    enum hv_typec_phy_mode phy_mode; /* argument of HV_TYPEC_STEP_PHY_ON */
+    bool flipped;                    /* orientation for HV_TYPEC_STEP_PHY_ON */
     enum hv_typec_step steps[HV_TYPEC_MAX_STEPS];
 };
 
@@ -119,7 +143,9 @@ enum hv_typec_role {
 
 struct hv_typec_port {
     enum hv_typec_state state;
-    bool guest_owned; /* false for the m1n1 proxy port: observe only */
+    bool guest_owned;   /* false for the m1n1 proxy port: observe only */
+    bool guest_managed; /* the Windows port driver decides PHY mode and host role */
+    enum hv_typec_phy_mode phy_mode;
     bool have_snapshot;
     bool flipped;
     struct hv_cd3217_snapshot snapshot;
@@ -140,6 +166,13 @@ void hv_typec_on_guest_released(struct hv_typec_port *port, u64 now_ms,
                                 struct hv_typec_plan *plan);
 void hv_typec_on_step_failed(struct hv_typec_port *port, struct hv_typec_plan *plan);
 /* True only while the guest may touch the xHCI window. */
+/* Windows port driver registered (true) or went away (false, back to EL2 policy). */
+void hv_typec_set_guest_managed(struct hv_typec_port *port, bool managed);
+/* Guest-managed PHY request.  Returns false (empty plan) when refused: proxy port,
+ * EL2-managed port, xHCI still mapped, teardown pending, fault, no partner for a
+ * non-OFF mode, host without a USB data path, or an invalid mode. */
+bool hv_typec_on_guest_request(struct hv_typec_port *port, enum hv_typec_phy_mode mode, bool host,
+                               u64 now_ms, struct hv_typec_plan *plan);
 bool hv_typec_xhci_guest_visible(const struct hv_typec_port *port);
 const char *hv_typec_step_name(enum hv_typec_step step);
 const char *hv_typec_state_name(enum hv_typec_state state);

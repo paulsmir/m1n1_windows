@@ -4,8 +4,11 @@
 
 static void plan_reset(struct hv_typec_plan *plan)
 {
-    if (plan)
+    if (plan) {
         plan->count = 0;
+        plan->phy_mode = HV_TYPEC_PHY_OFF;
+        plan->flipped = false;
+    }
 }
 
 static void plan_add(struct hv_typec_plan *plan, enum hv_typec_step step)
@@ -15,8 +18,9 @@ static void plan_add(struct hv_typec_plan *plan, enum hv_typec_step step)
 }
 
 /* Teardown after the guest no longer drives xHCI (or after the bounded wait). */
-static void plan_teardown_hardware(struct hv_typec_plan *plan)
+static void plan_teardown_hardware(struct hv_typec_port *port, struct hv_typec_plan *plan)
 {
+    port->phy_mode = HV_TYPEC_PHY_OFF;
     plan_add(plan, HV_TYPEC_STEP_XHCI_UNMAP);
     plan_add(plan, HV_TYPEC_STEP_XHCI_HALT);
     plan_add(plan, HV_TYPEC_STEP_DWC3_EXIT);
@@ -24,9 +28,21 @@ static void plan_teardown_hardware(struct hv_typec_plan *plan)
     plan_add(plan, HV_TYPEC_STEP_PHY_OFF);
 }
 
-static void plan_bringup_host(struct hv_typec_plan *plan)
+static void plan_phy_on(struct hv_typec_port *port, enum hv_typec_phy_mode mode,
+                        struct hv_typec_plan *plan)
 {
-    plan_add(plan, HV_TYPEC_STEP_PHY_ON_USB2);
+    port->phy_mode = mode;
+    if (plan) {
+        plan->phy_mode = mode;
+        plan->flipped = port->flipped;
+    }
+    plan_add(plan, HV_TYPEC_STEP_PHY_ON);
+}
+
+static void plan_bringup_host(struct hv_typec_port *port, enum hv_typec_phy_mode mode,
+                              struct hv_typec_plan *plan)
+{
+    plan_phy_on(port, mode, plan);
     plan_add(plan, HV_TYPEC_STEP_USB2_PHY_HOST_MODE);
     plan_add(plan, HV_TYPEC_STEP_DWC3_RESET_DEASSERT);
     plan_add(plan, HV_TYPEC_STEP_DWC3_CORE_INIT_HOST);
@@ -102,10 +118,17 @@ void hv_typec_on_snapshot(struct hv_typec_port *port, const struct hv_cd3217_sna
         case HV_TYPEC_TEARDOWN:
             /* Already tearing down; the latest snapshot is evaluated afterwards. */
             return;
+        case HV_TYPEC_PHY_ONLY:
+            /* PHY up without host (guest-managed DP): nothing maps xHCI, so the
+             * PHY can go down at once; the guest decides after the debounce. */
+            plan_teardown_hardware(port, plan);
+            enter_debounce(port, now_ms);
+            return;
         case HV_TYPEC_OFF:
         case HV_TYPEC_DEBOUNCE:
         case HV_TYPEC_UNSUPPORTED:
         case HV_TYPEC_FAULT:
+        case HV_TYPEC_AWAIT_GUEST:
             enter_debounce(port, now_ms);
             return;
     }
@@ -119,11 +142,16 @@ void hv_typec_on_tick(struct hv_typec_port *port, u64 now_ms, struct hv_typec_pl
 
     switch (port->state) {
         case HV_TYPEC_DEBOUNCE:
+            if (port->guest_managed) {
+                port->state = HV_TYPEC_AWAIT_GUEST;
+                plan_add(plan, HV_TYPEC_STEP_GUEST_STATUS_NOTIFY);
+                return;
+            }
             switch (hv_typec_desired_role(port->have_snapshot ? &port->snapshot : 0)) {
                 case HV_TYPEC_ROLE_HOST:
                     port->state = HV_TYPEC_HOST_UP;
                     port->attaches++;
-                    plan_bringup_host(plan);
+                    plan_bringup_host(port, HV_TYPEC_PHY_USB2, plan);
                     break;
                 case HV_TYPEC_ROLE_UNSUPPORTED:
                     port->state = HV_TYPEC_UNSUPPORTED;
@@ -136,7 +164,7 @@ void hv_typec_on_tick(struct hv_typec_port *port, u64 now_ms, struct hv_typec_pl
         case HV_TYPEC_TEARDOWN:
             /* The guest did not confirm: stop the controller ourselves (bounded). */
             port->forced_teardowns++;
-            plan_teardown_hardware(plan);
+            plan_teardown_hardware(port, plan);
             enter_debounce(port, now_ms);
             return;
         default:
@@ -148,10 +176,62 @@ void hv_typec_on_guest_released(struct hv_typec_port *port, u64 now_ms,
                                 struct hv_typec_plan *plan)
 {
     plan_reset(plan);
-    if (!port || !port->guest_owned || port->state != HV_TYPEC_TEARDOWN)
+    if (!port || !port->guest_owned)
         return;
-    plan_teardown_hardware(plan);
-    enter_debounce(port, now_ms);
+    if (port->state == HV_TYPEC_TEARDOWN) {
+        plan_teardown_hardware(port, plan);
+        enter_debounce(port, now_ms);
+        return;
+    }
+    if (port->guest_managed && port->state == HV_TYPEC_HOST_UP) {
+        /* The port driver removed its xHCI child on its own (e.g. DP entry). */
+        plan_teardown_hardware(port, plan);
+        port->state = HV_TYPEC_AWAIT_GUEST;
+        plan_add(plan, HV_TYPEC_STEP_GUEST_STATUS_NOTIFY);
+    }
+}
+
+void hv_typec_set_guest_managed(struct hv_typec_port *port, bool managed)
+{
+    if (port && port->guest_owned)
+        port->guest_managed = managed;
+}
+
+bool hv_typec_on_guest_request(struct hv_typec_port *port, enum hv_typec_phy_mode mode, bool host,
+                               u64 now_ms, struct hv_typec_plan *plan)
+{
+    enum hv_typec_role role;
+
+    (void)now_ms;
+    plan_reset(plan);
+    if (!port || !port->guest_owned || !port->guest_managed || mode >= HV_TYPEC_PHY_MODE_COUNT)
+        return false;
+    /* Never change the PHY under a running xHCI or an unfinished teardown. */
+    if (port->state == HV_TYPEC_HOST_UP || port->state == HV_TYPEC_TEARDOWN ||
+        port->state == HV_TYPEC_DEBOUNCE || port->state == HV_TYPEC_FAULT)
+        return false;
+    role = hv_typec_desired_role(port->have_snapshot ? &port->snapshot : 0);
+    if (mode != HV_TYPEC_PHY_OFF && role == HV_TYPEC_ROLE_NONE)
+        return false;
+    if (host && (role != HV_TYPEC_ROLE_HOST || mode == HV_TYPEC_PHY_OFF))
+        return false;
+
+    if (port->phy_mode != HV_TYPEC_PHY_OFF)
+        plan_add(plan, HV_TYPEC_STEP_PHY_OFF);
+    if (mode == HV_TYPEC_PHY_OFF) {
+        port->phy_mode = HV_TYPEC_PHY_OFF;
+        port->state = HV_TYPEC_AWAIT_GUEST;
+        return true;
+    }
+    if (host) {
+        plan_bringup_host(port, mode, plan);
+        port->state = HV_TYPEC_HOST_UP;
+        port->attaches++;
+    } else {
+        plan_phy_on(port, mode, plan);
+        port->state = HV_TYPEC_PHY_ONLY;
+    }
+    return true;
 }
 
 void hv_typec_on_step_failed(struct hv_typec_port *port, struct hv_typec_plan *plan)
@@ -166,6 +246,7 @@ void hv_typec_on_step_failed(struct hv_typec_port *port, struct hv_typec_plan *p
     plan_add(plan, HV_TYPEC_STEP_XHCI_HALT);
     plan_add(plan, HV_TYPEC_STEP_DWC3_RESET_ASSERT);
     plan_add(plan, HV_TYPEC_STEP_PHY_OFF);
+    port->phy_mode = HV_TYPEC_PHY_OFF;
 }
 
 bool hv_typec_xhci_guest_visible(const struct hv_typec_port *port)
@@ -178,8 +259,9 @@ const char *hv_typec_step_name(enum hv_typec_step step)
     static const char *const names[HV_TYPEC_STEP_COUNT] = {
         "guest-release-request", "xhci-unmap",        "xhci-halt",
         "dwc3-exit",             "dwc3-reset-assert", "phy-off",
-        "phy-on-usb2",           "usb2-phy-host",     "dwc3-reset-deassert",
+        "phy-on",                "usb2-phy-host",     "dwc3-reset-deassert",
         "dwc3-core-init-host",   "xhci-map",          "guest-attach-notify",
+        "guest-status-notify",
     };
     return step < HV_TYPEC_STEP_COUNT ? names[step] : "invalid";
 }
@@ -199,6 +281,10 @@ const char *hv_typec_state_name(enum hv_typec_state state)
             return "unsupported";
         case HV_TYPEC_FAULT:
             return "fault";
+        case HV_TYPEC_AWAIT_GUEST:
+            return "await-guest";
+        case HV_TYPEC_PHY_ONLY:
+            return "phy-only";
     }
     return "invalid";
 }
