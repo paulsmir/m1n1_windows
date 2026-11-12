@@ -693,6 +693,10 @@ class M1N1Proxy(Reloadable):
     P_DISPLAY_IS_EXTERNAL = 0x1104
     P_DISPLAY_PREPARE_GUEST_SURFACE = 0x1105
     P_DISPLAY_DIAG_OVERLAY = 0x1106
+    # 0x1107-0x110a are taken by branch gpu/hc0-cursor-diag.
+    P_DISPLAY_INJECT_REFUSE_SWAPS = 0x110b
+    P_DISPLAY_INJECT_DROP_LATCHES = 0x110c
+    P_DISPLAY_SCANOUT_RECOVERY_STATUS = 0x110d
 
     P_DAPF_INIT_ALL = 0x1200
     P_DAPF_INIT = 0x1201
@@ -1269,6 +1273,27 @@ class M1N1Proxy(Reloadable):
         # R13: slot-1 test surface over slot 0; returns 0 or a negative stage code.
         return self.request(self.P_DISPLAY_DIAG_OVERLAY, argb, x, y, width, height,
                             (flags & 0xff) | (hold_ms << 8), signed=True)
+    def display_inject_refuse_swaps(self, count):
+        # RQ-2: the next `count` swaps fail at the A408 stage (one-shot, 0
+        # disarms); returns the count that was pending, -1 without an owner.
+        return self.request(self.P_DISPLAY_INJECT_REFUSE_SWAPS, count, signed=True)
+    def display_inject_drop_latches(self, count):
+        # RQ-2: the next `count` exact D589s are treated as not arrived.
+        return self.request(self.P_DISPLAY_INJECT_DROP_LATCHES, count, signed=True)
+    def display_scanout_recovery_status(self):
+        # RQ-2 counters (struct display_scanout_recovery_status, 40 bytes).
+        size = 40
+        address = self.heap.malloc(size)
+        try:
+            if not self.request(self.P_DISPLAY_SCANOUT_RECOVERY_STATUS, address, size):
+                return None
+            values = struct.unpack("<QQIIIIII", self.iface.readmem(address, size))
+        finally:
+            self.heap.free(address)
+        return dict(zip(("latch_deadline_expiries", "latch_poll_errors",
+                         "late_latches_ignored", "injected_refusals",
+                         "dropped_latches", "pending_refuse_swaps",
+                         "pending_drop_latches", "abandoned_swap_id"), values))
 
     def dapf_init_all(self):
         return self.request(self.P_DAPF_INIT_ALL)

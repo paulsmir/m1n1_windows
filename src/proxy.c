@@ -706,6 +706,16 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
                 request->args[0], request->args[1], request->args[2],
                 request->args[3], request->args[4], request->args[5]);
             break;
+        case P_DISPLAY_INJECT_REFUSE_SWAPS:
+            reply->retval = display_scanout_inject_refuse_swaps(request->args[0]);
+            break;
+        case P_DISPLAY_INJECT_DROP_LATCHES:
+            reply->retval = display_scanout_inject_drop_latches(request->args[0]);
+            break;
+        case P_DISPLAY_SCANOUT_RECOVERY_STATUS:
+            reply->retval = hv_agx_scanout_recovery_status(
+                (void *)request->args[0], request->args[1]);
+            break;
 
         case P_DAPF_INIT_ALL:
             reply->retval = dapf_init_all();

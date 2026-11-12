@@ -192,6 +192,10 @@ typedef enum {
     P_DISPLAY_IS_EXTERNAL,
     P_DISPLAY_PREPARE_GUEST_SURFACE,
     P_DISPLAY_DIAG_OVERLAY, /* 0x1106, R13 two-slot DCP diagnostic */
+    /* 0x1107-0x110a are taken by branch gpu/hc0-cursor-diag. */
+    P_DISPLAY_INJECT_REFUSE_SWAPS = 0x110b, /* RQ-2 fault injection */
+    P_DISPLAY_INJECT_DROP_LATCHES = 0x110c, /* RQ-2 fault injection */
+    P_DISPLAY_SCANOUT_RECOVERY_STATUS = 0x110d, /* RQ-2 counters */
 
     P_DAPF_INIT_ALL = 0x1200,
     P_DAPF_INIT,

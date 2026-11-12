@@ -945,6 +945,36 @@ void display_scanout_latch_abandon(u32 swap_id)
         dcp_iomfb_owner_abandon_swap(dcp, swap_id);
 }
 
+s64 display_scanout_inject_refuse_swaps(u32 count)
+{
+    if (!dcp || !dcp->iomfb_owner_registered)
+        return -1;
+    return __atomic_exchange_n(&dcp->iomfb_inject_refuse_a408, count,
+                               __ATOMIC_RELAXED);
+}
+
+s64 display_scanout_inject_drop_latches(u32 count)
+{
+    if (!dcp || !dcp->iomfb_owner_registered)
+        return -1;
+    return __atomic_exchange_n(&dcp->iomfb_inject_drop_d589, count,
+                               __ATOMIC_RELAXED);
+}
+
+void display_scanout_recovery_counters(struct display_scanout_recovery_status *status)
+{
+    if (!status || !dcp)
+        return;
+    status->late_latches_ignored = dcp->iomfb_late_latches_ignored;
+    status->injected_refusals = dcp->iomfb_injected_refusals;
+    status->dropped_latches = dcp->iomfb_dropped_latches;
+    status->pending_refuse_swaps =
+        __atomic_load_n(&dcp->iomfb_inject_refuse_a408, __ATOMIC_RELAXED);
+    status->pending_drop_latches =
+        __atomic_load_n(&dcp->iomfb_inject_drop_d589, __ATOMIC_RELAXED);
+    status->abandoned_swap_id = dcp->iomfb_abandoned_swap_id;
+}
+
 bool display_scanout_observe_latched(u32 *swap_id, u64 *surface_iova)
 {
     if (!swap_id || !surface_iova || !dcp || !dcp_iomfb_owner_active(dcp))

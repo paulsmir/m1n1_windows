@@ -1107,6 +1107,24 @@ bool hv_agx_g2_resources_map(void)
     return true;
 }
 
+bool hv_agx_scanout_recovery_status(void *destination, uint64_t size)
+{
+    struct display_scanout_recovery_status status;
+
+    if (!destination || size != sizeof(status))
+        return false;
+    memset(&status, 0, sizeof(status));
+    /* Diagnostic read without service_lock: each counter is one aligned
+     * load and only grows. */
+    status.latch_deadline_expiries =
+        __atomic_load_n(&scanout_service.latch_deadline_expiries, __ATOMIC_RELAXED);
+    status.latch_poll_errors =
+        __atomic_load_n(&scanout_service.latch_poll_errors, __ATOMIC_RELAXED);
+    display_scanout_recovery_counters(&status);
+    memcpy(destination, &status, sizeof(status));
+    return true;
+}
+
 void hv_agx_scanout_service_run_once(void)
 {
     bool inject_scanout = false;

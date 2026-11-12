@@ -51,6 +51,28 @@ int display_scanout_latch_poll(u32 expected_swap_id);
 /* RQ-2: the broker service stopped waiting for the latch of swap_id; the
  * next swap may start and a late D589 of swap_id is ignored. */
 void display_scanout_latch_abandon(u32 swap_id);
+/* RQ-2 fault injection for hardware tests, proxy only.  Arms a one-shot
+ * count (replacing the pending one; 0 disarms) and returns the count that
+ * was pending, or -1 without an IOMFB owner.  refuse_swaps: the next swaps
+ * fail at the A408 stage (A408 is not sent).  drop_latches: the next exact
+ * D589s are acknowledged but treated as not arrived. */
+s64 display_scanout_inject_refuse_swaps(u32 count);
+s64 display_scanout_inject_drop_latches(u32 count);
+/* RQ-2 counters, read by P_DISPLAY_SCANOUT_RECOVERY_STATUS. */
+struct display_scanout_recovery_status {
+    u64 latch_deadline_expiries;  /* broker service */
+    u64 latch_poll_errors;        /* broker service */
+    u32 late_latches_ignored;     /* D589 of an abandoned swap */
+    u32 injected_refusals;        /* swaps refused by injection */
+    u32 dropped_latches;          /* D589s dropped by injection */
+    u32 pending_refuse_swaps;
+    u32 pending_drop_latches;
+    u32 abandoned_swap_id;        /* last abandoned swap whose D589 is due */
+};
+_Static_assert(sizeof(struct display_scanout_recovery_status) == 40,
+               "scanout recovery status ABI size");
+/* Fills the DCP half of the status (the service half stays untouched). */
+void display_scanout_recovery_counters(struct display_scanout_recovery_status *status);
 bool display_scanout_observe_latched(u32 *swap_id, u64 *surface_iova);
 bool display_scanout_quiesce_begin(u64 *cookie);
 int display_scanout_quiesce_poll(u64 cookie);

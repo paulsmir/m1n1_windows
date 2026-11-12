@@ -155,6 +155,19 @@ static const struct dcp_iomfb_property_ops dcp_iomfb_property_ops = {
     .release = dcp_iomfb_property_release,
 };
 
+/* RQ-2 fault injection: consumes one unit of a one-shot count armed by a
+ * proxy op on another CPU. */
+static bool dcp_iomfb_take_injection(u32 *count)
+{
+    u32 value = __atomic_load_n(count, __ATOMIC_RELAXED);
+
+    while (value && !__atomic_compare_exchange_n(count, &value, value - 1, false,
+                                                 __ATOMIC_RELAXED,
+                                                 __ATOMIC_RELAXED))
+        ;
+    return value != 0;
+}
+
 static int dcp_iomfb_owner_platform(void *opaque, unsigned int callback_id,
                                     const void *input, u32 input_size,
                                     void *output, u32 output_size)
@@ -202,7 +215,14 @@ static int dcp_iomfb_owner_platform(void *opaque, unsigned int callback_id,
         dcp->iomfb_expected_swap_id, &completed);
     if (latch == DCP_IOMFB_LATCH_INVALID)
         return -1;
-    if (latch == DCP_IOMFB_LATCH_MATCHED) {
+    if (latch == DCP_IOMFB_LATCH_MATCHED &&
+        dcp_iomfb_take_injection(&dcp->iomfb_inject_drop_d589)) {
+        /* RQ-2 fault injection: acknowledged to DCP, but the latch is
+         * treated as not arrived; the swap stays expected. */
+        dcp->iomfb_dropped_latches++;
+        printf("dcp-iomfb: injected D589 drop swap_id=%u (count=%u)\n",
+               completed, dcp->iomfb_dropped_latches);
+    } else if (latch == DCP_IOMFB_LATCH_MATCHED) {
         dcp->iomfb_latched_swap_id = completed;
         dcp->iomfb_expected_swap_id = 0;
         printf("dcp-iomfb: exact D589 latch swap_id=%u\n", completed);
@@ -685,6 +705,15 @@ static int dcp_iomfb_owner_submit_built(dcp_dev_t *dcp, const u8 *start_input)
         !dcp_iomfb_present_set_swap_id_v13_5(&dcp->iomfb_present_request,
                                               swap_id))
         return -1;
+
+    /* RQ-2 fault injection: refuse this swap at the A408 stage.  A408 is
+     * not sent, so DCP is left with this A407 swap_start only. */
+    if (dcp_iomfb_take_injection(&dcp->iomfb_inject_refuse_a408)) {
+        dcp->iomfb_injected_refusals++;
+        printf("dcp-iomfb: injected A408 refusal swap_id=%u (count=%u)\n",
+               swap_id, dcp->iomfb_injected_refusals);
+        return -1;
+    }
 
     /* D589 may arrive while the synchronous A408 ACK is being pumped. */
     dcp_iomfb_owner_arm(dcp, swap_id);
