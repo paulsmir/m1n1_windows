@@ -42,6 +42,7 @@
 #ifdef HV_USB_TYPEC_HOST_TEST
 #include <stdbool.h>
 #include <stdint.h>
+typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
 typedef uint64_t u64;
@@ -88,6 +89,7 @@ struct hv_tipd_snapshot {
     u32 status;
     u32 data_status;
     u16 power_status;
+    u8 system_power_state; /* SYSTEM_POWER_STATE 0x20: 0 = S0 (observation only) */
 };
 
 enum hv_typec_state {

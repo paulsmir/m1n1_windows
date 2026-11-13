@@ -34,6 +34,7 @@ static void serve(struct fbus *b)
     if (addr == 0x38 && reg == HV_TIPD_REG_STATUS) v = 0x100cb60d;
     if (addr == 0x38 && reg == HV_TIPD_REG_DATA_STATUS) v = 0x10000091;
     if (addr == 0x38 && reg == HV_TIPD_REG_POWER_STATUS) v = 0x0e5f;
+    if (reg == HV_TIPD_REG_POWER_STATE) v = addr == 0x3f ? 0x00 : 0x07;
     b->rx[0] = len;
     memset(&b->rx[1], 0, len);
     for (u32 i = 0; i < len && i < 4; i++)
@@ -98,20 +99,22 @@ static void stepper_runs_without_waiting(void)
             saw_port1 = true;
             assert(r.snap.status == 0x108282ff && r.snap.data_status == 0x00008573);
             assert(r.snap.power_status == 0x000d && r.events_lo == 0x400);
+            assert(r.snap.system_power_state == 0x00);
         } else {
             assert(r.snap.status == 0x100cb60d && r.snap.power_status == 0x0e5f);
+            assert(r.snap.system_power_state == 0x07);
         }
     }
     assert(saw_port1 && reports == 2);
     assert(worst <= HV_I2C_ASYNC_POLL_ACCESSES && worst <= HV_I2C_ASYNC_START_ACCESSES + 4);
-    /* 2 ports x 4 registers x (1 start + 2 busy polls + 1 done poll) = 32 calls. */
-    assert(calls == 32);
+    /* 2 ports x 5 registers x (1 start + 2 busy polls + 1 done poll) = 40 calls. */
+    assert(calls == 40);
     assert(!run.sweeping);
     /* Nothing happens until the next period. */
     assert(!hv_usb_observe_step(&run, 999, &r) && run.i2c.state != HV_I2C_ASYNC_BUSY);
     /* Next sweep: the guest port's shadow policy now plans the bring-up (dry run). */
     bool planned = false;
-    for (u32 i = 0; i < 64; i++)
+    for (u32 i = 0; i < 80; i++)
         if (hv_usb_observe_step(&run, 1000, &r) && r.port == 1 && r.plan.count == 6)
             planned = true;
     assert(planned);
