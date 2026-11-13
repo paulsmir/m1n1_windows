@@ -1,5 +1,6 @@
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "../src/hv_usb_observe.h"
 
@@ -8,6 +9,121 @@ static const struct hv_tipd_snapshot HUB = {
     .data_status = HV_TIPD_DATA_CONNECTION | HV_TIPD_DATA_USB2,
     .power_status = 0x0001,
 };
+
+/* Fake I2C bus: two CD321x-like controllers (EXP2396 values), transfer completes after
+ * `busy` status reads; registers are served as SMBus blocks [len, bytes...]. */
+struct fbus {
+    u32 tx[8];
+    u32 ntx;
+    u32 status_reads;
+    u32 busy;
+    bool hang;
+    u8 rx[17];
+    u32 nrx, rxpos;
+    u32 max_accesses_per_call;
+};
+
+static void serve(struct fbus *b)
+{
+    u8 addr = (b->tx[0] >> 1) & 0x7f, reg = b->tx[1], len = (b->tx[3] & 0xff) - 1;
+    u32 v = 0;
+    if (addr == 0x3f && reg == HV_TIPD_REG_STATUS) v = 0x108282ff;
+    if (addr == 0x3f && reg == HV_TIPD_REG_DATA_STATUS) v = 0x00008573;
+    if (addr == 0x3f && reg == HV_TIPD_REG_POWER_STATUS) v = 0x000d;
+    if (addr == 0x3f && reg == HV_TIPD_REG_INT_EVENT1) v = 0x00000400;
+    if (addr == 0x38 && reg == HV_TIPD_REG_STATUS) v = 0x100cb60d;
+    if (addr == 0x38 && reg == HV_TIPD_REG_DATA_STATUS) v = 0x10000091;
+    if (addr == 0x38 && reg == HV_TIPD_REG_POWER_STATUS) v = 0x0e5f;
+    b->rx[0] = len;
+    memset(&b->rx[1], 0, len);
+    for (u32 i = 0; i < len && i < 4; i++)
+        b->rx[1 + i] = (u8)(v >> (8 * i));
+    b->nrx = len + 1;
+    b->rxpos = 0;
+}
+
+static u32 fb_read(void *ctx, u32 off)
+{
+    struct fbus *b = (struct fbus *)(uintptr_t)(*(u64 *)ctx);
+    if (off == HV_I2C_REG_STATUS) {
+        if (b->hang || ++b->status_reads <= b->busy)
+            return HV_I2C_STATUS_BUSY;
+        if (b->rxpos == 0 && b->nrx == 0)
+            serve(b);
+        return HV_I2C_STATUS_ENDED;
+    }
+    if (off == HV_I2C_REG_FIFO_RX)
+        return b->rxpos < b->nrx ? b->rx[b->rxpos++] : HV_I2C_RX_EMPTY;
+    return 0;
+}
+
+static void fb_write(void *ctx, u32 off, u32 val)
+{
+    struct fbus *b = (struct fbus *)(uintptr_t)(*(u64 *)ctx);
+    if (off == HV_I2C_REG_STATUS) {
+        b->ntx = 0;
+        b->status_reads = 0;
+        b->nrx = 0;
+        b->rxpos = 0;
+    }
+    if (off == HV_I2C_REG_FIFO_TX && b->ntx < 8)
+        b->tx[b->ntx++] = val;
+}
+
+static const struct hv_i2c_async_ops FB_OPS = {fb_read, fb_write};
+
+static void stepper_runs_without_waiting(void)
+{
+    static struct fbus bus = {.busy = 2};
+    struct hv_usb_pc pc[2] = {
+        {HV_USB_PC_I2C, 0, (u64)(uintptr_t)&bus, 0x38},
+        {HV_USB_PC_I2C, 1, (u64)(uintptr_t)&bus, 0x3f},
+    };
+    struct hv_usb_observe_run run;
+    struct hv_usb_observe_report r;
+    u32 reports = 0, calls = 0, worst = 0;
+    bool saw_port1 = false;
+
+    hv_usb_observe_run_init(&run, pc, 2, 1U << 1, &FB_OPS, 50);
+    /* One sweep at t=0: each call does one start or one poll. */
+    for (u64 t = 0; reports < 2 && calls < 200; calls++) {
+        bool rep = hv_usb_observe_step(&run, t, &r);
+        if (run.i2c.accesses_last > worst)
+            worst = run.i2c.accesses_last;
+        if (!rep)
+            continue;
+        reports++;
+        assert(r.ok);
+        if (r.port == 1) {
+            saw_port1 = true;
+            assert(r.snap.status == 0x108282ff && r.snap.data_status == 0x00008573);
+            assert(r.snap.power_status == 0x000d && r.events_lo == 0x400);
+        } else {
+            assert(r.snap.status == 0x100cb60d && r.snap.power_status == 0x0e5f);
+        }
+    }
+    assert(saw_port1 && reports == 2);
+    assert(worst <= HV_I2C_ASYNC_POLL_ACCESSES && worst <= HV_I2C_ASYNC_START_ACCESSES + 4);
+    /* 2 ports x 4 registers x (1 start + 2 busy polls + 1 done poll) = 32 calls. */
+    assert(calls == 32);
+    assert(!run.sweeping);
+    /* Nothing happens until the next period. */
+    assert(!hv_usb_observe_step(&run, 999, &r) && run.i2c.state != HV_I2C_ASYNC_BUSY);
+    /* Next sweep: the guest port's shadow policy now plans the bring-up (dry run). */
+    bool planned = false;
+    for (u32 i = 0; i < 64; i++)
+        if (hv_usb_observe_step(&run, 1000, &r) && r.port == 1 && r.plan.count == 6)
+            planned = true;
+    assert(planned);
+
+    /* A transfer that never ends costs bounded polls, then the port reports an error. */
+    bus.hang = true;
+    u32 n = 0;
+    while (!hv_usb_observe_step(&run, 2000, &r) && n < 200)
+        n++;
+    assert(!r.ok && run.transfer_errors == 1 && n <= 52);
+    bus.hang = false;
+}
 
 int main(void)
 {
@@ -56,6 +172,7 @@ int main(void)
     hv_usb_observe_account(&obs, 1200);
     hv_usb_observe_account(&obs, 800);
     assert(obs.poll_us_last == 800 && obs.poll_us_max == 1200);
+    stepper_runs_without_waiting();
     puts("hv_usb_observe_test: OK");
     return 0;
 }
