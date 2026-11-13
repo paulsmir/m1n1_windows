@@ -1,0 +1,164 @@
+/* SPDX-License-Identifier: MIT */
+
+#include "hv_usb_observe.h"
+
+void hv_usb_observe_init(struct hv_usb_observe *obs, u32 guest_port)
+{
+    if (!obs)
+        return;
+    *obs = (struct hv_usb_observe){0};
+    for (u32 i = 0; i < HV_USB_OBSERVE_PORTS; i++)
+        hv_typec_port_init(&obs->port[i].shadow, i == guest_port);
+}
+
+bool hv_usb_observe_due(struct hv_usb_observe *obs, u64 now_ms)
+{
+    if (!obs)
+        return false;
+    if (obs->polled && now_ms - obs->last_poll_ms < HV_USB_OBSERVE_PERIOD_MS)
+        return false;
+    obs->polled = true;
+    obs->last_poll_ms = now_ms;
+    return true;
+}
+
+bool hv_usb_observe_record(struct hv_usb_observe *obs, u32 port, bool ok,
+                           const struct hv_cd3217_snapshot *snap, u32 events_lo, u64 now_ms,
+                           struct hv_typec_plan *shadow_plan)
+{
+    struct hv_usb_observe_port *p;
+    bool changed;
+
+    if (shadow_plan)
+        shadow_plan->count = 0;
+    if (!obs || port >= HV_USB_OBSERVE_PORTS)
+        return false;
+    p = &obs->port[port];
+    p->reads++;
+    if (!ok || !snap) {
+        p->read_errors++;
+        return false;
+    }
+    p->present = true;
+    /* INT_EVENT1 is never cleared in U1, so only newly set bits count as a change. */
+    changed = !p->have || p->last.status != snap->status ||
+              p->last.data_status != snap->data_status ||
+              p->last.power_status != snap->power_status || (events_lo & ~p->events_lo);
+    /* Shadow policy sees new latched bits as events, like the U4 executor will. */
+    hv_typec_on_snapshot(&p->shadow, snap, events_lo & ~p->events_lo, now_ms, shadow_plan);
+    if (shadow_plan && !shadow_plan->count)
+        hv_typec_on_tick(&p->shadow, now_ms, shadow_plan);
+    p->last = *snap;
+    p->events_lo = events_lo;
+    p->have = true;
+    return changed;
+}
+
+bool hv_usb_observe_heartbeat_due(struct hv_usb_observe *obs, u64 now_ms)
+{
+    if (!obs || now_ms - obs->last_heartbeat_ms < HV_USB_OBSERVE_HEARTBEAT_MS)
+        return false;
+    obs->last_heartbeat_ms = now_ms;
+    return true;
+}
+
+void hv_usb_observe_account(struct hv_usb_observe *obs, u64 poll_us)
+{
+    if (!obs)
+        return;
+    obs->poll_us_last = poll_us;
+    if (poll_us > obs->poll_us_max)
+        obs->poll_us_max = poll_us;
+}
+
+#ifndef HV_USB_OBSERVE_HOST_TEST
+#include "adt.h"
+#include "i2c.h"
+#include "iodev.h"
+#include "tps6598x.h"
+#include "utils.h"
+
+static struct hv_usb_observe hv_usb_obs;
+static i2c_dev_t *hv_usb_obs_i2c;
+static tps6598x_dev_t *hv_usb_obs_hpm[HV_USB_OBSERVE_PORTS];
+static int hv_usb_obs_state; /* 0 = not started, 1 = running, -1 = disabled */
+
+static bool obs_start(void)
+{
+    char path[48];
+    u32 guest_port = 1; /* proxy is IODEV_USB0 on J313; see DESIGN USB-D7 */
+
+    if (iodev_get_usage(IODEV_USB0 + 1))
+        guest_port = 0;
+    hv_usb_observe_init(&hv_usb_obs, guest_port);
+    hv_usb_obs_i2c = i2c_init("/arm-io/i2c0");
+    if (!hv_usb_obs_i2c)
+        return false;
+    for (u32 i = 0; i < HV_USB_OBSERVE_PORTS; i++) {
+        snprintf(path, sizeof(path), "/arm-io/i2c0/hpmBusManager/hpm%u", i);
+        hv_usb_obs_hpm[i] = tps6598x_init(path, hv_usb_obs_i2c);
+    }
+    printf("usb-observe: U1 read-only CD3217 poll every %u ms, guest port %u\n",
+           HV_USB_OBSERVE_PERIOD_MS, guest_port);
+    return true;
+}
+
+static bool obs_read(tps6598x_dev_t *hpm, struct hv_cd3217_snapshot *s, u32 *events_lo)
+{
+    u8 st[4], ds[4], ps[2], ev[HV_USB_OBSERVE_INT_BYTES];
+
+    if (!hpm || tps6598x_read_reg(hpm, HV_CD3217_REG_STATUS, st, sizeof(st)) ||
+        tps6598x_read_reg(hpm, HV_CD3217_REG_DATA_STATUS, ds, sizeof(ds)) ||
+        tps6598x_read_reg(hpm, HV_CD3217_REG_POWER_STATUS, ps, sizeof(ps)) ||
+        tps6598x_read_reg(hpm, HV_CD3217_REG_INT_EVENT1, ev, sizeof(ev)))
+        return false;
+    s->status = st[0] | st[1] << 8 | st[2] << 16 | (u32)st[3] << 24;
+    s->data_status = ds[0] | ds[1] << 8 | ds[2] << 16 | (u32)ds[3] << 24;
+    s->power_status = ps[0] | ps[1] << 8;
+    *events_lo = ev[0] | ev[1] << 8 | ev[2] << 16 | (u32)ev[3] << 24;
+    return true;
+}
+
+void hv_usb_observe_tick(void)
+{
+    u64 start = get_ticks();
+    u64 now_ms = ticks_to_msecs(start);
+
+    if (hv_usb_obs_state < 0 || !hv_usb_observe_due(&hv_usb_obs, now_ms))
+        return;
+    if (!hv_usb_obs_state) {
+        hv_usb_obs_state = obs_start() ? 1 : -1;
+        if (hv_usb_obs_state < 0) {
+            printf("usb-observe: i2c0 unavailable, observation disabled\n");
+            return;
+        }
+    }
+
+    for (u32 i = 0; i < HV_USB_OBSERVE_PORTS; i++) {
+        struct hv_cd3217_snapshot s = {0};
+        struct hv_typec_plan plan;
+        u32 ev = 0;
+        bool ok = obs_read(hv_usb_obs_hpm[i], &s, &ev);
+        if (!hv_usb_obs_hpm[i])
+            continue;
+        if (hv_usb_observe_record(&hv_usb_obs, i, ok, &s, ev, now_ms, &plan) || plan.count) {
+            printf("usb-observe: hpm%u status=0x%08x data=0x%08x power=0x%04x int=0x%08x "
+                   "shadow=%s",
+                   i, s.status, s.data_status, s.power_status, ev,
+                   hv_typec_state_name(hv_usb_obs.port[i].shadow.state));
+            for (u32 j = 0; j < plan.count; j++)
+                printf("%s%s", j ? "," : " would:", hv_typec_step_name(plan.steps[j]));
+            printf("\n");
+        } else if (!ok && hv_usb_obs.port[i].read_errors <= 3) {
+            printf("usb-observe: hpm%u read failed (%u)\n", i, hv_usb_obs.port[i].read_errors);
+        }
+    }
+
+    hv_usb_observe_account(&hv_usb_obs, ticks_to_usecs(get_ticks() - start));
+    if (hv_usb_observe_heartbeat_due(&hv_usb_obs, now_ms))
+        printf("usb-observe: heartbeat poll_us last=%lu max=%lu reads=%u/%u errors=%u/%u\n",
+               hv_usb_obs.poll_us_last, hv_usb_obs.poll_us_max, hv_usb_obs.port[0].reads,
+               hv_usb_obs.port[1].reads, hv_usb_obs.port[0].read_errors,
+               hv_usb_obs.port[1].read_errors);
+}
+#endif
