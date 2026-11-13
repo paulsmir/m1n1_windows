@@ -21,6 +21,7 @@
 #include <stdint.h>
 typedef uint8_t u8;
 typedef uint32_t u32;
+typedef uint64_t u64;
 #else
 #include "types.h"
 #endif
@@ -36,14 +37,14 @@ enum hv_usb_pc_transport {
 struct hv_usb_pc {
     enum hv_usb_pc_transport transport;
     u32 port;
-    /* Returns 0 on success.  NULL for transports without a backend yet. */
-    int (*read_reg)(void *ctx, u8 reg, u8 *buf, size_t len);
-    void *ctx;
+    u64 bus_base; /* I2C: controller MMIO base (ADT reg of the bus); 0 = no backend */
+    u8 addr;      /* I2C: 7-bit address (ADT hpm-iic-addr) */
 };
 
 /* "hpm0".."hpm7" -> 0..7; anything else -> -1. */
 int hv_usb_pc_port_from_name(const char *name);
-int hv_usb_pc_read(const struct hv_usb_pc *pc, u8 reg, u8 *buf, size_t len);
+/* True when the runtime path can read this controller without blocking
+ * (I2C through hv_i2c_async; SPMI has no backend yet). */
 bool hv_usb_pc_readable(const struct hv_usb_pc *pc);
 
 #ifndef HV_USB_PC_HOST_TEST

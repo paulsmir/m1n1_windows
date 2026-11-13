@@ -13,55 +13,40 @@ int hv_usb_pc_port_from_name(const char *name)
 
 bool hv_usb_pc_readable(const struct hv_usb_pc *pc)
 {
-    return pc && pc->transport != HV_USB_PC_NONE && pc->read_reg;
-}
-
-int hv_usb_pc_read(const struct hv_usb_pc *pc, u8 reg, u8 *buf, size_t len)
-{
-    if (!hv_usb_pc_readable(pc) || !buf || !len)
-        return -1;
-    return pc->read_reg(pc->ctx, reg, buf, len);
+    return pc && pc->transport == HV_USB_PC_I2C && pc->bus_base && pc->addr && pc->addr < 0x80;
 }
 
 #ifndef HV_USB_PC_HOST_TEST
 #include "adt.h"
-#include "i2c.h"
+#include "pmgr.h"
 #include "string.h"
-#include "tps6598x.h"
 #include "utils.h"
-
-static int pc_i2c_read(void *ctx, u8 reg, u8 *buf, size_t len)
-{
-    return tps6598x_read_reg(ctx, reg, buf, len);
-}
 
 static u32 discover_i2c(struct hv_usb_pc *out, u32 count, u32 max)
 {
-    char bus[16], hpm_path[64];
+    char bus[16];
+    int path[8];
 
     for (u32 b = 0; b < 8 && count < max; b++) {
+        u64 base;
+
         snprintf(bus, sizeof(bus), "/arm-io/i2c%u", b);
-        int node = adt_path_offset(adt, bus);
+        int node = adt_path_offset_trace(adt, bus, path);
         if (node < 0)
             continue;
         int mgr = adt_first_child_offset(adt, node);
         if (mgr < 0 || !adt_is_compatible(adt, mgr, "usbc,manager"))
             continue;
-        const char *mgr_name = adt_get_name(adt, mgr);
-        i2c_dev_t *i2c = i2c_init(bus);
-        if (!mgr_name || !i2c)
+        /* Same bring-up as i2c_init(): bus base from the ADT, power domain on. */
+        if (adt_get_reg(adt, path, "reg", 0, &base, NULL) < 0 || pmgr_adt_power_enable(bus))
             continue;
         ADT_FOREACH_CHILD(adt, mgr)
         {
             int port = hv_usb_pc_port_from_name(adt_get_name(adt, mgr));
-            if (port < 0 || count >= max)
+            const u8 *addr = adt_getprop(adt, mgr, "hpm-iic-addr", NULL);
+            if (port < 0 || !addr || count >= max)
                 continue;
-            snprintf(hpm_path, sizeof(hpm_path), "%s/%s/%s", bus, mgr_name,
-                     adt_get_name(adt, mgr));
-            tps6598x_dev_t *tps = tps6598x_init(hpm_path, i2c);
-            if (!tps)
-                continue;
-            out[count++] = (struct hv_usb_pc){HV_USB_PC_I2C, (u32)port, pc_i2c_read, tps};
+            out[count++] = (struct hv_usb_pc){HV_USB_PC_I2C, (u32)port, base, *addr};
         }
     }
     return count;
@@ -79,7 +64,7 @@ static u32 discover_spmi(struct hv_usb_pc *out, u32 count, u32 max)
         {
             int port = hv_usb_pc_port_from_name(adt_get_name(adt, node));
             if (port >= 0 && count < max)
-                out[count++] = (struct hv_usb_pc){HV_USB_PC_SPMI, (u32)port, NULL, NULL};
+                out[count++] = (struct hv_usb_pc){HV_USB_PC_SPMI, (u32)port, 0, 0};
         }
     }
     return count;

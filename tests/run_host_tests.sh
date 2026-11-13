@@ -88,6 +88,7 @@ hv_usb_dma_policy_test
 hv_apgpio_filter_test
 hv_usb_observe_test
 hv_usb_pc_test
+hv_i2c_async_test
 iodev_console_backpressure_test
 ringbuffer_test
 rtkit_deferred_test
@@ -398,8 +399,12 @@ for name in "$@"; do
             sources="$sources src/hv_usb_dma_policy.c"
             ;;
         hv_usb_observe_test)
-            definitions="-DHV_USB_OBSERVE_HOST_TEST -DHV_USB_TYPEC_HOST_TEST -DHV_USB_PC_HOST_TEST"
-            sources="$sources src/hv_usb_observe.c src/hv_usb_typec.c"
+            definitions="-DHV_USB_OBSERVE_HOST_TEST -DHV_USB_TYPEC_HOST_TEST -DHV_USB_PC_HOST_TEST -DHV_I2C_ASYNC_HOST_TEST"
+            sources="$sources src/hv_usb_observe.c src/hv_usb_typec.c src/hv_usb_pc.c src/hv_i2c_async.c"
+            ;;
+        hv_i2c_async_test)
+            definitions="-DHV_I2C_ASYNC_HOST_TEST"
+            sources="$sources src/hv_i2c_async.c"
             ;;
         hv_usb_pc_test)
             definitions="-DHV_USB_PC_HOST_TEST"
