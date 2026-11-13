@@ -85,6 +85,7 @@ hv_sgi_diag_test
 hv_vgic_diag_test
 hv_vgic_redist_test
 hv_xhci_handoff_test
+atcphy_test
 iodev_console_backpressure_test
 ringbuffer_test
 rtkit_deferred_test
@@ -390,6 +391,12 @@ for name in "$@"; do
             ;;
         hv_ntos_identity_test)
             sources="$sources src/hv_ntos_identity.c"
+            ;;
+        atcphy_test)
+            # atcphy.c keeps the GNU C of its Asahi origin (statement
+            # expressions, void * arithmetic).
+            definitions="-std=gnu11 -DATCPHY_HOST_TEST -Isrc"
+            sources="$sources src/atcphy.c"
             ;;
         iodev_console_backpressure_test)
             ;;
