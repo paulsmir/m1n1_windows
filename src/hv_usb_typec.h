@@ -4,21 +4,22 @@
 #define HV_USB_TYPEC_H
 
 /*
- * EL2-owned Type-C port state machine for the guest USB port of the J313.
+ * EL2-owned Type-C port state machine for a guest-owned USB-C port (SoC-independent).
  *
- * Pure policy: it consumes CD3217 snapshots and guest/executor events and emits an
- * ordered list of hardware steps.  It performs no MMIO or I2C itself, so it is
- * host-testable (tests/hv_usb_typec_test.c).
+ * Pure policy: it consumes port-controller snapshots and guest/executor events and emits
+ * an ordered list of hardware steps.  It performs no MMIO or I2C/SPMI itself, so it is
+ * host-testable (tests/hv_usb_typec_test.c).  Transport (I2C or SPMI), port count and
+ * PHY generation live in backends and per-SoC data, never here.
  *
- * Hardware contract (docs/drivers/usb/DESIGN.md, section "hardware-ASAHI CONTRACT"):
- *  - CD3217 = Apple variant of TI TPS6598x, one per port on /arm-io/i2c0
- *    (ADT hpm0 @0x38, hpm1 @0x3f), shared level-low interrupt on AP GPIO 106.
- *  - Register offsets CMD1/DATA1/INT_EVENT1/INT_MASK1/INT_CLEAR1 as in m1n1
- *    src/tps6598x.c; STATUS 0x1a, POWER_STATUS 0x3f, DATA_STATUS 0x5f and the
- *    Apple INT_EVENT1 bit layout as observed by Asahi tipd (read for behaviour).
+ * Hardware contract (docs/drivers/usb/DESIGN.md, "hardware-ASAHI CONTRACT", PORTABILITY):
+ *  - Apple port controllers are TI TPS6598x-family devices ("tipd"): CD321x on I2C
+ *    (M1, M2, M1/M2 Pro/Max, some M3) or SN201202x on SPMI (other M3, M3 Pro/Max).
+ *    Both expose the same register model used here: CMD1/DATA1/INT_EVENT1/INT_MASK1/
+ *    INT_CLEAR1 (m1n1 src/tps6598x.c), STATUS 0x1a, POWER_STATUS 0x3f, DATA_STATUS 0x5f
+ *    and the Apple INT_EVENT1 bit layout (Asahi tipd, read for behaviour).
  *  - Every cable connect/disconnect and every role change needs a complete
  *    DWC3 + PHY teardown and re-initialisation: the USB2 lines pass a stateful
- *    eUSB2 repeater that the CD3217 resets out of band on every CC change, after
+ *    eUSB2 repeater that the port controller resets out of band on every CC change, after
  *    which xHCI reports the port in PORTSC but never raises another interrupt
  *    (Asahi drivers/usb/dwc3/dwc3-apple.c, state documentation).
  *  - Bring-up order: PHY power-on for the mode, USB2 PHY host mode while DWC3 is
@@ -33,7 +34,7 @@
  * Two policies:
  *  - EL2-managed (default, boot and bench): USB host bring-up on every attach.
  *  - Guest-managed (after the Windows port driver registers): EL2 only reports the
- *    CD3217 state and executes the guest's PHY-mode requests, still enforcing the
+ *    port-controller state and executes the guest's PHY-mode requests, still enforcing the
  *    ordering above (a request is refused while the guest xHCI window is mapped)
  *    and the bounded release timeout.
  */
@@ -48,34 +49,34 @@ typedef uint64_t u64;
 #include "types.h"
 #endif
 
-#define HV_CD3217_REG_CMD1         0x08
-#define HV_CD3217_REG_DATA1        0x09
-#define HV_CD3217_REG_INT_EVENT1   0x14
-#define HV_CD3217_REG_INT_MASK1    0x16
-#define HV_CD3217_REG_INT_CLEAR1   0x18
-#define HV_CD3217_REG_STATUS       0x1a
-#define HV_CD3217_REG_POWER_STATE  0x20
-#define HV_CD3217_REG_POWER_STATUS 0x3f
-#define HV_CD3217_REG_DATA_STATUS  0x5f
+#define HV_TIPD_REG_CMD1         0x08
+#define HV_TIPD_REG_DATA1        0x09
+#define HV_TIPD_REG_INT_EVENT1   0x14
+#define HV_TIPD_REG_INT_MASK1    0x16
+#define HV_TIPD_REG_INT_CLEAR1   0x18
+#define HV_TIPD_REG_STATUS       0x1a
+#define HV_TIPD_REG_POWER_STATE  0x20
+#define HV_TIPD_REG_POWER_STATUS 0x3f
+#define HV_TIPD_REG_DATA_STATUS  0x5f
 
 /* Apple layout of INT_EVENT1/INT_MASK1/INT_CLEAR1 (9-byte registers). */
-#define HV_CD3217_INT_PLUG_EVENT          (1U << 1)
-#define HV_CD3217_INT_STATUS_UPDATE       (1U << 8)
-#define HV_CD3217_INT_POWER_STATUS_UPDATE (1U << 9)
-#define HV_CD3217_INT_DATA_STATUS_UPDATE  (1U << 10)
-#define HV_CD3217_INT_TYPEC_MASK                                                                   \
-    (HV_CD3217_INT_PLUG_EVENT | HV_CD3217_INT_POWER_STATUS_UPDATE |                                \
-     HV_CD3217_INT_DATA_STATUS_UPDATE)
+#define HV_TIPD_INT_PLUG_EVENT          (1U << 1)
+#define HV_TIPD_INT_STATUS_UPDATE       (1U << 8)
+#define HV_TIPD_INT_POWER_STATUS_UPDATE (1U << 9)
+#define HV_TIPD_INT_DATA_STATUS_UPDATE  (1U << 10)
+#define HV_TIPD_INT_TYPEC_MASK                                                                   \
+    (HV_TIPD_INT_PLUG_EVENT | HV_TIPD_INT_POWER_STATUS_UPDATE |                                \
+     HV_TIPD_INT_DATA_STATUS_UPDATE)
 
-#define HV_CD3217_STATUS_PLUG_PRESENT     (1U << 0)
-#define HV_CD3217_STATUS_PLUG_UPSIDE_DOWN (1U << 4)
+#define HV_TIPD_STATUS_PLUG_PRESENT     (1U << 0)
+#define HV_TIPD_STATUS_PLUG_UPSIDE_DOWN (1U << 4)
 
-#define HV_CD3217_DATA_CONNECTION    (1U << 0)
-#define HV_CD3217_DATA_USB2          (1U << 4)
-#define HV_CD3217_DATA_USB3          (1U << 5)
-#define HV_CD3217_DATA_USB_DATA_ROLE (1U << 7) /* set: we are the USB device (UFP) */
-#define HV_CD3217_DATA_DP            (1U << 8)
-#define HV_CD3217_DATA_TBT           (1U << 16)
+#define HV_TIPD_DATA_CONNECTION    (1U << 0)
+#define HV_TIPD_DATA_USB2          (1U << 4)
+#define HV_TIPD_DATA_USB3          (1U << 5)
+#define HV_TIPD_DATA_USB_DATA_ROLE (1U << 7) /* set: we are the USB device (UFP) */
+#define HV_TIPD_DATA_DP            (1U << 8)
+#define HV_TIPD_DATA_TBT           (1U << 16)
 
 /* Asahi tipd uses a 500 ms debounce before acting on CD321x status changes. */
 #define HV_TYPEC_DEBOUNCE_MS 500
@@ -83,7 +84,7 @@ typedef uint64_t u64;
  * to be replaced by the measured URS role-None latency, see DESIGN.md). */
 #define HV_TYPEC_GUEST_RELEASE_TIMEOUT_MS 2000
 
-struct hv_cd3217_snapshot {
+struct hv_tipd_snapshot {
     u32 status;
     u32 data_status;
     u16 power_status;
@@ -91,7 +92,7 @@ struct hv_cd3217_snapshot {
 
 enum hv_typec_state {
     HV_TYPEC_OFF,         /* no partner; DWC3 in reset, PHY off, xHCI unmapped */
-    HV_TYPEC_DEBOUNCE,    /* change seen, waiting for the CD3217 to settle */
+    HV_TYPEC_DEBOUNCE,    /* change seen, waiting for the port controller to settle */
     HV_TYPEC_HOST_UP,     /* DWC3 host ready, xHCI window mapped to the guest */
     HV_TYPEC_TEARDOWN,    /* guest asked to release xHCI; waiting or timing out */
     HV_TYPEC_UNSUPPORTED, /* partner present but not a USB device we can host */
@@ -122,7 +123,7 @@ enum hv_typec_step {
     HV_TYPEC_STEP_DWC3_CORE_INIT_HOST,   /* soft reset, CIO regs, PRTCAP host, SUSPHY */
     HV_TYPEC_STEP_XHCI_MAP,              /* guest xHCI window becomes pass-through */
     HV_TYPEC_STEP_GUEST_ATTACH_NOTIFY,   /* tell the guest the host role exists */
-    HV_TYPEC_STEP_GUEST_STATUS_NOTIFY,   /* guest-managed: new CD3217 state to report */
+    HV_TYPEC_STEP_GUEST_STATUS_NOTIFY,   /* guest-managed: new port-controller state to report */
     HV_TYPEC_STEP_COUNT,
 };
 
@@ -148,7 +149,7 @@ struct hv_typec_port {
     enum hv_typec_phy_mode phy_mode;
     bool have_snapshot;
     bool flipped;
-    struct hv_cd3217_snapshot snapshot;
+    struct hv_tipd_snapshot snapshot;
     u64 deadline_ms;
     u32 attaches;
     u32 detaches;
@@ -157,9 +158,9 @@ struct hv_typec_port {
 };
 
 void hv_typec_port_init(struct hv_typec_port *port, bool guest_owned);
-enum hv_typec_role hv_typec_desired_role(const struct hv_cd3217_snapshot *snapshot);
-/* A CD3217 snapshot read after INT_EVENT1 was read (events) and cleared. */
-void hv_typec_on_snapshot(struct hv_typec_port *port, const struct hv_cd3217_snapshot *snapshot,
+enum hv_typec_role hv_typec_desired_role(const struct hv_tipd_snapshot *snapshot);
+/* A port-controller snapshot read after INT_EVENT1 was read (events) and cleared. */
+void hv_typec_on_snapshot(struct hv_typec_port *port, const struct hv_tipd_snapshot *snapshot,
                           u32 events, u64 now_ms, struct hv_typec_plan *plan);
 void hv_typec_on_tick(struct hv_typec_port *port, u64 now_ms, struct hv_typec_plan *plan);
 void hv_typec_on_guest_released(struct hv_typec_port *port, u64 now_ms,
