@@ -79,6 +79,13 @@ int tps6598x_command(tps6598x_dev_t *dev, const char *cmd, const u8 *data_in, si
     return 0;
 }
 
+int tps6598x_read_reg(tps6598x_dev_t *dev, u8 reg, u8 *buf, size_t len)
+{
+    if (!dev || !buf || !len)
+        return -1;
+    return i2c_smbus_read(dev->i2c, dev->addr, reg, buf, len) == (ssize_t)len ? 0 : -1;
+}
+
 int tps6598x_disable_irqs(tps6598x_dev_t *dev, tps6598x_irq_state_t *state)
 {
     size_t read;
