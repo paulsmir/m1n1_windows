@@ -206,6 +206,9 @@ bool hv_init(void)
         display_shutdown(DCP_QUIESCED);
     // reenable hpm interrupts for the guest for unused iodevs
     usb_hpm_restore_irqs(0);
+#ifdef HV_USB_TYPEC_OBSERVE
+    hv_usb_observe_prepare();
+#endif
     bool secondaries_ready = smp_start_secondaries();
     smp_set_wfe_mode(true);
     hv_wdt_init();
