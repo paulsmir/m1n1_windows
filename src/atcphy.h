@@ -12,7 +12,7 @@
  * Contract with the USB controller (Asahi dwc3-apple.c): the PHY must not
  * change mode while DWC3 drives the USB3 PIPE interface.  atcphy_set_mode()
  * refuses (-EBUSY) while the PIPE is switched to USB3; callers stop DWC3 and
- * call atcphy_usb3_pipe_off() first.  Callers serialise all entry points.
+ * call atcphy_usb3_power_off() first.  Callers serialise all entry points.
  */
 #ifndef ATCPHY_H
 #define ATCPHY_H
@@ -87,11 +87,15 @@ void atcphy_reset_to_off(atcphy_dev_t *dev);
 int atcphy_set_mode(atcphy_dev_t *dev, atcphy_mode_t mode, bool flipped);
 atcphy_mode_t atcphy_get_mode(const atcphy_dev_t *dev);
 
-/* USB side, in the order DWC3 needs it. */
-int atcphy_usb2_host(atcphy_dev_t *dev, bool host);
-int atcphy_usb3_pipe_on(atcphy_dev_t *dev, bool host);
-int atcphy_usb3_pipe_off(atcphy_dev_t *dev); /* also powers the PHY off */
-void atcphy_dwc3_reset(atcphy_dev_t *dev, bool assert);
+/* USB side.  The order is the caller's (m1n1 hv_usb_typec: PHY_ON ->
+ * USB2_PHY_HOST_MODE -> DWC3_RESET_DEASSERT -> CORE_INIT -> PIPE USB3 ->
+ * XHCI_MAP); none of these runs another step implicitly except where the
+ * Linux callback did (usb3_power_off also powers the PHY off). */
+int atcphy_usb2_set_mode(atcphy_dev_t *dev, bool host);   /* while DWC3 is in reset */
+int atcphy_usb3_set_mode(atcphy_dev_t *dev, bool host);   /* PIPE -> USB3 after core init */
+int atcphy_usb3_power_off(atcphy_dev_t *dev);             /* PIPE -> dummy, PHY off */
+void atcphy_dwc3_reset_assert(atcphy_dev_t *dev);         /* + PIPE dummy, USB2 PHY off */
+void atcphy_dwc3_reset_deassert(atcphy_dev_t *dev);
 
 /* DisplayPort side (DCP DPTX AP calls). */
 u32 atcphy_dp_lanes(const atcphy_dev_t *dev);             /* 0, 2 or 4 */

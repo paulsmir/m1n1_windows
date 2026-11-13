@@ -139,15 +139,15 @@ int main(void)
     assert(atcphy_set_mode(phy, ATCPHY_MODE_USB3_DP, true) == 0); /* no-op */
 
     /* DWC3 contract: no mode change while the USB3 PIPE is up. */
-    assert(atcphy_usb2_host(phy, true) == 0);
-    atcphy_dwc3_reset(phy, false);
-    assert(atcphy_usb3_pipe_on(phy, true) == 0);
+    assert(atcphy_usb2_set_mode(phy, true) == 0);
+    atcphy_dwc3_reset_deassert(phy);
+    assert(atcphy_usb3_set_mode(phy, true) == 0);
     assert(atcphy_set_mode(phy, ATCPHY_MODE_DP, false) == -16);
     assert(atcphy_get_mode(phy) == ATCPHY_MODE_USB3_DP);
-    assert(atcphy_usb3_pipe_off(phy) == 0); /* also powers the PHY off */
+    assert(atcphy_usb3_power_off(phy) == 0); /* also powers the PHY off */
     assert(atcphy_get_mode(phy) == ATCPHY_MODE_OFF);
     assert(atcphy_set_mode(phy, ATCPHY_MODE_DP, false) == 0);
-    atcphy_dwc3_reset(phy, true);
+    atcphy_dwc3_reset_assert(phy);
 
     assert(atcphy_set_mode(phy, (atcphy_mode_t)7, false) == -22);
     atcphy_destroy(phy);

@@ -156,7 +156,7 @@ atcphy_mode_t atcphy_get_mode(const atcphy_dev_t *atcphy)
 }
 
 /* atc.c atcphy_usb2_set_mode(). */
-int atcphy_usb2_host(atcphy_dev_t *atcphy, bool host)
+int atcphy_usb2_set_mode(atcphy_dev_t *atcphy, bool host)
 {
     if (!atcphy)
         return -EINVAL;
@@ -168,7 +168,7 @@ int atcphy_usb2_host(atcphy_dev_t *atcphy, bool host)
 }
 
 /* atc.c atcphy_usb3_set_mode(). */
-int atcphy_usb3_pipe_on(atcphy_dev_t *atcphy, bool host)
+int atcphy_usb3_set_mode(atcphy_dev_t *atcphy, bool host)
 {
     if (!atcphy)
         return -EINVAL;
@@ -178,7 +178,7 @@ int atcphy_usb3_pipe_on(atcphy_dev_t *atcphy, bool host)
 }
 
 /* atc.c atcphy_usb3_power_off(). */
-int atcphy_usb3_pipe_off(atcphy_dev_t *atcphy)
+int atcphy_usb3_power_off(atcphy_dev_t *atcphy)
 {
     int ret;
 
@@ -193,25 +193,29 @@ int atcphy_usb3_pipe_off(atcphy_dev_t *atcphy)
     return 0;
 }
 
-/* atc.c atcphy_dwc3_reset_assert() / _deassert(). */
-void atcphy_dwc3_reset(atcphy_dev_t *atcphy, bool assert)
+/* atc.c atcphy_dwc3_reset_assert(). */
+void atcphy_dwc3_reset_assert(atcphy_dev_t *atcphy)
 {
     int ret;
 
     if (!atcphy)
         return;
-    if (assert) {
-        _atcphy_dwc3_reset_assert(atcphy);
-        if (atcphy->pipehandler_up) {
-            ret = atcphy_configure_pipehandler_dummy(atcphy);
-            if (ret)
-                dev_warn(atcphy->dev, "Failed to switch PIPE to dummy: %d\n", ret);
-            else
-                atcphy->pipehandler_up = false;
-        }
-        atcphy_usb2_power_off(atcphy);
-        return;
+    _atcphy_dwc3_reset_assert(atcphy);
+    if (atcphy->pipehandler_up) {
+        ret = atcphy_configure_pipehandler_dummy(atcphy);
+        if (ret)
+            dev_warn(atcphy->dev, "Failed to switch PIPE to dummy: %d\n", ret);
+        else
+            atcphy->pipehandler_up = false;
     }
+    atcphy_usb2_power_off(atcphy);
+}
+
+/* atc.c atcphy_dwc3_reset_deassert(). */
+void atcphy_dwc3_reset_deassert(atcphy_dev_t *atcphy)
+{
+    if (!atcphy)
+        return;
     clear32(atcphy->regs.pipehandler + PIPEHANDLER_AON_GEN,
             PIPEHANDLER_AON_GEN_DWC3_FORCE_CLAMP_EN);
     set32(atcphy->regs.pipehandler + PIPEHANDLER_AON_GEN, PIPEHANDLER_AON_GEN_DWC3_RESET_N);
