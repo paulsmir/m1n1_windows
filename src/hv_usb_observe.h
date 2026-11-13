@@ -49,7 +49,7 @@ struct hv_usb_observe {
 
 /* guest_mask: bit K set = port K belongs to the guest (all ports m1n1 does not use). */
 /* Registers read per port, in order. */
-#define HV_USB_OBSERVE_REGS 4
+#define HV_USB_OBSERVE_REGS 5
 
 struct hv_usb_observe_report {
     u32 port;
