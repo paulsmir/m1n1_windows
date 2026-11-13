@@ -82,6 +82,7 @@ hv_vgic_diag_test
 hv_vgic_redist_test
 hv_xhci_handoff_test
 hv_usb_typec_test
+atcphy_test
 hv_usb_dma_policy_test
 tps6598x_cmd_test
 hv_apgpio_filter_test
@@ -384,6 +385,12 @@ for name in "$@"; do
         hv_usb_typec_test)
             definitions="-DHV_USB_TYPEC_HOST_TEST"
             sources="$sources src/hv_usb_typec.c"
+            ;;
+        atcphy_test)
+            # atcphy.c keeps the GNU C of its Asahi origin (statement
+            # expressions, void * arithmetic).
+            definitions="-std=gnu11 -DATCPHY_HOST_TEST -Isrc"
+            sources="$sources src/atcphy.c"
             ;;
         hv_usb_dma_policy_test)
             definitions="-DHV_USB_DMA_POLICY_HOST_TEST"
