@@ -69,6 +69,9 @@ endif
 ifeq ($(APPLE_INPUT),0)
 CFG += HV_DISABLE_APPLE_INPUT
 endif
+ifeq ($(USB_TYPEC_OBSERVE),1)
+CFG += HV_USB_TYPEC_OBSERVE
+endif
 ifeq ($(AGX_BROKER_LOCK_SPLIT),1)
 CFG += AGX_BROKER_LOCK_SPLIT
 CFLAGS += -DAGX_BROKER_LOCK_SPLIT=
@@ -374,6 +377,7 @@ OBJECTS := \
 	tunables.o tunables_static.o \
 	tps6598x.o \
 	tps6598x_cmd.o \
+	hv_usb_typec.o hv_usb_observe.o \
 	uart.o \
 	uartproxy.o uartproxy_event.o \
 	usb.o usb_dwc3.o usb_dwc3_bulk_state.o \

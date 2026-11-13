@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "hv.h"
+#include "hv_usb_observe.h"
 #include "hv_tick_policy.h"
 #include "hv_ans_platform.h"
 #include "hv_runtime_diag.h"
@@ -1375,6 +1376,9 @@ void hv_tick(struct exc_info *ctx)
     }
     hv_vuart_poll();
     hv_ans_tick();
+#ifdef HV_USB_TYPEC_OBSERVE
+    hv_usb_observe_tick();
+#endif
     hv_fb_stream_tick(&hv_framebuffer_stream);
 }
 
