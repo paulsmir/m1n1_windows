@@ -263,7 +263,8 @@ static void guest_managed_dp_entry_restarts_xhci(void)
     static const enum hv_typec_step host_after_dp[] = {
         HV_TYPEC_STEP_PHY_ON,              HV_TYPEC_STEP_USB2_PHY_HOST_MODE,
         HV_TYPEC_STEP_DWC3_RESET_DEASSERT, HV_TYPEC_STEP_DWC3_CORE_INIT_HOST,
-        HV_TYPEC_STEP_XHCI_MAP,            HV_TYPEC_STEP_GUEST_ATTACH_NOTIFY};
+        HV_TYPEC_STEP_USB3_PIPE_ON,        HV_TYPEC_STEP_XHCI_MAP,
+        HV_TYPEC_STEP_GUEST_ATTACH_NOTIFY};
     u64 now = 0;
 
     hv_typec_port_init(&port, true);
@@ -291,8 +292,13 @@ static void guest_managed_dp_entry_restarts_xhci(void)
     EXPECT(&plan, release_then_notify);
     assert(!hv_typec_xhci_guest_visible(&port) && port.phy_mode == HV_TYPEC_PHY_OFF);
     assert(hv_typec_on_guest_request(&port, HV_TYPEC_PHY_USB3, true, now + 710, &plan));
-    assert(plan.count == 6 && plan.steps[0] == HV_TYPEC_STEP_PHY_ON &&
-           plan.phy_mode == HV_TYPEC_PHY_USB3);
+    assert(plan.count == 7 && plan.steps[0] == HV_TYPEC_STEP_PHY_ON &&
+           plan.steps[4] == HV_TYPEC_STEP_USB3_PIPE_ON && plan.phy_mode == HV_TYPEC_PHY_USB3);
+    /* USB2-only and DP+USB2 (pin C/E) hosts keep the PIPE on the dummy PHY. */
+    hv_typec_on_guest_released(&port, now + 720, &plan);
+    assert(hv_typec_on_guest_request(&port, HV_TYPEC_PHY_DP, true, now + 730, &plan));
+    for (u32 i = 0; i < plan.count; i++)
+        assert(plan.steps[i] != HV_TYPEC_STEP_USB3_PIPE_ON);
 }
 
 static void guest_requests_are_validated(void)

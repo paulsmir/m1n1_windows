@@ -121,6 +121,7 @@ enum hv_typec_step {
     HV_TYPEC_STEP_USB2_PHY_HOST_MODE,    /* while DWC3 is still in reset */
     HV_TYPEC_STEP_DWC3_RESET_DEASSERT,
     HV_TYPEC_STEP_DWC3_CORE_INIT_HOST,   /* soft reset, CIO regs, PRTCAP host, SUSPHY */
+    HV_TYPEC_STEP_USB3_PIPE_ON,          /* USB3/USB3+DP only: PIPE dummy -> USB3 PHY */
     HV_TYPEC_STEP_XHCI_MAP,              /* guest xHCI window becomes pass-through */
     HV_TYPEC_STEP_GUEST_ATTACH_NOTIFY,   /* tell the guest the host role exists */
     HV_TYPEC_STEP_GUEST_STATUS_NOTIFY,   /* guest-managed: new port-controller state to report */
@@ -128,6 +129,21 @@ enum hv_typec_step {
 };
 
 #define HV_TYPEC_MAX_STEPS 16
+
+/*
+ * Executor mapping onto the ATC PHY API (m1n1 src/atcphy.h, BSD-2 import of Asahi
+ * atc.c, TBX 1a501976); the executor serializes all calls:
+ *   PHY_ON              -> atcphy_set_mode(dev, plan->phy_mode, plan->flipped)
+ *   USB2_PHY_HOST_MODE  -> atcphy_usb2_host(dev, true)
+ *   DWC3_RESET_DEASSERT -> atcphy_dwc3_reset(dev, false)
+ *   DWC3_CORE_INIT_HOST -> DWC3 core (usb_dwc3 / Mu-equivalent init), not the PHY
+ *   USB3_PIPE_ON        -> atcphy_usb3_pipe_on(dev, true)
+ *   DWC3_EXIT           -> DWC3 core exit with SUSPHY
+ *   DWC3_RESET_ASSERT   -> atcphy_dwc3_reset(dev, true)  (PIPE -> dummy, USB2 PHY off)
+ *   PHY_OFF             -> atcphy_set_mode(dev, OFF, false)
+ * atcphy_set_mode() refuses (-EBUSY) while the USB3 PIPE is up, which the order above
+ * never violates.
+ */
 
 struct hv_typec_plan {
     u32 count;
