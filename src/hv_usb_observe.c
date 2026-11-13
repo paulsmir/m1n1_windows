@@ -43,7 +43,9 @@ bool hv_usb_observe_record(struct hv_usb_observe *obs, u32 port, bool ok,
     /* INT_EVENT1 is never cleared in U1, so only newly set bits count as a change. */
     changed = !p->have || p->last.status != snap->status ||
               p->last.data_status != snap->data_status ||
-              p->last.power_status != snap->power_status || (events_lo & ~p->events_lo);
+              p->last.power_status != snap->power_status ||
+              p->last.system_power_state != snap->system_power_state ||
+              (events_lo & ~p->events_lo);
     /* Shadow policy sees new latched bits as events, like the U4 executor will. */
     hv_typec_on_snapshot(&p->shadow, snap, events_lo & ~p->events_lo, now_ms, shadow_plan);
     if (shadow_plan && !shadow_plan->count)
@@ -79,6 +81,7 @@ static const struct {
     {HV_TIPD_REG_STATUS, 4},
     {HV_TIPD_REG_DATA_STATUS, 4},
     {HV_TIPD_REG_POWER_STATUS, 2},
+    {HV_TIPD_REG_POWER_STATE, 1},
     {HV_TIPD_REG_INT_EVENT1, HV_USB_OBSERVE_INT_BYTES},
 };
 
@@ -134,6 +137,9 @@ static void store(struct hv_usb_observe_run *run)
             break;
         case HV_TIPD_REG_POWER_STATUS:
             run->cur_snap.power_status = (u16)le(b, 2);
+            break;
+        case HV_TIPD_REG_POWER_STATE:
+            run->cur_snap.system_power_state = b[0];
             break;
         default:
             run->cur_events = le(b, 4);
@@ -265,8 +271,10 @@ void hv_usb_observe_tick(void)
 
     /* Console output is outside the measured bus step and only on change. */
     if (reported && (r.changed || r.plan.count)) {
-        printf("usb-observe: port%u status=0x%08x data=0x%08x power=0x%04x int=0x%08x shadow=%s",
-               r.port, r.snap.status, r.snap.data_status, r.snap.power_status, r.events_lo,
+        printf("usb-observe: port%u status=0x%08x data=0x%08x power=0x%04x sps=0x%02x int=0x%08x "
+               "shadow=%s",
+               r.port, r.snap.status, r.snap.data_status, r.snap.power_status,
+               r.snap.system_power_state, r.events_lo,
                hv_typec_state_name(run->obs.port[r.port].shadow.state));
         for (u32 j = 0; j < r.plan.count; j++)
             printf("%s%s", j ? "," : " would:", hv_typec_step_name(r.plan.steps[j]));
