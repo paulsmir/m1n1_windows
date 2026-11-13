@@ -3,6 +3,7 @@
 #include "hv.h"
 #include "hv_cppc.h"
 #include "mcc.h"
+#include "hv_usb_observe.h"
 void hv_exit_census_report(void);
 void hv_agx_scanout_service_run_once(void);
 #include "hv_tick_policy.h"
@@ -1388,6 +1389,9 @@ void hv_tick(struct exc_info *ctx)
     }
     hv_vuart_poll();
     hv_ans_tick();
+#ifdef HV_USB_TYPEC_OBSERVE
+    hv_usb_observe_tick();
+#endif
     hv_fb_stream_tick(&hv_framebuffer_stream);
     hv_cppc_tick();
 #ifndef HV_SCANOUT_SERVICE_EXIT
