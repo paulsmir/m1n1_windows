@@ -6,23 +6,23 @@
 
 /* CD3217 values: STATUS bit0 plug present, bit4 upside down; DATA_STATUS bit4 USB2,
  * bit5 USB3, bit7 data role (UFP), bit8 DP (layout as decoded by Asahi tipd). */
-static const struct hv_cd3217_snapshot NOTHING = {0};
-static const struct hv_cd3217_snapshot HUB = {
-    .status = HV_CD3217_STATUS_PLUG_PRESENT,
-    .data_status = HV_CD3217_DATA_CONNECTION | HV_CD3217_DATA_USB2 | HV_CD3217_DATA_USB3,
+static const struct hv_tipd_snapshot NOTHING = {0};
+static const struct hv_tipd_snapshot HUB = {
+    .status = HV_TIPD_STATUS_PLUG_PRESENT,
+    .data_status = HV_TIPD_DATA_CONNECTION | HV_TIPD_DATA_USB2 | HV_TIPD_DATA_USB3,
 };
-static const struct hv_cd3217_snapshot HUB_FLIPPED = {
-    .status = HV_CD3217_STATUS_PLUG_PRESENT | HV_CD3217_STATUS_PLUG_UPSIDE_DOWN,
-    .data_status = HV_CD3217_DATA_CONNECTION | HV_CD3217_DATA_USB2,
+static const struct hv_tipd_snapshot HUB_FLIPPED = {
+    .status = HV_TIPD_STATUS_PLUG_PRESENT | HV_TIPD_STATUS_PLUG_UPSIDE_DOWN,
+    .data_status = HV_TIPD_DATA_CONNECTION | HV_TIPD_DATA_USB2,
 };
-static const struct hv_cd3217_snapshot MAC_HOST = {
-    .status = HV_CD3217_STATUS_PLUG_PRESENT,
-    .data_status = HV_CD3217_DATA_CONNECTION | HV_CD3217_DATA_USB2 | HV_CD3217_DATA_USB_DATA_ROLE,
+static const struct hv_tipd_snapshot MAC_HOST = {
+    .status = HV_TIPD_STATUS_PLUG_PRESENT,
+    .data_status = HV_TIPD_DATA_CONNECTION | HV_TIPD_DATA_USB2 | HV_TIPD_DATA_USB_DATA_ROLE,
 };
-static const struct hv_cd3217_snapshot CHARGER = {.status = HV_CD3217_STATUS_PLUG_PRESENT};
-static const struct hv_cd3217_snapshot DP_ONLY = {
-    .status = HV_CD3217_STATUS_PLUG_PRESENT,
-    .data_status = HV_CD3217_DATA_CONNECTION | HV_CD3217_DATA_DP,
+static const struct hv_tipd_snapshot CHARGER = {.status = HV_TIPD_STATUS_PLUG_PRESENT};
+static const struct hv_tipd_snapshot DP_ONLY = {
+    .status = HV_TIPD_STATUS_PLUG_PRESENT,
+    .data_status = HV_TIPD_DATA_CONNECTION | HV_TIPD_DATA_DP,
 };
 
 static const enum hv_typec_step BRINGUP[] = {
@@ -50,11 +50,11 @@ static void expect(const struct hv_typec_plan *plan, const enum hv_typec_step *s
 
 #define EXPECT(plan, arr) expect((plan), (arr), sizeof(arr) / sizeof((arr)[0]))
 
-static void attach(struct hv_typec_port *port, const struct hv_cd3217_snapshot *s, u64 *now)
+static void attach(struct hv_typec_port *port, const struct hv_tipd_snapshot *s, u64 *now)
 {
     struct hv_typec_plan plan;
 
-    hv_typec_on_snapshot(port, s, HV_CD3217_INT_PLUG_EVENT, *now, &plan);
+    hv_typec_on_snapshot(port, s, HV_TIPD_INT_PLUG_EVENT, *now, &plan);
     assert(plan.count == 0);
     assert(port->state == HV_TYPEC_DEBOUNCE);
     *now += HV_TYPEC_DEBOUNCE_MS;
@@ -81,7 +81,7 @@ static void cold_boot_with_hub_attaches_once(void)
     hv_typec_on_tick(&port, now + HV_TYPEC_DEBOUNCE_MS, &plan);
     EXPECT(&plan, BRINGUP);
     /* Repeated identical status interrupts (seen on later SoCs) do nothing. */
-    hv_typec_on_snapshot(&port, &HUB, HV_CD3217_INT_POWER_STATUS_UPDATE, now + 900, &plan);
+    hv_typec_on_snapshot(&port, &HUB, HV_TIPD_INT_POWER_STATUS_UPDATE, now + 900, &plan);
     assert(plan.count == 0 && port.state == HV_TYPEC_HOST_UP);
     hv_typec_on_tick(&port, now + 5000, &plan);
     assert(plan.count == 0);
@@ -97,7 +97,7 @@ static void unplug_waits_for_guest_then_resets(void)
 
     hv_typec_port_init(&port, true);
     attach(&port, &HUB, &now);
-    hv_typec_on_snapshot(&port, &NOTHING, HV_CD3217_INT_PLUG_EVENT, now, &plan);
+    hv_typec_on_snapshot(&port, &NOTHING, HV_TIPD_INT_PLUG_EVENT, now, &plan);
     EXPECT(&plan, release);
     assert(port.state == HV_TYPEC_TEARDOWN);
     /* xHCI stays mapped until the guest has stopped its stack. */
@@ -121,12 +121,12 @@ static void replug_cycles_the_controller(void)
 
     hv_typec_port_init(&port, true);
     attach(&port, &HUB, &now);
-    hv_typec_on_snapshot(&port, &NOTHING, HV_CD3217_INT_PLUG_EVENT, now, &plan);
+    hv_typec_on_snapshot(&port, &NOTHING, HV_TIPD_INT_PLUG_EVENT, now, &plan);
     hv_typec_on_guest_released(&port, now + 5, &plan);
     EXPECT(&plan, TEARDOWN);
     now += 100;
     /* New device arrives during the debounce of the removal. */
-    hv_typec_on_snapshot(&port, &HUB_FLIPPED, HV_CD3217_INT_PLUG_EVENT, now, &plan);
+    hv_typec_on_snapshot(&port, &HUB_FLIPPED, HV_TIPD_INT_PLUG_EVENT, now, &plan);
     assert(plan.count == 0 && port.state == HV_TYPEC_DEBOUNCE);
     assert(port.flipped);
     hv_typec_on_tick(&port, now + HV_TYPEC_DEBOUNCE_MS, &plan);
@@ -144,7 +144,7 @@ static void fast_replug_seen_only_through_latched_event(void)
 
     hv_typec_port_init(&port, true);
     attach(&port, &HUB, &now);
-    hv_typec_on_snapshot(&port, &HUB, HV_CD3217_INT_PLUG_EVENT, now, &plan);
+    hv_typec_on_snapshot(&port, &HUB, HV_TIPD_INT_PLUG_EVENT, now, &plan);
     EXPECT(&plan, release);
     hv_typec_on_guest_released(&port, now + 1, &plan);
     hv_typec_on_tick(&port, now + 1 + HV_TYPEC_DEBOUNCE_MS, &plan);
@@ -159,7 +159,7 @@ static void guest_that_never_releases_is_forced(void)
 
     hv_typec_port_init(&port, true);
     attach(&port, &HUB, &now);
-    hv_typec_on_snapshot(&port, &NOTHING, HV_CD3217_INT_PLUG_EVENT, now, &plan);
+    hv_typec_on_snapshot(&port, &NOTHING, HV_TIPD_INT_PLUG_EVENT, now, &plan);
     hv_typec_on_tick(&port, now + HV_TYPEC_GUEST_RELEASE_TIMEOUT_MS - 1, &plan);
     assert(plan.count == 0);
     hv_typec_on_tick(&port, now + HV_TYPEC_GUEST_RELEASE_TIMEOUT_MS, &plan);
@@ -172,14 +172,14 @@ static void guest_that_never_releases_is_forced(void)
 
 static void non_host_partners_never_start_xhci(void)
 {
-    const struct hv_cd3217_snapshot *cases[] = {&MAC_HOST, &CHARGER, &DP_ONLY};
+    const struct hv_tipd_snapshot *cases[] = {&MAC_HOST, &CHARGER, &DP_ONLY};
 
     for (u32 i = 0; i < 3; i++) {
         struct hv_typec_port port;
         struct hv_typec_plan plan;
 
         hv_typec_port_init(&port, true);
-        hv_typec_on_snapshot(&port, cases[i], HV_CD3217_INT_PLUG_EVENT, 0, &plan);
+        hv_typec_on_snapshot(&port, cases[i], HV_TIPD_INT_PLUG_EVENT, 0, &plan);
         hv_typec_on_tick(&port, HV_TYPEC_DEBOUNCE_MS, &plan);
         assert(plan.count == 0);
         assert(port.state == HV_TYPEC_UNSUPPORTED);
@@ -200,7 +200,7 @@ static void role_change_under_host_tears_down(void)
 
     hv_typec_port_init(&port, true);
     attach(&port, &HUB, &now);
-    hv_typec_on_snapshot(&port, &MAC_HOST, HV_CD3217_INT_DATA_STATUS_UPDATE, now, &plan);
+    hv_typec_on_snapshot(&port, &MAC_HOST, HV_TIPD_INT_DATA_STATUS_UPDATE, now, &plan);
     EXPECT(&plan, release);
     hv_typec_on_guest_released(&port, now + 1, &plan);
     hv_typec_on_tick(&port, now + 1 + HV_TYPEC_DEBOUNCE_MS, &plan);
@@ -213,7 +213,7 @@ static void proxy_port_is_observe_only(void)
     struct hv_typec_plan plan;
 
     hv_typec_port_init(&port, false);
-    hv_typec_on_snapshot(&port, &HUB, HV_CD3217_INT_PLUG_EVENT, 0, &plan);
+    hv_typec_on_snapshot(&port, &HUB, HV_TIPD_INT_PLUG_EVENT, 0, &plan);
     assert(plan.count == 0 && port.state == HV_TYPEC_OFF && port.have_snapshot);
     hv_typec_on_tick(&port, 10000, &plan);
     hv_typec_on_guest_released(&port, 10000, &plan);
@@ -237,16 +237,16 @@ static void failed_step_holds_down_until_next_change(void)
     assert(port.state == HV_TYPEC_FAULT && !hv_typec_xhci_guest_visible(&port));
     hv_typec_on_tick(&port, now + 100000, &plan);
     assert(plan.count == 0);
-    hv_typec_on_snapshot(&port, &NOTHING, HV_CD3217_INT_PLUG_EVENT, now + 1, &plan);
-    hv_typec_on_snapshot(&port, &HUB, HV_CD3217_INT_PLUG_EVENT, now + 2, &plan);
+    hv_typec_on_snapshot(&port, &NOTHING, HV_TIPD_INT_PLUG_EVENT, now + 1, &plan);
+    hv_typec_on_snapshot(&port, &HUB, HV_TIPD_INT_PLUG_EVENT, now + 2, &plan);
     hv_typec_on_tick(&port, now + 2 + HV_TYPEC_DEBOUNCE_MS, &plan);
     EXPECT(&plan, BRINGUP);
 }
 
-static const struct hv_cd3217_snapshot DOCK_PIN_D = {
-    .status = HV_CD3217_STATUS_PLUG_PRESENT | HV_CD3217_STATUS_PLUG_UPSIDE_DOWN,
-    .data_status = HV_CD3217_DATA_CONNECTION | HV_CD3217_DATA_USB2 | HV_CD3217_DATA_USB3 |
-                   HV_CD3217_DATA_DP,
+static const struct hv_tipd_snapshot DOCK_PIN_D = {
+    .status = HV_TIPD_STATUS_PLUG_PRESENT | HV_TIPD_STATUS_PLUG_UPSIDE_DOWN,
+    .data_status = HV_TIPD_DATA_CONNECTION | HV_TIPD_DATA_USB2 | HV_TIPD_DATA_USB3 |
+                   HV_TIPD_DATA_DP,
 };
 
 static void guest_managed_dp_entry_restarts_xhci(void)
@@ -274,7 +274,7 @@ static void guest_managed_dp_entry_restarts_xhci(void)
     assert(plan.count == 0 && hv_typec_xhci_guest_visible(&port));
 
     /* Dock arrives (replug): guest must release, then EL2 reports and waits. */
-    hv_typec_on_snapshot(&port, &DOCK_PIN_D, HV_CD3217_INT_PLUG_EVENT, now, &plan);
+    hv_typec_on_snapshot(&port, &DOCK_PIN_D, HV_TIPD_INT_PLUG_EVENT, now, &plan);
     hv_typec_on_guest_released(&port, now + 5, &plan);
     hv_typec_on_tick(&port, now + 5 + HV_TYPEC_DEBOUNCE_MS, &plan);
     EXPECT(&plan, notify);
@@ -311,7 +311,7 @@ static void guest_requests_are_validated(void)
     assert(hv_typec_on_guest_request(&port, HV_TYPEC_PHY_OFF, false, 0, &plan));
     assert(plan.count == 0);
     /* DP-only monitor: no USB data path, so host is refused but DP is fine. */
-    hv_typec_on_snapshot(&port, &DP_ONLY, HV_CD3217_INT_PLUG_EVENT, 0, &plan);
+    hv_typec_on_snapshot(&port, &DP_ONLY, HV_TIPD_INT_PLUG_EVENT, 0, &plan);
     assert(!hv_typec_on_guest_request(&port, HV_TYPEC_PHY_DP, false, 1, &plan)); /* debounce */
     hv_typec_on_tick(&port, HV_TYPEC_DEBOUNCE_MS, &plan);
     assert(port.state == HV_TYPEC_AWAIT_GUEST);
@@ -324,7 +324,7 @@ static void guest_requests_are_validated(void)
     assert(hv_typec_on_guest_request(&port, HV_TYPEC_PHY_DP, false, 700, &plan));
     EXPECT(&plan, off_then_dp);
     /* Unplug while DP-only: PHY goes down at once, guest decides after debounce. */
-    hv_typec_on_snapshot(&port, &NOTHING, HV_CD3217_INT_PLUG_EVENT, 800, &plan);
+    hv_typec_on_snapshot(&port, &NOTHING, HV_TIPD_INT_PLUG_EVENT, 800, &plan);
     assert(plan.count == 5 && plan.steps[4] == HV_TYPEC_STEP_PHY_OFF);
     assert(port.phy_mode == HV_TYPEC_PHY_OFF && port.state == HV_TYPEC_DEBOUNCE);
     /* Proxy port can never become guest-managed. */

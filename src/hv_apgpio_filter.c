@@ -12,9 +12,22 @@ u64 hv_apgpio_irq_status_offset(u32 pin, u32 group)
     return 0x800ULL + 0x40ULL * group + 4ULL * (pin >> 5);
 }
 
-static bool guest_word(u64 offset, int width)
+bool hv_apgpio_cfg_valid(const struct hv_apgpio_cfg *cfg)
 {
-    return width == 2 && offset == hv_apgpio_pin_offset(HV_APGPIO_GUEST_PIN);
+    return cfg && cfg->pin_count && cfg->guest_pin < cfg->pin_count &&
+           cfg->el2_pin < cfg->pin_count && cfg->guest_pin != cfg->el2_pin &&
+           hv_apgpio_pin_offset(cfg->pin_count) <= cfg->size && cfg->size <= 0x100000000ULL;
+}
+
+static bool guest_word(const struct hv_apgpio_filter *filter, u64 offset, int width)
+{
+    return filter && hv_apgpio_cfg_valid(&filter->cfg) && width == 2 &&
+           offset == hv_apgpio_pin_offset(filter->cfg.guest_pin);
+}
+
+static bool in_block(const struct hv_apgpio_filter *filter, u64 offset)
+{
+    return filter && offset < filter->cfg.size;
 }
 
 static void refuse(struct hv_apgpio_filter *filter, enum hv_apgpio_refusal why)
@@ -25,11 +38,11 @@ static void refuse(struct hv_apgpio_filter *filter, enum hv_apgpio_refusal why)
 
 u64 hv_apgpio_filter_read(struct hv_apgpio_filter *filter, u64 offset, int width, u64 hw_value)
 {
-    if (width != 2 || (offset & 3) || offset >= HV_APGPIO_SIZE) {
+    if (width != 2 || (offset & 3) || !in_block(filter, offset)) {
         refuse(filter, HV_APGPIO_REFUSED_WIDTH);
         return 0;
     }
-    if (!guest_word(offset, width)) {
+    if (!guest_word(filter, offset, width)) {
         refuse(filter, HV_APGPIO_REFUSED_OTHER_OFFSET);
         return 0;
     }
@@ -44,11 +57,11 @@ bool hv_apgpio_filter_write(struct hv_apgpio_filter *filter, u64 offset, int wid
     const u32 allowed = HV_APGPIO_DATA | HV_APGPIO_MODE_MASK;
     u32 value = (u32)guest_value;
 
-    if (!hw_write || width != 2 || (offset & 3) || offset >= HV_APGPIO_SIZE) {
+    if (!hw_write || width != 2 || (offset & 3) || !in_block(filter, offset)) {
         refuse(filter, HV_APGPIO_REFUSED_WIDTH);
         return false;
     }
-    if (!guest_word(offset, width)) {
+    if (!guest_word(filter, offset, width)) {
         refuse(filter, HV_APGPIO_REFUSED_OTHER_OFFSET);
         return false;
     }

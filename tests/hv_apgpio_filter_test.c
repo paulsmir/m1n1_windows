@@ -14,13 +14,24 @@ static u32 apple_input_output(u32 current, int high)
 
 int main(void)
 {
-    struct hv_apgpio_filter f = {0};
+    /* J313 values from the live ADT (/arm-io/gpio reg size, #gpio-pins 0xd4, AppleInput
+     * function-spi_en pin 195, hpmBusManager interrupt pin 106). */
+    struct hv_apgpio_filter f = {.cfg = {0x100000, 212, 195, 106}};
     const u64 pin195 = 0x30c, pin106 = 0x1a8;
+    const struct hv_apgpio_cfg bad[] = {
+        {0x100000, 212, 212, 106}, {0x100000, 212, 106, 106}, {0x200, 212, 195, 106},
+        {0x100000, 0, 0, 0}};
+    for (unsigned i = 0; i < 4; i++)
+        assert(!hv_apgpio_cfg_valid(&bad[i]));
+    assert(hv_apgpio_cfg_valid(&f.cfg));
+    /* An invalid description refuses everything, even the guest pin. */
+    struct hv_apgpio_filter broken = {.cfg = bad[0]};
+    assert(hv_apgpio_filter_read(&broken, pin195, 2, 0x203) == 0);
     u32 hw = 0x00000203; /* output, data 1, input enable, group 0 */
     u32 out = 0;
 
-    assert(hv_apgpio_pin_offset(HV_APGPIO_GUEST_PIN) == pin195);
-    assert(hv_apgpio_pin_offset(HV_APGPIO_EL2_HPM_PIN) == pin106);
+    assert(hv_apgpio_pin_offset(f.cfg.guest_pin) == pin195);
+    assert(hv_apgpio_pin_offset(f.cfg.el2_pin) == pin106);
     assert(hv_apgpio_irq_status_offset(106, 2) == 0x800 + 0x80 + 0xc);
 
     /* AppleInput reset sequence passes unchanged. */
@@ -50,7 +61,7 @@ int main(void)
     assert(hv_apgpio_filter_read(&f, pin195, 3, hw) == 0);
     assert(hv_apgpio_filter_read(&f, pin195 + 1, 2, hw) == 0);
     assert(!hv_apgpio_filter_write(&f, pin195, 0, 1, hw, &out));
-    assert(!hv_apgpio_filter_write(&f, HV_APGPIO_SIZE, 2, 1, hw, &out));
+    assert(!hv_apgpio_filter_write(&f, f.cfg.size, 2, 1, hw, &out));
     assert(!hv_apgpio_filter_write(&f, pin195, 2, apple_input_output(hw, 1), hw, 0));
     assert(f.refused[HV_APGPIO_REFUSED_WIDTH] == 5);
 
