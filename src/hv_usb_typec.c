@@ -46,6 +46,8 @@ static void plan_bringup_host(struct hv_typec_port *port, enum hv_typec_phy_mode
     plan_add(plan, HV_TYPEC_STEP_USB2_PHY_HOST_MODE);
     plan_add(plan, HV_TYPEC_STEP_DWC3_RESET_DEASSERT);
     plan_add(plan, HV_TYPEC_STEP_DWC3_CORE_INIT_HOST);
+    if (mode == HV_TYPEC_PHY_USB3 || mode == HV_TYPEC_PHY_USB3_DP)
+        plan_add(plan, HV_TYPEC_STEP_USB3_PIPE_ON);
     plan_add(plan, HV_TYPEC_STEP_XHCI_MAP);
     plan_add(plan, HV_TYPEC_STEP_GUEST_ATTACH_NOTIFY);
 }
@@ -260,7 +262,8 @@ const char *hv_typec_step_name(enum hv_typec_step step)
         "guest-release-request", "xhci-unmap",        "xhci-halt",
         "dwc3-exit",             "dwc3-reset-assert", "phy-off",
         "phy-on",                "usb2-phy-host",     "dwc3-reset-deassert",
-        "dwc3-core-init-host",   "xhci-map",          "guest-attach-notify",
+        "dwc3-core-init-host",   "usb3-pipe-on",      "xhci-map",
+        "guest-attach-notify",
         "guest-status-notify",
     };
     return step < HV_TYPEC_STEP_COUNT ? names[step] : "invalid";
