@@ -421,7 +421,7 @@ OBJECTS := \
 	string.o \
 	tunables.o tunables_static.o \
 	tps6598x.o \
-	hv_usb_typec.o hv_usb_observe.o \
+	hv_usb_typec.o hv_usb_observe.o hv_usb_pc.o \
 	uart.o \
 	uartproxy.o uartproxy_event.o \
 	usb.o usb_dwc3.o usb_dwc3_bulk_state.o \
