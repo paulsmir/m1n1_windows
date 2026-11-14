@@ -26,7 +26,7 @@
  * live panel DCP is not touched.  Folding this into dcp_init() for N
  * instances is the TBX-S1d change (DESIGN.md section 3.8).
  */
-#define TBX_DCPEXT_RESULT_VERSION 4
+#define TBX_DCPEXT_RESULT_VERSION 5
 
 enum tbx_dcpext_stage {
     TBX_DCPEXT_ST_NONE = 0,
@@ -76,9 +76,13 @@ struct tbx_dcpext_result {
     u32 t_rate_us;
     u32 flags;                /* request flags as received */
     u32 calls_served_in_wait; /* AP calls answered inside a command wait */
+    u32 call_count;           /* all AP calls on DPTX port endpoint */
+    /* first 24 AP calls in arrival order: index << 24 | time since op entry
+     * in 10 us units (saturating at 0xffffff) */
+    u32 call_log[24];
 };
-/* All fields are 32-bit: no padding, the proxyclient reads it as 38 LE words. */
-_Static_assert(sizeof(struct tbx_dcpext_result) == 38 * 4, "tbx_dcpext_result layout");
+/* All fields are 32-bit: no padding, the proxyclient reads it as 63 LE words. */
+_Static_assert(sizeof(struct tbx_dcpext_result) == 63 * 4, "tbx_dcpext_result layout");
 
 /* flags: bit 0 = answer AP calls inside AFK command waits on this pipe's
  * DPTX port endpoint only (afk_wait_policy.h); 0 = previous behaviour. */
