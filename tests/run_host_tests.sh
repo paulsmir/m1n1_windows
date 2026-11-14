@@ -71,6 +71,7 @@ hv_runtime_diag_verbose_test
 hv_runtime_diag_release_test
 hv_watchdog_snapshot_test
 hv_wfx_policy_test
+hv_ntos_identity_test
 hv_apple_input_contract_test
 hv_agx_config_snapshot_test
 hv_agx_power_broker_test
@@ -383,6 +384,9 @@ for name in "$@"; do
         hv_xhci_handoff_test)
             definitions="-DHV_XHCI_HANDOFF_HOST_TEST"
             sources="$sources src/hv_xhci_handoff.c"
+            ;;
+        hv_ntos_identity_test)
+            sources="$sources src/hv_ntos_identity.c"
             ;;
         iodev_console_backpressure_test)
             ;;

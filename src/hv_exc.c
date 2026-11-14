@@ -8,6 +8,7 @@
 #include "hv_agx_power_broker.h"
 #include "hv_guest_ipa_pa.h"
 #include "hv_irq_routes.h"
+#include "hv_ntos_identity.h"
 #include "hv_runtime_diag.h"
 #include "hv_sgi_diag.h"
 #include "hv_sgi_pending.h"
@@ -1708,6 +1709,17 @@ static bool hv_handle_msr_unlocked(struct exc_info *ctx, u64 iss)
     return false;
 }
 
+/* hv_ntos_identify reader: guest VA -> PA via the AT walk, which reports failure as 0. */
+static bool hv_guest_read32_translated(void *context, u64 va, u32 *value)
+{
+    (void)context;
+    u64 pa = hv_translate(va, false, false, NULL);
+    if (!pa)
+        return false;
+    *value = read32(pa);
+    return true;
+}
+
 static bool hv_handle_smc(struct exc_info *ctx) {
     // Per-SMC print removed: the guest polls PSCI in bursts, and the UART time spent
     // printing is stolen from the guest's virtual counter (hv_add_time), which distorts
@@ -1746,12 +1758,13 @@ static bool hv_handle_smc(struct exc_info *ctx) {
         //
         // The native SSD driver refuses crash-dump instances, so a bugcheck leaves no dump.
         // Read ntoskrnl's KiBugCheckData (ULONG_PTR[5]: code, p1..p4) through the guest's own
-        // translation. The base is the first 2 MiB-aligned 'MZ' below the PC. The RVA is for
-        // ntoskrnl 26100.9711, PDB 287D4F3D-731D-E7A3-AA2D-C7DD8F8AEF76; the print names the
-        // base so a different kernel is visible as nonsense rather than silently trusted.
+        // translation. The base is the first 2 MiB-aligned 'MZ' below the PC. The RVA is only
+        // valid for one build, so the image's PE identity (TimeDateStamp, SizeOfImage,
+        // CheckSum) must match an entry of hv_ntos_identity.c first; any other kernel prints
+        // "unknown-kernel" with its identity instead of a code read at a stale RVA (RST-2C).
+        // All reads go through hv_translate (AT walk, cannot fault) to guest RAM.
         //
         if (ctx->elr >> 63) {
-            const u64 kibugcheckdata_rva = 0xdbc9c0;
             u64 base = 0;
             for (u64 va = ctx->elr & ~0x1fffffUL, n = 0; n < 16; n++, va -= 0x200000) {
                 u64 pa = hv_translate(va, false, false, NULL);
@@ -1761,17 +1774,33 @@ static bool hv_handle_smc(struct exc_info *ctx) {
                 }
             }
             if (base) {
-                u64 words[5] = {0};
-                bool ok = true;
-                for (int i = 0; i < 5 && ok; i++) {
-                    u64 pa = hv_translate(base + kibugcheckdata_rva + i * 8, false, false, NULL);
-                    if (pa)
-                        words[i] = read64(pa);
-                    else
-                        ok = false;
+                struct hv_ntos_identity id;
+                enum hv_ntos_identity_result r =
+                    hv_ntos_identify(base, hv_guest_read32_translated, NULL, &id);
+                if (r == HV_NTOS_IDENTITY_MATCH) {
+                    u64 words[5] = {0};
+                    bool ok = true;
+                    for (int i = 0; i < 5 && ok; i++) {
+                        u64 pa = hv_translate(base + id.build->kibugcheckdata_rva + i * 8,
+                                              false, false, NULL);
+                        if (pa)
+                            words[i] = read64(pa);
+                        else
+                            ok = false;
+                    }
+                    printf("BUGCHECK %s base=0x%lx code=0x%lx p1=0x%lx p2=0x%lx p3=0x%lx "
+                           "p4=0x%lx kernel=%s\n",
+                           ok ? "ok" : "unmapped", base, words[0], words[1], words[2],
+                           words[3], words[4], id.build->name);
+                } else {
+                    printf("BUGCHECK unknown-kernel base=0x%lx %s timedatestamp=0x%x "
+                           "sizeofimage=0x%x checksum=0x%x\n",
+                           base,
+                           r == HV_NTOS_IDENTITY_UNKNOWN    ? "id"
+                           : r == HV_NTOS_IDENTITY_UNMAPPED ? "header-unmapped"
+                                                            : "bad-header",
+                           id.time_date_stamp, id.size_of_image, id.checksum);
                 }
-                printf("BUGCHECK %s base=0x%lx code=0x%lx p1=0x%lx p2=0x%lx p3=0x%lx p4=0x%lx\n",
-                       ok ? "ok" : "unmapped", base, words[0], words[1], words[2], words[3], words[4]);
             } else {
                 printf("BUGCHECK no kernel base below ELR\n");
             }
