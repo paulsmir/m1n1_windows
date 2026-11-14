@@ -59,7 +59,7 @@ static int tbx_fw_mappings(const display_config_t *cfg, dcp_dev_t *dcp)
         goto out;                                                                                  \
     } while (0)
 
-s64 tbx_dcpext_connect(u32 pipe, u32 atc, u32 pump_ms, u64 out_addr)
+s64 tbx_dcpext_connect(u32 pipe, u32 atc, u32 pump_ms, u64 out_addr, u32 flags)
 {
     struct tbx_dcpext_result *r = (struct tbx_dcpext_result *)out_addr;
     const display_config_t *pc;
@@ -70,7 +70,7 @@ s64 tbx_dcpext_connect(u32 pipe, u32 atc, u32 pump_ms, u64 out_addr)
     int ret;
     u64 op_deadline = 0;
 
-    if (!out_addr || pump_ms > 10000)
+    if (!out_addr || pump_ms > 10000 || (flags & ~TBX_DCPEXT_F_SERVE_CALLS_IN_WAIT))
         return TBX_DCPEXT_E_ARGS;
     if (tbx_dcpext_ran)
         return TBX_DCPEXT_E_BUSY;
@@ -83,6 +83,7 @@ s64 tbx_dcpext_connect(u32 pipe, u32 atc, u32 pump_ms, u64 out_addr)
     r->t_activate_us = r->t_rate_us = 0xffffffffu;
     r->pipe = pipe;
     r->atc_instance = atc;
+    r->flags = flags;
     r->ib_hpd = r->ib_timing_modes = r->ib_color_modes = -1;
     r->connect_ret = r->request_ret = r->hpd_ret = -1;
 
@@ -162,6 +163,9 @@ s64 tbx_dcpext_connect(u32 pipe, u32 atc, u32 pump_ms, u64 out_addr)
     dcp->dptx_ep = dcp_dptx_init(dcp, pc->num_dptxports);
     if (!dcp->dptx_ep)
         FAIL(TBX_DCPEXT_ST_ENDPOINTS, -2);
+    /* instance parameter: only this external pipe's DPTX port endpoint */
+    if (flags & TBX_DCPEXT_F_SERVE_CALLS_IN_WAIT)
+        dcp_dptx_serve_calls_in_wait(dcp->dptx_ep, true);
     iboot = dcp_ib_init(dcp);
     if (!iboot)
         FAIL(TBX_DCPEXT_ST_ENDPOINTS, -3);
@@ -199,6 +203,8 @@ s64 tbx_dcpext_connect(u32 pipe, u32 atc, u32 pump_ms, u64 out_addr)
 out:
     if (op_deadline && timeout_expired(op_deadline))
         r->deadline_hit = 1;
+    if (dcp && dcp->dptx_ep)
+        r->calls_served_in_wait = dcp_dptx_calls_served_in_wait(dcp->dptx_ep);
     if (dcp && dcp->phy) {
         dptx_phy_get_trace(dcp->phy, &r->trace);
         r->t_activate_us =

@@ -609,3 +609,13 @@ int dcp_dptx_shutdown(dcp_dptx_if_t *dptx)
     }
     return 0;
 }
+
+void dcp_dptx_serve_calls_in_wait(dcp_dptx_if_t *dptx, bool on)
+{
+    afk_epic_set_serve_calls_in_wait(dptx->epic, on);
+}
+
+u32 dcp_dptx_calls_served_in_wait(const dcp_dptx_if_t *dptx)
+{
+    return afk_epic_calls_served_in_wait(dptx->epic);
+}

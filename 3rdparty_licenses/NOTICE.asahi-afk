@@ -1,0 +1,16 @@
+Approach attribution: answering firmware standard-service calls while an
+AFK/EPIC command is outstanding (src/afk_wait_policy.{c,h}, the opt-in path
+in src/afk.c afk_epic_command_backend_poll_one).
+
+The approach follows Asahi Linux drivers/gpu/drm/apple/afk.c at
+AsahiLinux/linux commit 77cb8f24c (afk_recv_handle, afk_recv_handle_std_service,
+the receive work queue, afk_send_command), which is licensed
+"GPL-2.0-only OR MIT" and carries:
+
+    Copyright 2022 Sven Peter <sven@svenpeter.dev>
+
+No source text was copied; m1n1's implementation is its own (polling loop,
+per-endpoint opt-in).  Use of the MIT option is covered by the user's
+decision D8 (public_windows docs/drivers/tb-extdisplay/
+LICENCE_NOTE_asahi_permissive.md).  If code is later taken from that file,
+the MIT licence text and the notice above are reproduced here.

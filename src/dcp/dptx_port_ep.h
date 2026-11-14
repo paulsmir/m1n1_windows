@@ -62,6 +62,10 @@ struct dcp_dptx_connect_info {
     s32 connect_ret, request_ret;
     u32 sent_target, resp_target, resp_unk;
 };
+/* Opt-in for one DPTX port endpoint: answer AP calls that arrive while a
+ * command (CONNECT, REQUEST_DISPLAY, SET_HPD) waits (afk_wait_policy.h). */
+void dcp_dptx_serve_calls_in_wait(dcp_dptx_if_t *dptx, bool on);
+u32 dcp_dptx_calls_served_in_wait(const dcp_dptx_if_t *dptx);
 int dcp_dptx_connect_status(dcp_dptx_if_t *dptx, u32 port, struct dcp_dptx_connect_info *out);
 int dcp_dptx_hpd(dcp_dptx_if_t *dptx, u32 port, bool hpd);
 int dcp_dptx_disconnect(dcp_dptx_if_t *dptx, u32 port);
