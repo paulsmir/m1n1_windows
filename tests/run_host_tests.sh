@@ -87,6 +87,7 @@ hv_vgic_redist_test
 hv_xhci_handoff_test
 atcphy_test
 dptx_phy_test
+tbx_dpxbar_plan_test
 iodev_console_backpressure_test
 ringbuffer_test
 rtkit_deferred_test
@@ -398,6 +399,10 @@ for name in "$@"; do
             # expressions, void * arithmetic).
             definitions="-std=gnu11 -DATCPHY_HOST_TEST -Isrc"
             sources="$sources src/atcphy.c"
+            ;;
+        tbx_dpxbar_plan_test)
+            definitions="-DTBX_DPXBAR_HOST_TEST"
+            sources="$sources src/tbx_dpxbar_plan.c"
             ;;
         dptx_phy_test)
             definitions="-DDPTX_PHY_HOST_TEST -Itests"
