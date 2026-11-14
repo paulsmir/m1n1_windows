@@ -12,6 +12,8 @@
 
 static bool tbx_dcpext_ran;
 
+#define TBX_DCPEXT_BOOT_BUDGET_MS 5000
+
 /* Same rule as dcp.c dcp_create_firmware_mappings(): map the firmware
  * segments iBoot did not already map into the coprocessor's DART. */
 static int tbx_fw_mappings(const display_config_t *cfg, dcp_dev_t *dcp)
@@ -57,6 +59,7 @@ s64 tbx_dcpext_connect(u32 pipe, u32 atc, u32 pump_ms, u64 out_addr)
     dcp_iboot_if_t *iboot = NULL;
     u32 sid;
     int ret;
+    u64 op_deadline = 0;
 
     if (!out_addr || pump_ms > 10000)
         return TBX_DCPEXT_E_ARGS;
@@ -112,12 +115,15 @@ s64 tbx_dcpext_connect(u32 pipe, u32 atc, u32 pump_ms, u64 out_addr)
         pmgr_reset(pc->die, pc->pmgr_dev);
 
     r->stage = TBX_DCPEXT_ST_RTKIT;
+    /* boot + endpoints (<= 3 x 0.5 s announce windows) + pump + slack */
+    op_deadline = timeout_calculate((TBX_DCPEXT_BOOT_BUDGET_MS + pump_ms + 2000) * 1000);
     dcp->asc = asc_init(pc->dcp);
     if (!dcp->asc)
         FAIL(TBX_DCPEXT_ST_RTKIT, -1);
     dcp->rtkit = rtkit_init("dcpext", dcp->asc, dcp->dart_dcp, dcp->iovad_dcp, NULL, false);
     if (!dcp->rtkit)
         FAIL(TBX_DCPEXT_ST_RTKIT, -2);
+    rtkit_set_deadline(dcp->rtkit, op_deadline);
     if (!rtkit_boot(dcp->rtkit))
         FAIL(TBX_DCPEXT_ST_RTKIT, -3);
 
@@ -151,7 +157,14 @@ s64 tbx_dcpext_connect(u32 pipe, u32 atc, u32 pump_ms, u64 out_addr)
     r->stage = TBX_DCPEXT_ST_CONNECT;
     if ((ret = dcp_dptx_connect(dcp->dptx_ep, dcp->phy, pc->die, 0)) < 0)
         FAIL(TBX_DCPEXT_ST_CONNECT, ret);
-    dcp_dptx_connect_status(dcp->dptx_ep, 0, &r->connect_ret, &r->request_ret);
+    struct dcp_dptx_connect_info ci;
+    if (dcp_dptx_connect_status(dcp->dptx_ep, 0, &ci) == 0) {
+        r->connect_ret = ci.connect_ret;
+        r->request_ret = ci.request_ret;
+        r->connect_sent_target = ci.sent_target;
+        r->connect_resp_target = ci.resp_target;
+        r->connect_resp_unk = ci.resp_unk;
+    }
 
     r->stage = TBX_DCPEXT_ST_HPD;
     r->hpd_ret = dcp_dptx_hpd(dcp->dptx_ep, 0, true);
@@ -168,11 +181,14 @@ s64 tbx_dcpext_connect(u32 pipe, u32 atc, u32 pump_ms, u64 out_addr)
     r->stage = TBX_DCPEXT_ST_DONE;
 
 out:
+    if (op_deadline && timeout_expired(op_deadline))
+        r->deadline_hit = 1;
     if (dcp && dcp->phy)
         dptx_phy_get_trace(dcp->phy, &r->trace);
-    printf("TBX: dcpext stage %u error %d connect %d request %d hpd %d ib_hpd %d modes %d/%d "
-           "ap activate %u lanes %u(%u) rate %u(%u)\n",
-           r->stage, r->error, r->connect_ret, r->request_ret, r->hpd_ret, r->ib_hpd,
+    printf("TBX: dcpext stage %u error %d deadline %u connect %d (sent 0x%x resp 0x%x unk 0x%x) "
+           "request %d hpd %d ib_hpd %d modes %d/%d ap activate %u lanes %u(%u) rate %u(%u)\n",
+           r->stage, r->error, r->deadline_hit, r->connect_ret, r->connect_sent_target,
+           r->connect_resp_target, r->connect_resp_unk, r->request_ret, r->hpd_ret, r->ib_hpd,
            r->ib_timing_modes, r->ib_color_modes, r->trace.activate_calls, r->trace.lane_calls,
            r->trace.last_lanes, r->trace.rate_calls, r->trace.last_rate_mbps);
     /* No teardown: the S1c recovery is a full proxy reboot (HARDWARE_PLAN). */

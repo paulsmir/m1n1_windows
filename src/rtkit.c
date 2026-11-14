@@ -1134,3 +1134,9 @@ out:
     rtk->bounded = false;
     return ok;
 }
+
+void rtkit_set_deadline(rtkit_dev_t *rtk, u64 deadline)
+{
+    rtk->bounded = deadline != 0;
+    rtk->deadline = deadline;
+}
