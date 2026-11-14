@@ -197,6 +197,10 @@ typedef enum {
     P_DAPF_INIT,
 
     P_CPUFREQ_INIT = 0x1300,
+
+    /* 0x1400-0x14ff: external-display (TBX) proxy-only bring-up line. */
+    P_TBX_ATCPHY_SET_MODE = 0x1400,
+    P_TBX_ATCPHY_DP_LINK_RATE = 0x1401,
 } ProxyOp;
 
 #define S_OK     0

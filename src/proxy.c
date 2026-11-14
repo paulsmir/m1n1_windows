@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "proxy.h"
+#include "tbx_atc_proxy.h"
 #include "proxy_boot_identity.h"
 #include "cpufreq.h"
 #include "dapf.h"
@@ -716,6 +717,14 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
 
         case P_CPUFREQ_INIT:
             reply->retval = cpufreq_init();
+            break;
+
+        case P_TBX_ATCPHY_SET_MODE:
+            reply->retval =
+                tbx_atcphy_set_mode(request->args[0], request->args[1], request->args[2]);
+            break;
+        case P_TBX_ATCPHY_DP_LINK_RATE:
+            reply->retval = tbx_atcphy_dp_link_rate(request->args[0], request->args[1]);
             break;
 
         default:
