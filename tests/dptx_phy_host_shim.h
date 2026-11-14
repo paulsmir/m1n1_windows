@@ -26,6 +26,12 @@ int adt_getprop_copy(const void *adt, int nodeoffset, const char *name, void *ou
 #define ADT_GETPROP(adt, nodeoffset, name, val)                                                    \
     adt_getprop_copy(adt, nodeoffset, name, (val), sizeof(*(val)))
 
+static inline u64 get_ticks(void)
+{
+    static u64 t = 1000;
+    return t += 24;
+}
+
 typedef struct apple_atcphy atcphy_dev_t;
 atcphy_dev_t *atcphy_adt_get(u32 instance);
 u32 atcphy_dp_lanes(const atcphy_dev_t *dev);
