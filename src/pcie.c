@@ -1,7 +1,11 @@
 /* SPDX-License-Identifier: MIT */
 
+#include "../build/build_cfg.h"
 #include "adt.h"
 #include "pcie.h"
+#ifdef PCIE_WLAN_LINK
+#include "pcie_wlan.h"
+#endif
 #include "pmgr.h"
 #include "string.h"
 #include "tunables.h"
@@ -462,6 +466,12 @@ static int pcie_init_controller(int controller, const char *path)
         pmgr_adt_power_disable_index(path, 1);
     }
 
+#ifdef PCIE_WLAN_LINK
+    /* Wireless module rail, if the ADT ties one to this controller (pcie_wlan.c). */
+    if (state->pcie_regs->type == APCIE_T81XX)
+        pcie_wlan_rail_on(path);
+#endif
+
     for (u32 port = 0; port < state->port_count; port++) {
         char bridge[64];
         int bridge_offset;
@@ -588,8 +598,16 @@ static int pcie_init_controller(int controller, const char *path)
 
             set32(state->port_base[port] + APCIE_T602X_PORT_RESET, APCIE_PORT_RESET_DIS);
         } else {
+#ifdef PCIE_WLAN_LINK
+            /* Per-port reference clock before PERST# release (pcie_wlan.c). */
+            if (pcie_wlan_port_refclk(state->port_base[port], state->port_phy_base[port]))
+                printf("pcie: port %d reference clock not enabled\n", port);
+#endif
             /* PERSTN */
             set32(state->port_base[port] + APCIE_PORT_RESET, APCIE_PORT_RESET_DIS);
+#ifdef PCIE_WLAN_LINK
+            pcie_wlan_perst_release(bridge_offset);
+#endif
         }
 
         if (poll32(state->port_base[port] + APCIE_PORT_STATUS, APCIE_PORT_STATUS_RUN,
@@ -711,6 +729,11 @@ static int pcie_init_controller(int controller, const char *path)
         }
 
         read32(state->port_base[port] + APCIE_PORT_LINKSTS);
+
+#ifdef PCIE_WLAN_LINK
+        if (state->pcie_regs->type == APCIE_T81XX)
+            pcie_wlan_link_start(state->port_base[port], port);
+#endif
 
         /* Move to the next PCIe device on this bus. */
         config_base += (1 << 15);

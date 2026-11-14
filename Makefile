@@ -90,6 +90,11 @@ ifeq ($(AGX_BROKER_LOCK_SPLIT),1)
 CFG += AGX_BROKER_LOCK_SPLIT
 CFLAGS += -DAGX_BROKER_LOCK_SPLIT=
 endif
+# Wireless PCIe port link bring-up on T81XX APCIE (src/pcie_wlan.c); default off.
+ifeq ($(WIFI_PCIE_LINK),1)
+CFG += PCIE_WLAN_LINK
+OBJECTS_WLAN := pcie_wlan.o
+endif
 ifeq ($(HV_HIDE_PMU),1)
 CFG += HV_HIDE_PMU
 CFLAGS += -DHV_HIDE_PMU=1
@@ -438,7 +443,7 @@ FP_OBJECTS := \
 	math/powf.o \
 	math/powf_data.o
 
-BUILD_OBJS := $(patsubst %,build/%,$(OBJECTS))
+BUILD_OBJS := $(patsubst %,build/%,$(OBJECTS) $(OBJECTS_WLAN))
 BUILD_FP_OBJS := $(patsubst %,build/%,$(FP_OBJECTS))
 BUILD_ALL_OBJS := $(BUILD_OBJS) $(BUILD_FP_OBJS)
 NAME := m1n1
