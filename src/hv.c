@@ -22,6 +22,10 @@ void hv_agx_scanout_service_run_once(void);
 #include "hv_vgic.h"
 #include "memory.h"
 #include "pcie.h"
+#include "../build/build_cfg.h"
+#ifdef PCIE_WLAN_LINK
+#include "pcie_wlan.h"
+#endif
 #include "smp.h"
 #include "string.h"
 #include "usb.h"
@@ -186,7 +190,13 @@ bool hv_init(void)
     hv_diag_reset();
     hv_diag_set_collector(hv_collect_diag, NULL);
     hv_fb_stream_disable(&hv_framebuffer_stream);
+#ifdef PCIE_WLAN_LINK
+    /* Keep a link that pcie_init trained in this boot (wireless profile); see pcie_wlan.c. */
+    if (pcie_wlan_linked_port() < 0)
+        pcie_shutdown();
+#else
     pcie_shutdown();
+#endif
     // Make sure we wake up DCP if we put it to sleep, just quiesce it to match ADT
     if (display_is_external && display_start_dcp() >= 0)
         display_shutdown(DCP_QUIESCED);

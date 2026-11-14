@@ -93,7 +93,7 @@ endif
 # Wireless PCIe port link bring-up on T81XX APCIE (src/pcie_wlan.c); default off.
 ifeq ($(WIFI_PCIE_LINK),1)
 CFG += PCIE_WLAN_LINK
-OBJECTS_WLAN := pcie_wlan.o
+OBJECTS_WLAN := pcie_wlan.o apcie_ecam_policy.o hv_apcie_ecam.o
 endif
 ifeq ($(HV_HIDE_PMU),1)
 CFG += HV_HIDE_PMU

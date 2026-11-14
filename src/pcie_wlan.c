@@ -60,6 +60,12 @@ struct adt_function2 {
 } PACKED;
 
 static smc_dev_t *wlan_smc;
+static int linked_port = -1;
+
+int pcie_wlan_linked_port(void)
+{
+    return linked_port;
+}
 
 static int node_phandle(const char *path, u32 *phandle)
 {
@@ -166,8 +172,11 @@ int pcie_wlan_perst_release(int bridge_offset)
 
 int pcie_wlan_link_start(u64 port_base, u32 port)
 {
-    if (read32(port_base + PORT_LINKSTS) & PORT_LINKSTS_UP)
+    if (read32(port_base + PORT_LINKSTS) & PORT_LINKSTS_UP) {
+        if (linked_port < 0)
+            linked_port = (int)port;
         return 0;
+    }
     write32(port_base + PORT_LTSSMCTL, PORT_LTSSMCTL_START);
     if (poll32(port_base + PORT_LINKSTS, PORT_LINKSTS_UP, PORT_LINKSTS_UP, LINK_UP_TIMEOUT_US)) {
         printf("pcie-wlan: port %u link did not come up (LINKSTS 0x%x)\n", port,
@@ -175,6 +184,8 @@ int pcie_wlan_link_start(u64 port_base, u32 port)
         return -1;
     }
     printf("pcie-wlan: port %u link up (LINKSTS 0x%x)\n", port, read32(port_base + PORT_LINKSTS));
+    if (linked_port < 0)
+        linked_port = (int)port;
     return 0;
 }
 

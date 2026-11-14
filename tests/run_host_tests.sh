@@ -15,6 +15,7 @@ afk_deferred_message_test
 afk_tx_reservation_contract_test
 asc_tx_gate_test
 boot_options_test
+apcie_ecam_policy_test
 chainload_layout_test
 hv_assisted_layout_test
 display_guest_test
@@ -148,6 +149,10 @@ for name in "$@"; do
             ;;
         asc_tx_gate_test)
             sources="$sources src/asc_tx_gate.c"
+            ;;
+        apcie_ecam_policy_test)
+            definitions="-DAPCIE_ECAM_POLICY_HOST_TEST"
+            sources="$sources src/apcie_ecam_policy.c"
             ;;
         boot_options_test)
             definitions="-DBOOT_OPTIONS_HOST_TEST"

@@ -1853,6 +1853,8 @@ class HV(Reloadable):
         self.add_tracer(zone, "VUART", TraceMode.RESERVED)
 
     def map_pci(self):
+        if os.environ.get("WOM1_WIFI_PCIE", "0") == "1":
+            return self.map_apcie_ecam()
         # Emulated PCIe root + NVMe (m1n1 hv_pci.c / hv_nvme.c). ECAM and the MMIO BAR window
         # match MCFG/DSDT and the firmware PCDs. INTx GSIV 512 is provisional and must equal
         # the DSDT _PRT GSIV / the vGIC SPI asserted at Layer 3 (reconcile empirically).
@@ -1876,6 +1878,18 @@ class HV(Reloadable):
         # map_vuart() does for its C hook.
         self.add_tracer(irange(ecam, 0x100000), "PCI-ECAM", TraceMode.RESERVED)
         print(f"HV: emulated PCIe/NVMe: ECAM 0x{ecam:x}, BAR window 0x{bar_window:x}, INTx vSPI {irq}")
+
+    def map_apcie_ecam(self):
+        # Wireless profile (m1n1 built with WIFI_PCIE_LINK=1; P_PCIE_INIT already trained
+        # the port before hv_init, which then keeps it).  The guest sees the real APCIE
+        # ECAM through the C filter (apcie_ecam_policy.c) instead of the emulated NVMe.
+        node = self.adt["/arm-io/apcie"]
+        ecam = node.get_reg(0)[0]
+        root_dev, dev_bus = 0, 1
+        if not self.p.hv_map_apcie_ecam(ecam, root_dev, dev_bus):
+            raise RuntimeError("APCIE ECAM filter refused (no trained wireless port?)")
+        self.add_tracer(irange(ecam, (dev_bus + 1) << 20), "APCIE-ECAM", TraceMode.RESERVED)
+        print(f"HV: APCIE ECAM filter: 0x{ecam:x} root port {root_dev}, device bus {dev_bus}")
 
     def map_ans_native_broker(self):
         mode = os.environ.get("WOM1_STORAGE_MODE", "VNVME_RECOVERY")

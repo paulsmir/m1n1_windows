@@ -23,6 +23,10 @@
 #include "memory.h"
 #include "nvme.h"
 #include "pcie.h"
+#include "../build/build_cfg.h"
+#ifdef PCIE_WLAN_LINK
+#include "pcie_wlan.h"
+#endif
 #include "pmgr.h"
 #include "smp.h"
 #include "string.h"
@@ -523,6 +527,13 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             // Emulated PCIe ECAM + NVMe (hv_pci.c / hv_nvme.c). args: ecam, bar_window, intx_irq.
             reply->retval = hv_pci_init(request->args[0], request->args[1], request->args[2]);
             break;
+#ifdef PCIE_WLAN_LINK
+        case P_HV_MAP_APCIE_ECAM:
+            // Guest ECAM filter for the trained wireless port. args: ecam, root_dev, dev_bus.
+            reply->retval = hv_apcie_ecam_init(request->args[0], request->args[1],
+                                               request->args[2]);
+            break;
+#endif
         case P_HV_FB_STREAM_CONFIG:
             reply->retval = hv_configure_fb_stream(
                 request->args[0], request->args[1], request->args[2], request->args[3],
