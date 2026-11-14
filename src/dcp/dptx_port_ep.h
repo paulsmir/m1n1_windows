@@ -56,8 +56,13 @@ dcp_dptx_if_t *dcp_dptx_init(dcp_dev_t *dcp, u32 num_dptxports);
 int dcp_dptx_shutdown(dcp_dptx_if_t *dptx);
 
 int dcp_dptx_connect(dcp_dptx_if_t *dptx, dptx_phy_t *phy, u32 die, u32 port);
-/* Results of the last CONNECT (remote-port echo check) and REQUEST_DISPLAY. */
-int dcp_dptx_connect_status(dcp_dptx_if_t *dptx, u32 port, int *connect_ret, int *request_ret);
+/* Results of the last CONNECT (remote-port echo check) and REQUEST_DISPLAY,
+ * with the raw CONNECT reply words. */
+struct dcp_dptx_connect_info {
+    s32 connect_ret, request_ret;
+    u32 sent_target, resp_target, resp_unk;
+};
+int dcp_dptx_connect_status(dcp_dptx_if_t *dptx, u32 port, struct dcp_dptx_connect_info *out);
 int dcp_dptx_hpd(dcp_dptx_if_t *dptx, u32 port, bool hpd);
 int dcp_dptx_disconnect(dcp_dptx_if_t *dptx, u32 port);
 int dcp_dptx_hpd(dcp_dptx_if_t *dptx, u32 port, bool hpd);
