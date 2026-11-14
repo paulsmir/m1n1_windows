@@ -13,13 +13,20 @@
  * ask the iBoot service for HPD and mode counts.  The ATC PHY must already
  * be in a DP mode (P_TBX_ATCPHY_SET_MODE, TBX-S1b).  One call per boot.
  *
+ * Every RTKit/AFK wait of the pipe runs under one deadline
+ * (rtkit_set_deadline: boot budget + pump_ms + slack), so a silent or
+ * crashed coprocessor makes the op return with deadline_hit = 1 instead of
+ * spinning in afk_epic_start_interface().  On an error nothing is torn
+ * down: buffers the firmware may still DMA into stay allocated, and the
+ * recovery is the proxy's watchdog reboot (full SoC reset).
+ *
  * Unlike dcp_init(), this does not initialise the full-owner PIODMA DART
  * (dcp_init hard-codes /arm-io/dart-disp0 SID 4, the panel's) and keeps the
  * pipe's PMGR device local instead of in dcp.c's file-scope state, so the
  * live panel DCP is not touched.  Folding this into dcp_init() for N
  * instances is the TBX-S1d change (DESIGN.md section 3.8).
  */
-#define TBX_DCPEXT_RESULT_VERSION 1
+#define TBX_DCPEXT_RESULT_VERSION 2
 
 enum tbx_dcpext_stage {
     TBX_DCPEXT_ST_NONE = 0,
@@ -45,7 +52,7 @@ struct tbx_dcpext_result {
     u32 atc_instance;
     u32 dcp_output; /* DFP field sent in CONNECT */
     u32 max_lanes;  /* GET_MAX_LANE_COUNT answer */
-    s32 connect_ret; /* 0 = firmware echoed the remote-port word with unk 0x100 */
+    s32 connect_ret; /* m1n1 rule: 0 = echo with unk 0x100 (Asahi accepts any unk) */
     s32 request_ret;
     s32 hpd_ret;
     s32 ib_hpd; /* dcp_ib_get_hpd: 1 connected, 0 not, <0 error */
@@ -54,9 +61,13 @@ struct tbx_dcpext_result {
     u32 pump_ms;
     u32 fw_mappings_created;
     struct dptx_phy_trace trace;
+    u32 connect_sent_target;
+    u32 connect_resp_target; /* echo check (Asahi rule): == connect_sent_target */
+    u32 connect_resp_unk;
+    u32 deadline_hit; /* the RTKit deadline expired before the op finished */
 };
-/* All fields are 32-bit: no padding, the proxyclient reads it as 23 LE words. */
-_Static_assert(sizeof(struct tbx_dcpext_result) == 23 * 4, "tbx_dcpext_result layout");
+/* All fields are 32-bit: no padding, the proxyclient reads it as 27 LE words. */
+_Static_assert(sizeof(struct tbx_dcpext_result) == 27 * 4, "tbx_dcpext_result layout");
 
 #define TBX_DCPEXT_E_BUSY   (-1100) /* already ran this boot */
 #define TBX_DCPEXT_E_ARGS   (-1101)

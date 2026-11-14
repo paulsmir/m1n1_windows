@@ -83,9 +83,11 @@ typedef struct dptx_port {
     afk_epic_service_t *service;
     dptx_phy_t *phy;
     u32 link_rate, pending_link_rate;
-    /* Last CONNECT/REQUEST_DISPLAY results (dcp_dptx_connect ignores them,
-     * as before; read by dcp_dptx_connect_status for bring-up). */
+    /* Last CONNECT/REQUEST_DISPLAY results and the raw CONNECT reply
+     * (dcp_dptx_connect ignores them, as before; read by
+     * dcp_dptx_connect_status for bring-up). */
     int connect_ret, request_ret;
+    u32 connect_sent_target, connect_resp_target, connect_resp_unk;
 } dptx_port_t;
 
 typedef struct dcp_dptx_if {
@@ -176,6 +178,14 @@ int dptxport_connect(afk_epic_service_t *service, u8 core, u8 atc, u8 die)
     cmd.target = target;
     // cmd.unk = 0x100;
     ret = afk_service_call(service, 0, 11, &cmd, sizeof(cmd), 24, &resp, sizeof(resp), 24);
+    if (service->cookie) {
+        /* Raw reply for diagnostics.  Asahi's dptxep.c sends unk 0 and only
+         * logs a reply unk != 0; this file requires 0x100 (TBX-S1c, U5). */
+        dptx_port_t *port = service->cookie;
+        port->connect_sent_target = target;
+        port->connect_resp_target = ret ? 0 : resp.target;
+        port->connect_resp_unk = ret ? 0 : resp.unk;
+    }
     if (ret)
         return ret;
 
@@ -533,12 +543,15 @@ int dcp_dptx_connect(dcp_dptx_if_t *dptx, dptx_phy_t *phy, u32 die, u32 port)
     return 0;
 }
 
-int dcp_dptx_connect_status(dcp_dptx_if_t *dptx, u32 port, int *connect_ret, int *request_ret)
+int dcp_dptx_connect_status(dcp_dptx_if_t *dptx, u32 port, struct dcp_dptx_connect_info *out)
 {
     if (port > 1 || !dptx->port[port].service)
         return -1;
-    *connect_ret = dptx->port[port].connect_ret;
-    *request_ret = dptx->port[port].request_ret;
+    out->connect_ret = dptx->port[port].connect_ret;
+    out->request_ret = dptx->port[port].request_ret;
+    out->sent_target = dptx->port[port].connect_sent_target;
+    out->resp_target = dptx->port[port].connect_resp_target;
+    out->resp_unk = dptx->port[port].connect_resp_unk;
     return 0;
 }
 
