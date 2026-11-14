@@ -34,6 +34,11 @@ struct apcie_ecam_map {
 #define APCIE_ECAM_MAPS 1
 static struct apcie_ecam_map maps[APCIE_ECAM_MAPS];
 
+/* Print-only attribution of modified writes (EXP2453: drops had no BDF). */
+#define APCIE_ECAM_LOG_MODIFIED 64
+static u32 modified_logged;
+static u64 drops_bridge_ext, drops_absent;
+
 static struct apcie_ecam_map *map_for(u64 ipa)
 {
     for (int i = 0; i < APCIE_ECAM_MAPS; i++) {
@@ -65,6 +70,25 @@ static bool hv_apcie_ecam_hook(struct exc_info *ctx, u64 addr, u64 *val, bool wr
     struct apcie_ecam_decision d =
         apcie_ecam_decide(&m->policy, off, write, width, write ? *val : 0, busno_cur);
     apcie_ecam_count(&m->counters, &d, write);
+
+    if (write && d.op != APCIE_ECAM_PASS) {
+        u32 bus = (u32)(off >> 20) & 0xff, dev = (u32)(off >> 15) & 0x1f;
+        u32 fn = (u32)(off >> 12) & 0x7, reg = (u32)off & 0xfff;
+        static const char *const opname[] = {"pass", "ones", "drop", "bme", "busno"};
+        if (d.op == APCIE_ECAM_DROP) {
+            if (bus == 0 && dev == m->policy.root_dev && fn == 0 && width >= 0 && width <= 2 &&
+                !(reg & ((1u << width) - 1)) && reg >= 0x40)
+                drops_bridge_ext++;
+            else
+                drops_absent++;
+        }
+        if (modified_logged < APCIE_ECAM_LOG_MODIFIED) {
+            modified_logged++;
+            printf("HV: APCIE ECAM %s %02x:%02x.%x reg 0x%03x w%d val 0x%lx -> 0x%lx\n",
+                   opname[d.op], bus, dev, fn, reg, 1 << width, *val,
+                   d.op == APCIE_ECAM_DROP ? 0UL : d.value);
+        }
+    }
 
     /* Receipt without a proxy round trip (the proxy is busy while the guest runs):
      * stats + port LINKSTS at the first access and whenever the access count reaches a
@@ -140,6 +164,8 @@ bool hv_apcie_ecam_init(u64 guest_ipa, u64 phys_ecam, u32 root_dev, u32 dev_bus)
     printf("HV: APCIE ECAM filter guest 0x%lx -> phys 0x%lx size 0x%lx root %u bus %u "
            "(map_hook=%d)\n",
            guest_ipa, phys_ecam, size, root_dev, dev_bus, r);
+    u64 pb = pcie_wlan_linked_port_base();
+    printf("HV: APCIE port LINKSTS 0x%x (filter init)\n", pb ? read32(pb + 0x208) : 0);
     if (r)
         m->active = false;
     return r == 0;
@@ -153,6 +179,8 @@ u64 hv_apcie_ecam_stats(void)
            "busno_clamps=%lu bme_masks=%lu\n",
            m->active, c->reads, c->writes, c->passes, c->ones, c->drops, c->busno_clamps,
            c->bme_masks);
+    printf("HV: APCIE ECAM drop split bridge_ext=%lu absent=%lu\n", drops_bridge_ext,
+           drops_absent);
     return c->drops;
 }
 
