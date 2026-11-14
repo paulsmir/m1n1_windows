@@ -52,6 +52,14 @@ enum dptx_link_rate {
     LINK_RATE_HBR3 = 0x1e,
 };
 
+#define DCP_DPTX_CALL_LOG_LEN 24
+struct dcp_dptx_call_log_entry {
+    u32 idx; /* enum dptx_apcall */
+    u64 ticks;
+};
+/* Copies up to <max> logged AP calls; returns the total number of calls. */
+u32 dcp_dptx_call_log(const dcp_dptx_if_t *dptx, struct dcp_dptx_call_log_entry *out, u32 max);
+
 dcp_dptx_if_t *dcp_dptx_init(dcp_dev_t *dcp, u32 num_dptxports);
 int dcp_dptx_shutdown(dcp_dptx_if_t *dptx);
 
