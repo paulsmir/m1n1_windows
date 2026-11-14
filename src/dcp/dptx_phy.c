@@ -20,10 +20,19 @@ const struct dptx_phy_compat dptx_phy_compat_table[] = {
 };
 const unsigned int dptx_phy_compat_count = ARRAY_SIZE(dptx_phy_compat_table);
 
+static void stamp(u32 *lo, u32 *hi)
+{
+    u64 t = get_ticks();
+    *lo = (u32)t;
+    *hi = (u32)(t >> 32);
+}
+
 int dptx_phy_activate(dptx_phy_t *phy)
 {
     int ret = phy->backend->activate(phy);
 
+    if (!phy->trace.activate_calls)
+        stamp(&phy->trace.activate_first_lo, &phy->trace.activate_first_hi);
     phy->trace.activate_calls++;
     phy->trace.activate_ret = ret;
     return ret;
@@ -43,6 +52,8 @@ int dptx_phy_set_link_rate(dptx_phy_t *phy, u32 link_rate)
 {
     int ret = phy->backend->set_link_rate(phy, link_rate);
 
+    if (!phy->trace.rate_calls)
+        stamp(&phy->trace.rate_first_lo, &phy->trace.rate_first_hi);
     phy->trace.rate_calls++;
     phy->trace.last_rate_mbps = link_rate;
     phy->trace.rate_ret = ret;
