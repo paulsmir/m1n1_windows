@@ -6,11 +6,15 @@
 #include "dcp_iboot.h"
 #include "display_ext.h"
 #include "malloc.h"
+#include "memory.h"
 #include "pmgr.h"
 #include "string.h"
 #include "utils.h"
 
 static bool tbx_dcpext_ran;
+/* kept after a successful connect for tbx_dcpext_frame (same boot) */
+static dcp_dev_t *tbx_dcp;
+static dcp_iboot_if_t *tbx_iboot;
 static u64 tbx_t0;
 
 static u32 since_t0(u64 t)
@@ -70,7 +74,7 @@ s64 tbx_dcpext_connect(u32 pipe, u32 atc, u32 pump_ms, u64 out_addr, u32 flags)
     int ret;
     u64 op_deadline = 0;
 
-    if (!out_addr || pump_ms > 10000 || (flags & ~TBX_DCPEXT_F_SERVE_CALLS_IN_WAIT))
+    if (!out_addr || pump_ms > 10000 || (flags & ~TBX_DCPEXT_FLAGS))
         return TBX_DCPEXT_E_ARGS;
     if (tbx_dcpext_ran)
         return TBX_DCPEXT_E_BUSY;
@@ -186,6 +190,19 @@ s64 tbx_dcpext_connect(u32 pipe, u32 atc, u32 pump_ms, u64 out_addr, u32 flags)
     }
 
     r->stage = TBX_DCPEXT_ST_HPD;
+    if (flags & TBX_DCPEXT_F_HPD_AFTER_LINKCFG) {
+        /* Asahi dcp.c:387-399: wait (<= 2 s) for the link configuration
+         * (dptxep.c:334 completes it on SET_ACTIVE_LANE_COUNT > 0), then HPD */
+        struct dptx_phy_trace t;
+        u64 linkcfg_deadline = timeout_calculate(2000 * 1000);
+        while (!timeout_expired(linkcfg_deadline)) {
+            dptx_phy_get_trace(dcp->phy, &t);
+            if (t.lane_calls && t.last_lanes)
+                break;
+            if ((ret = afk_epic_work(dcp->afk, -1)) < 0)
+                FAIL(TBX_DCPEXT_ST_HPD, ret);
+        }
+    }
     r->hpd_ret = dcp_dptx_hpd(dcp->dptx_ep, 0, true);
     r->t_hpd_done_us = since_t0(get_ticks());
 
@@ -199,6 +216,8 @@ s64 tbx_dcpext_connect(u32 pipe, u32 atc, u32 pump_ms, u64 out_addr, u32 flags)
     r->ib_hpd = dcp_ib_get_hpd(iboot, &r->ib_timing_modes, &r->ib_color_modes);
 
     r->stage = TBX_DCPEXT_ST_DONE;
+    tbx_dcp = dcp;
+    tbx_iboot = iboot;
 
 out:
     if (op_deadline && timeout_expired(op_deadline))
@@ -226,4 +245,139 @@ out:
            r->trace.last_lanes, r->trace.rate_calls, r->trace.last_rate_mbps);
     /* No teardown: the S1c recovery is a full proxy reboot (HARDWARE_PLAN). */
     return r->stage == TBX_DCPEXT_ST_DONE ? 0 : -(s64)r->stage;
+}
+
+#define FRAME_FAIL(st, err)                                                                        \
+    do {                                                                                           \
+        r->stage = (st);                                                                           \
+        r->error = (s32)(err);                                                                     \
+        goto out;                                                                                  \
+    } while (0)
+
+static bool tbx_frame_ran;
+
+static bool timing_better(const dcp_timing_mode_t *a, const dcp_timing_mode_t *b)
+{
+    /* a better than b: more pixels, then refresh nearer 60 Hz (16.16) */
+    u64 pa = (u64)a->width * a->height, pb = (u64)b->width * b->height;
+    if (pa != pb)
+        return pa > pb;
+    s64 da = (s64)a->fps - (60 << 16), db = (s64)b->fps - (60 << 16);
+    return (da < 0 ? -da : da) < (db < 0 ? -db : db);
+}
+
+s64 tbx_dcpext_frame(u32 max_width, u32 colour, u64 out_addr)
+{
+    struct tbx_frame_result *r = (struct tbx_frame_result *)out_addr;
+    dcp_timing_mode_t *tmodes, tbest = {0};
+    dcp_color_mode_t *cmodes, cbest = {0};
+    int ret, n;
+
+    if (!out_addr || !max_width)
+        return TBX_DCPEXT_E_ARGS;
+    if (tbx_frame_ran)
+        return TBX_FRAME_E_BUSY;
+    tbx_frame_ran = true;
+    memset(r, 0, sizeof(*r));
+    r->version = TBX_FRAME_RESULT_VERSION;
+    r->colour = colour;
+
+    r->stage = TBX_FRAME_ST_CHECK;
+    if (!tbx_dcp || !tbx_iboot)
+        FRAME_FAIL(TBX_FRAME_ST_CHECK, TBX_FRAME_E_NOT_CONNECTED);
+
+    /* as display.c: the coprocessor reports the sink after a while */
+    r->stage = TBX_FRAME_ST_HPD;
+    for (int i = 0; i < 40; i++) {
+        afk_epic_work(tbx_dcp->afk, -1);
+        r->hpd = dcp_ib_get_hpd(tbx_iboot, &r->timing_cnt, &r->color_cnt);
+        if (r->hpd < 0 || (r->hpd && r->timing_cnt && r->color_cnt))
+            break;
+        mdelay(50);
+    }
+    if (r->hpd <= 0 || !r->timing_cnt || !r->color_cnt)
+        FRAME_FAIL(TBX_FRAME_ST_HPD, r->hpd < 0 ? r->hpd : -1);
+
+    r->stage = TBX_FRAME_ST_MODES;
+    if ((n = dcp_ib_get_timing_modes(tbx_iboot, &tmodes)) <= 0)
+        FRAME_FAIL(TBX_FRAME_ST_MODES, n ? n : -1);
+    for (int i = 0; i < n; i++) {
+        if (i < TBX_FRAME_MODES) {
+            r->modes[3 * i] = tmodes[i].width;
+            r->modes[3 * i + 1] = tmodes[i].height;
+            r->modes[3 * i + 2] = tmodes[i].fps;
+        }
+        if (tmodes[i].valid && tmodes[i].width <= max_width &&
+            (!tbest.valid || timing_better(&tmodes[i], &tbest)))
+            tbest = tmodes[i];
+    }
+    if ((n = dcp_ib_get_color_modes(tbx_iboot, &cmodes)) <= 0)
+        FRAME_FAIL(TBX_FRAME_ST_MODES, n ? n : -2);
+    for (int i = 0; i < n && !cbest.valid; i++)
+        if (cmodes[i].valid && cmodes[i].bpp <= 32)
+            cbest = cmodes[i];
+    if (!tbest.valid || !cbest.valid)
+        FRAME_FAIL(TBX_FRAME_ST_MODES, -3);
+    r->width = tbest.width;
+    r->height = tbest.height;
+    r->fps = tbest.fps;
+    r->bpp = cbest.bpp;
+    r->colorimetry = cbest.colorimetry;
+    r->encoding = cbest.encoding;
+    r->eotf = cbest.eotf;
+
+    r->stage = TBX_FRAME_ST_POWER;
+    r->power_ret = dcp_ib_set_power(tbx_iboot, true);
+    if (r->power_ret < 0)
+        FRAME_FAIL(TBX_FRAME_ST_POWER, r->power_ret);
+    mdelay(100); /* display.c: Sonoma workaround after power on */
+
+    r->stage = TBX_FRAME_ST_SET_MODE;
+    r->set_mode_ret = dcp_ib_set_mode(tbx_iboot, &tbest, &cbest);
+    if (r->set_mode_ret < 0)
+        FRAME_FAIL(TBX_FRAME_ST_SET_MODE, r->set_mode_ret);
+
+    r->stage = TBX_FRAME_ST_FB;
+    size_t size = ALIGN_UP((size_t)tbest.width * tbest.height * 4, SZ_16K);
+    u64 pa = top_of_memory_alloc(size);
+    if (!pa)
+        FRAME_FAIL(TBX_FRAME_ST_FB, -1);
+    for (size_t i = 0; i < size / 4; i++)
+        ((u32 *)pa)[i] = colour;
+    dc_cvac_range((void *)pa, size);
+    u64 iova = dart_find_iova(tbx_dcp->dart_dcp, dart_vm_base(tbx_dcp->dart_dcp) + SZ_16K, size);
+    if (DART_IS_ERR(iova) || DART_IS_ERR(dart_find_iova(tbx_dcp->dart_disp, iova, size)) ||
+        dart_find_iova(tbx_dcp->dart_disp, iova, size) != iova)
+        FRAME_FAIL(TBX_FRAME_ST_FB, -2);
+    if (dart_map(tbx_dcp->dart_disp, iova, (void *)pa, size) ||
+        dart_map(tbx_dcp->dart_dcp, iova, (void *)pa, size))
+        FRAME_FAIL(TBX_FRAME_ST_FB, -3);
+    r->fb_pa_lo = (u32)pa;
+    r->fb_pa_hi = (u32)(pa >> 32);
+    r->fb_iova = (u32)iova;
+    r->fb_size = (u32)size;
+
+    r->stage = TBX_FRAME_ST_SWAP;
+    dcp_layer_t layer = {
+        .planes = {{.addr = iova, .stride = tbest.width * 4, .addr_format = ADDR_PLANAR}},
+        .plane_cnt = 1,
+        .width = tbest.width,
+        .height = tbest.height,
+        .surface_fmt = FMT_BGRA,
+        .colorspace = 2,
+        .eotf = EOTF_GAMMA_SDR,
+        .transform = XFRM_NONE,
+    };
+    r->surface_ret = dcp_ib_set_surface(tbx_iboot, &layer);
+    if (r->surface_ret < 0)
+        FRAME_FAIL(TBX_FRAME_ST_SWAP, r->surface_ret);
+    mdelay(150); /* display.c: let the swap complete */
+    r->stage = TBX_FRAME_ST_DONE;
+
+out:
+    printf("TBX: frame stage %u error %d hpd %d modes %d/%d chosen %ux%u fps 0x%x bpp %u "
+           "power %d mode %d surface %d iova 0x%x\n",
+           r->stage, r->error, r->hpd, r->timing_cnt, r->color_cnt, r->width, r->height, r->fps,
+           r->bpp, r->power_ret, r->set_mode_ret, r->surface_ret, r->fb_iova);
+    return r->stage == TBX_FRAME_ST_DONE ? 0 : -(s64)r->stage;
 }
