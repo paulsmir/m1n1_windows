@@ -87,10 +87,48 @@ _Static_assert(sizeof(struct tbx_dcpext_result) == 63 * 4, "tbx_dcpext_result la
 /* flags: bit 0 = answer AP calls inside AFK command waits on this pipe's
  * DPTX port endpoint only (afk_wait_policy.h); 0 = previous behaviour. */
 #define TBX_DCPEXT_F_SERVE_CALLS_IN_WAIT 1u
+/* flags: bit 1 = Asahi order for HPD (dcp.c:383-399): after REQUEST_DISPLAY
+ * wait up to 2 s for link configuration (first SET_ACTIVE_LANE_COUNT with
+ * lanes > 0), then SET_HPD; 0 = SET_HPD right after REQUEST_DISPLAY. */
+#define TBX_DCPEXT_F_HPD_AFTER_LINKCFG 2u
+#define TBX_DCPEXT_FLAGS (TBX_DCPEXT_F_SERVE_CALLS_IN_WAIT | TBX_DCPEXT_F_HPD_AFTER_LINKCFG)
 
 #define TBX_DCPEXT_E_BUSY   (-1100) /* already ran this boot */
 #define TBX_DCPEXT_E_ARGS   (-1101)
 
 s64 tbx_dcpext_connect(u32 pipe, u32 atc, u32 pump_ms, u64 out_addr, u32 flags);
+
+/*
+ * TBX-S1e (proxy only), after a successful tbx_dcpext_connect in the same
+ * boot: through the pipe's iBoot service read HPD and the mode lists, pick
+ * the largest valid timing with width <= max_width (refresh nearest 60 Hz)
+ * and the first valid colour mode of <= 32 bpp, SET_POWER on, SET_MODE,
+ * then scan out one solid-colour BGRA frame (memory from the top of RAM,
+ * mapped at the same IOVA in the pipe's two DARTs) with SET_SURFACE.
+ */
+#define TBX_FRAME_RESULT_VERSION 1
+#define TBX_FRAME_MODES          8
+enum tbx_frame_stage {
+    TBX_FRAME_ST_NONE = 0, TBX_FRAME_ST_CHECK = 1, TBX_FRAME_ST_HPD = 2, TBX_FRAME_ST_MODES = 3,
+    TBX_FRAME_ST_POWER = 4, TBX_FRAME_ST_SET_MODE = 5, TBX_FRAME_ST_FB = 6, TBX_FRAME_ST_SWAP = 7,
+    TBX_FRAME_ST_DONE = 8,
+};
+struct tbx_frame_result {
+    u32 version, stage;
+    s32 error;
+    s32 hpd;
+    s32 timing_cnt, color_cnt;
+    u32 width, height, fps; /* chosen timing (fps as reported, 16.16) */
+    u32 bpp, colorimetry, encoding, eotf;
+    s32 power_ret, set_mode_ret, surface_ret;
+    u32 fb_pa_lo, fb_pa_hi, fb_iova, fb_size;
+    u32 colour;
+    u32 modes[TBX_FRAME_MODES * 3]; /* first timings: width, height, fps */
+};
+_Static_assert(sizeof(struct tbx_frame_result) == (21 + 24) * 4, "tbx_frame_result layout");
+#define TBX_FRAME_E_NOT_CONNECTED (-1300) /* no successful 0x1402 this boot */
+#define TBX_FRAME_E_BUSY          (-1301)
+
+s64 tbx_dcpext_frame(u32 max_width, u32 colour, u64 out_addr);
 
 #endif
