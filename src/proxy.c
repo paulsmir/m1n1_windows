@@ -536,6 +536,11 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
         case P_HV_APCIE_ECAM_STATS:
             reply->retval = hv_apcie_ecam_stats();
             break;
+        case P_HV_APCIE_INTX:
+            // args: port_base, port AIC irq, guest vintid, INTx pin mask (bit0 = INTA)
+            reply->retval = hv_apcie_intx_init(request->args[0], request->args[1],
+                                               request->args[2], request->args[3]);
+            break;
 #endif
         case P_HV_FB_STREAM_CONFIG:
             reply->retval = hv_configure_fb_stream(

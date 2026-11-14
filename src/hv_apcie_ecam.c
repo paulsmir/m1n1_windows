@@ -19,6 +19,7 @@
 
 #include "apcie_ecam_policy.h"
 #include "hv.h"
+#include "hv_irq_routes.h"
 #include "pcie_wlan.h"
 #include "utils.h"
 
@@ -81,6 +82,30 @@ static bool hv_apcie_ecam_hook(struct exc_info *ctx, u64 addr, u64 *val, bool wr
             return hv_pa_rw(ctx, pa & ~3ULL, &v, true, 2);
     }
     return false;
+}
+
+/*
+ * INTx of the port (G3b): APCIE reports INTA-D in PORT_INTSTAT[3:0] as level sources
+ * on the port's AIC line and never needs an ack at the port (Asahi pcie-apple.c,
+ * GPL-2.0, behaviour reference).  Mask every port source except the INTx pins in use,
+ * then route the AIC line to one level vSPI that ACPI _PRT names for INTA and INTB.
+ */
+#define PORT_INTMSKSET 0x108
+#define PORT_INTMSKCLR 0x10c
+
+bool hv_apcie_intx_init(u64 port_base, u32 port_irq, u32 vintid, u32 intx_mask)
+{
+    if (pcie_wlan_linked_port() < 0 || !intx_mask || (intx_mask & ~0xfu)) {
+        printf("HV: APCIE INTx route refused (linked port %d, mask 0x%x)\n",
+               pcie_wlan_linked_port(), intx_mask);
+        return false;
+    }
+    write32(port_base + PORT_INTMSKSET, 0xffffffff);
+    write32(port_base + PORT_INTMSKCLR, intx_mask);
+    bool ok = hv_irq_route_register(port_irq, vintid, true);
+    printf("HV: APCIE INTx AIC %u -> vSPI %u level, INTx mask 0x%x (route=%d)\n", port_irq, vintid,
+           intx_mask, ok);
+    return ok;
 }
 
 bool hv_apcie_ecam_init(u64 guest_ipa, u64 phys_ecam, u32 root_dev, u32 dev_bus)

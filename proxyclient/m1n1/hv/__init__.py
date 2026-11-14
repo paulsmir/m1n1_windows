@@ -1920,6 +1920,17 @@ class HV(Reloadable):
         self.add_tracer(irange(guest_ecam, (dev_bus + 1) << 20), "APCIE-ECAM", TraceMode.RESERVED)
         # BAR MMIO: direct pass-through (no trap), guest bus address -> real CPU window.
         self.map_hw(bus, cpu, self.APCIE_GUEST_BAR_SIZE)
+        # INTx (G3b, opt-in WOM1_WIFI_PCIE_INTX=1): port AIC line -> one level vSPI; the
+        # guest number equals the AIC number (as for xHCI 857), matching PCI1 _PRT.
+        if os.environ.get("WOM1_WIFI_PCIE_INTX", "0") == "1":
+            # m1n1 pcie.c reg layout: shared regs by compatible, then per-port blocks.
+            shared = {"apcie,t8103": 6, "apcie,t6000": 6, "apcie,t8112": 6,
+                      "apcie,t6020": 8, "apcie-ge,t6020": 8}[node.compatible[0]]
+            per_port = (len(node.reg) - shared) // node._properties["#ports"]
+            port_base = node.get_reg(shared + root_dev * per_port)[0]
+            port_irq = node.interrupts[root_dev]
+            if not self.p.hv_apcie_intx(port_base, port_irq, port_irq, 0x3):
+                raise RuntimeError("APCIE INTx route refused")
         print(f"HV: APCIE segment 1: ECAM guest 0x{guest_ecam:x} -> 0x{phys_ecam:x}, "
               f"BAR window guest/bus 0x{bus:x} -> CPU 0x{cpu:x} size 0x{self.APCIE_GUEST_BAR_SIZE:x}")
 
