@@ -1853,8 +1853,12 @@ class HV(Reloadable):
         self.add_tracer(zone, "VUART", TraceMode.RESERVED)
 
     def map_pci(self):
+        # Wireless profile: UEFI still boots from the emulated NVMe before ExitBootServices
+        # (ANS-DIRECT hands ANS over only at EBS), so the emulator stays.  The real APCIE
+        # ECAM is filtered in addition, which needs the emulator moved off the real ECAM
+        # address first (WOM1_PCI_ECAM, matching Mu's MCFG/PCI0 for that profile).
         if os.environ.get("WOM1_WIFI_PCIE", "0") == "1":
-            return self.map_apcie_ecam()
+            self.map_apcie_ecam()
         # Emulated PCIe root + NVMe (m1n1 hv_pci.c / hv_nvme.c). ECAM and the MMIO BAR window
         # match MCFG/DSDT and the firmware PCDs. INTx GSIV 512 is provisional and must equal
         # the DSDT _PRT GSIV / the vGIC SPI asserted at Layer 3 (reconcile empirically).
@@ -1864,7 +1868,10 @@ class HV(Reloadable):
         # free-hole alternative (0x3_0000_0000) faults the firmware on any unmapped neighbour.
         # INTx is a small vSPI (64) injected directly into the vGIC (no AIC line), so no ADT
         # irq reservation is needed; it just has to match the DSDT _PRT GSIV.
-        ecam = 0x690000000
+        ecam = int(os.environ.get("WOM1_PCI_ECAM", "0x690000000"), 0)
+        if os.environ.get("WOM1_WIFI_PCIE", "0") == "1" and \
+                ecam == self.adt["/arm-io/apcie"].get_reg(0)[0]:
+            raise RuntimeError("wireless profile needs the emulated NVMe ECAM moved (WOM1_PCI_ECAM)")
         bar_window = 0x400000000
         irq = 64
         pci_init_result = self.p.hv_pci_init(ecam, bar_window, irq)
