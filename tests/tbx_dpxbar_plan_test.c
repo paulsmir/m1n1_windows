@@ -90,6 +90,72 @@ static void TestConnectPhyState0FromReset(void)
         assert(s[i].delay_us == 0);
 }
 
+/*
+ * Order lock against the working sequence: Asahi Linux 77cb8f2
+ * drivers/mux/apple-display-crossbar.c (GPL-2.0-only OR MIT), probe tunable
+ * write (lines 390-392) and apple_dpxbar_set() for a DFP with no previous
+ * route (lines 297-300, 317, 320-330, 339-341).  Only the order of
+ * (register, set/clear, bit kind) is restated here; no code is taken.
+ */
+enum kind { K_ALL, K_DFP, K_UFP, K_PAIR, K_SEL };
+static const struct {
+    u16 reg;
+    int set; /* 1 set, 0 clear, 2 field write */
+    enum kind kind;
+    u32 delay;
+} asahi_order[] = {
+    {XBAR_TUNABLE, 2, K_ALL, 0},           /* 391 writel tunable */
+    {XBAR_OUT_NCLK, 1, K_DFP, 0},          /* 297 */
+    {XBAR_OUT_EN, 0, K_DFP, 0},            /* 298 */
+    {XBAR_OUT_PCLK1, 0, K_DFP, 0},         /* 299 */
+    {XBAR_DFP_ENABLE, 0, K_DFP, 0},        /* 300 */
+    {XBAR_SELECT, 2, K_SEL, 0},            /* 317 */
+    {XBAR_FIFO_WR_NCLK, 0, K_UFP, 0},      /* 320 */
+    {XBAR_FIFO_RD_NCLK, 0, K_UFP, 0},      /* 321 */
+    {XBAR_OUT_NCLK, 0, K_DFP, 0},          /* 322 */
+    {XBAR_FIFO_WR_EN, 1, K_UFP, 0},        /* 323 */
+    {XBAR_FIFO_RD_EN, 1, K_PAIR, 0},       /* 324 */
+    {XBAR_OUT_EN, 1, K_DFP, 0},            /* 325 */
+    {XBAR_FIFO_WR_DPTX_CLK, 1, K_UFP, 0},  /* 326 */
+    {XBAR_FIFO_RD_PCLK1, 1, K_UFP, 0},     /* 327 */
+    {XBAR_OUT_PCLK1, 1, K_DFP, 0},         /* 328 */
+    {XBAR_DFP_ENABLE, 1, K_DFP, 0},        /* 329 */
+    {XBAR_UFP_ENABLE, 1, K_UFP, 0},        /* 330 */
+    {XBAR_FIFO_RD_PCLK1, 0, K_UFP, 10},    /* 339 + udelay(10) at 340 */
+    {XBAR_FIFO_RD_PCLK1, 1, K_UFP, 0},     /* 341 */
+};
+
+static void TestOrderMatchesWorkingSequence(void)
+{
+    const struct tbx_dpxbar_gen *g = tbx_dpxbar_gen_find("atc-dpxbar,t8103");
+    struct tbx_dpxbar_step s[TBX_DPXBAR_MAX_STEPS];
+
+    for (u32 dfp = 0; dfp < TBX_DPXBAR_DFP_COUNT; dfp++)
+        for (u32 state = 0; state < g->ufp_states; state++) {
+            int n = tbx_dpxbar_plan_connect(g, (enum tbx_dpxbar_dfp)dfp, state, s,
+                                            TBX_DPXBAR_MAX_STEPS);
+            assert(n == (int)(sizeof(asahi_order) / sizeof(asahi_order[0])));
+            for (int i = 0; i < n; i++) {
+                u32 bit = 0;
+                switch (asahi_order[i].kind) {
+                    case K_ALL: bit = 0xffffffffu; break;
+                    case K_DFP: bit = tbx_dpxbar_dfp_bit((enum tbx_dpxbar_dfp)dfp); break;
+                    case K_UFP: bit = 1u << state; break;
+                    case K_PAIR: bit = 1u << (2 * state); break;
+                    case K_SEL: bit = tbx_dpxbar_select_mask((enum tbx_dpxbar_dfp)dfp); break;
+                }
+                assert(s[i].reg == asahi_order[i].reg);
+                assert(s[i].delay_us == asahi_order[i].delay);
+                if (asahi_order[i].set == 1)
+                    assert(s[i].set == bit && s[i].clear == 0);
+                else if (asahi_order[i].set == 0)
+                    assert(s[i].clear == bit && s[i].set == 0);
+                else
+                    assert(s[i].clear == bit);
+            }
+        }
+}
+
 static void TestOtherRoutesUntouched(void)
 {
     const struct tbx_dpxbar_gen *g = tbx_dpxbar_gen_find("atc-dpxbar,t8103");
@@ -126,6 +192,7 @@ int main(void)
     TestSelectorFields();
     TestConnectPhyState0FromReset();
     TestOtherRoutesUntouched();
+    TestOrderMatchesWorkingSequence();
     TestRefusals();
     printf("tbx_dpxbar_plan_test: OK\n");
     return 0;
