@@ -266,25 +266,34 @@ static bool timing_better(const dcp_timing_mode_t *a, const dcp_timing_mode_t *b
     return (da < 0 ? -da : da) < (db < 0 ? -db : db);
 }
 
-s64 tbx_dcpext_frame(u32 max_width, u32 colour, u64 out_addr)
+s64 tbx_dcpext_frame(u32 max_width, u32 colour, u64 out_addr, u32 mode_timeout_ms)
 {
     struct tbx_frame_result *r = (struct tbx_frame_result *)out_addr;
     dcp_timing_mode_t *tmodes, tbest = {0};
     dcp_color_mode_t *cmodes, cbest = {0};
-    int ret, n;
+    u64 f_t0 = 0, f_deadline = 0;
+    int n;
 
-    if (!out_addr || !max_width)
+    if (!out_addr || !max_width || mode_timeout_ms > 10000)
         return TBX_DCPEXT_E_ARGS;
+    if (!mode_timeout_ms)
+        mode_timeout_ms = 500; /* v1 behaviour */
     if (tbx_frame_ran)
         return TBX_FRAME_E_BUSY;
     tbx_frame_ran = true;
     memset(r, 0, sizeof(*r));
     r->version = TBX_FRAME_RESULT_VERSION;
     r->colour = colour;
+    r->mode_timeout_ms = mode_timeout_ms;
 
     r->stage = TBX_FRAME_ST_CHECK;
     if (!tbx_dcp || !tbx_iboot)
         FRAME_FAIL(TBX_FRAME_ST_CHECK, TBX_FRAME_E_NOT_CONNECTED);
+    f_t0 = get_ticks();
+    /* fresh deadline: 2 s HPD poll + commands + SET_MODE wait + slack */
+    f_deadline = timeout_calculate((4000 + mode_timeout_ms) * 1000);
+    rtkit_set_deadline(tbx_dcp->rtkit, f_deadline);
+    r->call_first = dcp_dptx_call_log(tbx_dcp->dptx_ep, NULL, 0);
 
     /* as display.c: the coprocessor reports the sink after a while */
     r->stage = TBX_FRAME_ST_HPD;
@@ -333,7 +342,11 @@ s64 tbx_dcpext_frame(u32 max_width, u32 colour, u64 out_addr)
     mdelay(100); /* display.c: Sonoma workaround after power on */
 
     r->stage = TBX_FRAME_ST_SET_MODE;
-    r->set_mode_ret = dcp_ib_set_mode(tbx_iboot, &tbest, &cbest);
+    afk_epic_ep_t *serve[1] = {dcp_dptx_epic(tbx_dcp->dptx_ep)};
+    u64 m_t0 = get_ticks();
+    r->set_mode_ret = dcp_ib_set_mode_serving(tbx_iboot, &tbest, &cbest, mode_timeout_ms, serve, 1,
+                                              &r->calls_served_mode);
+    r->set_mode_us = (u32)ticks_to_usecs(get_ticks() - m_t0);
     if (r->set_mode_ret < 0)
         FRAME_FAIL(TBX_FRAME_ST_SET_MODE, r->set_mode_ret);
 
@@ -375,9 +388,22 @@ s64 tbx_dcpext_frame(u32 max_width, u32 colour, u64 out_addr)
     r->stage = TBX_FRAME_ST_DONE;
 
 out:
+    if (tbx_dcp && tbx_dcp->dptx_ep && r->stage > TBX_FRAME_ST_CHECK) {
+        struct dcp_dptx_call_log_entry log[32];
+        r->deadline_hit = timeout_expired(f_deadline);
+        r->call_count = dcp_dptx_call_log_from(tbx_dcp->dptx_ep, r->call_first, log, 32);
+        for (u32 i = 0; r->call_first + i < r->call_count && i < 32; i++) {
+            u64 t10 = ticks_to_usecs(log[i].ticks - f_t0) / 10;
+            r->calls[i] = (log[i].idx & 0xff) << 24 | (u32)(t10 > 0xffffff ? 0xffffff : t10);
+        }
+        rtkit_set_deadline(tbx_dcp->rtkit, 0);
+    }
     printf("TBX: frame stage %u error %d hpd %d modes %d/%d chosen %ux%u fps 0x%x bpp %u "
            "power %d mode %d surface %d iova 0x%x\n",
            r->stage, r->error, r->hpd, r->timing_cnt, r->color_cnt, r->width, r->height, r->fps,
            r->bpp, r->power_ret, r->set_mode_ret, r->surface_ret, r->fb_iova);
+    printf("TBX: frame set_mode %u us (limit %u ms) served %u dptx calls %u..%u deadline %u\n",
+           r->set_mode_us, r->mode_timeout_ms, r->calls_served_mode, r->call_first, r->call_count,
+           r->deadline_hit);
     return r->stage == TBX_FRAME_ST_DONE ? 0 : -(s64)r->stage;
 }
