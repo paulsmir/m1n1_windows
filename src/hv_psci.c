@@ -1601,7 +1601,10 @@ int hv_psci_suspend_cpu(uint64_t power_state, uint64_t cpu_reentry_addr, uint64_
 // N/A
 //
 void hv_psci_reset_system(void) {
-   iodev_console_flush();
+   //
+   // RST-2B: bounded, so a host that stops draining USB cannot keep us from the reset.
+   //
+   iodev_console_flush_deadline(IODEV_RESET_FLUSH_USEC);
    //
    // TODO: replace this placeholder reboot with a poweroff.
    //
@@ -1617,7 +1620,11 @@ void hv_psci_reset_system(void) {
 // N/A
 //
 void hv_psci_turn_off_system(void) {
-   flush_and_reboot();
+   //
+   // Same as flush_and_reboot(), with the reset-path flush bound (RST-2B).
+   //
+   iodev_console_flush_deadline(IODEV_RESET_FLUSH_USEC);
+   reboot();
 }
 
 //

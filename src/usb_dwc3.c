@@ -1510,3 +1510,27 @@ void usb_dwc3_flush(dwc3_dev_t *dev, cdc_acm_pipe_id_t pipe)
         usb_dwc3_handle_events(dev);
     }
 }
+
+/*
+ * Same drain as usb_dwc3_flush, but gives up once the absolute CNTPCT deadline
+ * (timeout_calculate()) has passed.  Returns true when the ring is drained.
+ * Only for paths that must not wait on the host (PSCI reset/off).
+ */
+bool usb_dwc3_flush_deadline(dwc3_dev_t *dev, cdc_acm_pipe_id_t pipe, u64 deadline)
+{
+    if (!dev || !dev->pipe[pipe].ready)
+        return true;
+
+    ringbuffer_t *device2host = dev->pipe[pipe].device2host;
+    if (!device2host)
+        return true;
+
+    u8 ep = dev->pipe[pipe].ep_in;
+
+    while (ringbuffer_get_used(device2host) != 0 || dev->endpoints[ep].xfer_in_progress) {
+        if (timeout_expired(deadline))
+            return false;
+        usb_dwc3_handle_events(dev);
+    }
+    return true;
+}

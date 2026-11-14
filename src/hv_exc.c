@@ -1721,7 +1721,7 @@ static bool hv_handle_smc(struct exc_info *ctx) {
     if (ctx->regs[0] == 0x84000009 || ctx->regs[0] == 0x84000008) {
         //
         // RST-1: bound the whole reset/off path first.  Both end in a SoC watchdog reset
-        // (hv_psci_reset_system -> reboot, hv_psci_turn_off_system -> flush_and_reboot), so
+        // (hv_psci_reset_system and hv_psci_turn_off_system both end in reboot()), so
         // any stall below (device load, USB flush) now ends in the same reset after 3 s.
         //
         wdt_arm(WDT_ARM_3S);
@@ -1783,11 +1783,11 @@ static bool hv_handle_smc(struct exc_info *ctx) {
         // A raw load here returned, took an external abort (which then rebooted through
         // exception.c's GUARD_OFF branch), or - EXP2420 hypothesis - never completed.
         //
-        iodev_console_flush();
+        iodev_console_flush_deadline(IODEV_RESET_FLUSH_USEC);
         {
             extern void hv_agx_ov5_beacon_report(void);
             hv_agx_ov5_beacon_report();
-            iodev_console_flush();
+            iodev_console_flush_deadline(IODEV_RESET_FLUSH_USEC);
         }
         u64 sp = ctx->sp[1];
         for (int i = 0; i < 96; i++) {
@@ -1801,7 +1801,7 @@ static bool hv_handle_smc(struct exc_info *ctx) {
             if (kern || dxe)
                 printf("PSCI RESET STACK: [sp+0x%x] = 0x%lx%s\n", i * 8, val, kern ? " (kern)" : "");
         }
-        iodev_console_flush();
+        iodev_console_flush_deadline(IODEV_RESET_FLUSH_USEC);
     }
     bool handled_smc = hv_handle_psci_smc(ctx);
     return handled_smc;

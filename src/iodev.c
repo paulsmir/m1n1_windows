@@ -163,6 +163,34 @@ void iodev_flush(iodev_id_t id)
         spin_unlock(&iodevs[id]->lock);
 }
 
+/*
+ * Bounded variant of iodev_flush for paths that must not wait on the host or on
+ * another CPU (PSCI reset/off): the device lock is only try-locked until the
+ * deadline, and the device's own flush_deadline op is used.  A device without
+ * flush_deadline but with flush cannot be bounded and is skipped.  Returns true
+ * when the device was flushed completely.
+ */
+bool iodev_flush_deadline(iodev_id_t id, u64 deadline)
+{
+    if (!iodevs[id] || !iodevs[id]->ops->flush)
+        return true;
+    if (!iodevs[id]->ops->flush_deadline)
+        return false;
+
+    bool locked = false;
+    if (mmu_active()) {
+        while (!spin_try_lock(&iodevs[id]->lock)) {
+            if (timeout_expired(deadline))
+                return false;
+        }
+        locked = true;
+    }
+    bool done = iodevs[id]->ops->flush_deadline(iodevs[id]->opaque, deadline);
+    if (locked)
+        spin_unlock(&iodevs[id]->lock);
+    return done;
+}
+
 void iodev_lock(iodev_id_t id)
 {
     if (!iodevs[id])
@@ -377,6 +405,23 @@ void iodev_console_flush(void)
 
         iodev_flush(id);
     }
+}
+
+/* iodev_console_flush with a fresh deadline of usec per console device. */
+bool iodev_console_flush_deadline(u32 usec)
+{
+    bool done = true;
+
+    for (iodev_id_t id = 0; id < IODEV_NUM; id++) {
+        if (!iodevs[id])
+            continue;
+        if (!(iodevs[id]->usage & USAGE_CONSOLE))
+            continue;
+
+        if (!iodev_flush_deadline(id, timeout_calculate(usec)))
+            done = false;
+    }
+    return done;
 }
 
 void iodev_set_usage(iodev_id_t id, iodev_usage_t usage)

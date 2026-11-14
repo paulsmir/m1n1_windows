@@ -205,6 +205,11 @@ dwc3_dev_t *usb_iodev_bringup(u32 idx)
     static void usb_##name##_flush(void *dev)                                                      \
     {                                                                                              \
         usb_dwc3_flush(dev, pipe);                                                                 \
+    }                                                                                              \
+                                                                                                   \
+    static bool usb_##name##_flush_deadline(void *dev, u64 deadline)                               \
+    {                                                                                              \
+        return usb_dwc3_flush_deadline(dev, pipe, deadline);                                       \
     }
 
 USB_IODEV_WRAPPER(0, CDC_ACM_PIPE_0)
@@ -218,6 +223,7 @@ static struct iodev_ops iodev_usb_ops = {
     .write = usb_0_write,
     .queue = usb_0_queue,
     .flush = usb_0_flush,
+    .flush_deadline = usb_0_flush_deadline,
     .handle_events = usb_0_handle_events,
 };
 
@@ -229,6 +235,7 @@ static struct iodev_ops iodev_usb_sec_ops = {
     .write = usb_1_write,
     .queue = usb_1_queue,
     .flush = usb_1_flush,
+    .flush_deadline = usb_1_flush_deadline,
     .handle_events = usb_1_handle_events,
 };
 
