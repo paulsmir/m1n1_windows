@@ -203,8 +203,15 @@ s64 tbx_dcpext_connect(u32 pipe, u32 atc, u32 pump_ms, u64 out_addr, u32 flags)
 out:
     if (op_deadline && timeout_expired(op_deadline))
         r->deadline_hit = 1;
-    if (dcp && dcp->dptx_ep)
+    if (dcp && dcp->dptx_ep) {
+        struct dcp_dptx_call_log_entry log[24];
         r->calls_served_in_wait = dcp_dptx_calls_served_in_wait(dcp->dptx_ep);
+        r->call_count = dcp_dptx_call_log(dcp->dptx_ep, log, 24);
+        for (u32 i = 0; i < r->call_count && i < 24; i++) {
+            u64 t10 = ticks_to_usecs(log[i].ticks - tbx_t0) / 10;
+            r->call_log[i] = (log[i].idx & 0xff) << 24 | (u32)(t10 > 0xffffff ? 0xffffff : t10);
+        }
+    }
     if (dcp && dcp->phy) {
         dptx_phy_get_trace(dcp->phy, &r->trace);
         r->t_activate_us =
