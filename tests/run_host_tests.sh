@@ -10,6 +10,7 @@ all_tests="
 hv_agx_retained_ram_test
 afk_raw_router_test
 afk_command_test
+afk_wait_policy_test
 afk_command_owner_test
 afk_deferred_message_test
 afk_tx_reservation_contract_test
@@ -136,6 +137,10 @@ for name in "$@"; do
         afk_raw_router_test)
             definitions="-DAFK_RAW_ROUTER_HOST_TEST"
             sources="$sources src/afk_raw_router.c"
+            ;;
+        afk_wait_policy_test)
+            definitions="-DAFK_WAIT_POLICY_HOST_TEST"
+            sources="$sources src/afk_wait_policy.c"
             ;;
         afk_command_test)
             sources="$sources src/afk_command.c"
