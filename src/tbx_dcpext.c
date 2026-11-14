@@ -11,6 +11,15 @@
 #include "utils.h"
 
 static bool tbx_dcpext_ran;
+static u64 tbx_t0;
+
+static u32 since_t0(u64 t)
+{
+    if (!t)
+        return 0xffffffffu;
+    u64 us = ticks_to_usecs(t - tbx_t0);
+    return us > 0xfffffffeu ? 0xfffffffeu : (u32)us;
+}
 
 #define TBX_DCPEXT_BOOT_BUDGET_MS 5000
 
@@ -67,8 +76,11 @@ s64 tbx_dcpext_connect(u32 pipe, u32 atc, u32 pump_ms, u64 out_addr)
         return TBX_DCPEXT_E_BUSY;
     tbx_dcpext_ran = true;
 
+    tbx_t0 = get_ticks();
     memset(r, 0, sizeof(*r));
     r->version = TBX_DCPEXT_RESULT_VERSION;
+    r->t_connect_us = r->t_request_done_us = r->t_hpd_done_us = 0xffffffffu;
+    r->t_activate_us = r->t_rate_us = 0xffffffffu;
     r->pipe = pipe;
     r->atc_instance = atc;
     r->ib_hpd = r->ib_timing_modes = r->ib_color_modes = -1;
@@ -155,7 +167,10 @@ s64 tbx_dcpext_connect(u32 pipe, u32 atc, u32 pump_ms, u64 out_addr)
         FAIL(TBX_DCPEXT_ST_ENDPOINTS, -3);
 
     r->stage = TBX_DCPEXT_ST_CONNECT;
-    if ((ret = dcp_dptx_connect(dcp->dptx_ep, dcp->phy, pc->die, 0)) < 0)
+    r->t_connect_us = since_t0(get_ticks());
+    ret = dcp_dptx_connect(dcp->dptx_ep, dcp->phy, pc->die, 0);
+    r->t_request_done_us = since_t0(get_ticks());
+    if (ret < 0)
         FAIL(TBX_DCPEXT_ST_CONNECT, ret);
     struct dcp_dptx_connect_info ci;
     if (dcp_dptx_connect_status(dcp->dptx_ep, 0, &ci) == 0) {
@@ -168,6 +183,7 @@ s64 tbx_dcpext_connect(u32 pipe, u32 atc, u32 pump_ms, u64 out_addr)
 
     r->stage = TBX_DCPEXT_ST_HPD;
     r->hpd_ret = dcp_dptx_hpd(dcp->dptx_ep, 0, true);
+    r->t_hpd_done_us = since_t0(get_ticks());
 
     r->stage = TBX_DCPEXT_ST_PUMP;
     r->pump_ms = pump_ms;
@@ -183,8 +199,12 @@ s64 tbx_dcpext_connect(u32 pipe, u32 atc, u32 pump_ms, u64 out_addr)
 out:
     if (op_deadline && timeout_expired(op_deadline))
         r->deadline_hit = 1;
-    if (dcp && dcp->phy)
+    if (dcp && dcp->phy) {
         dptx_phy_get_trace(dcp->phy, &r->trace);
+        r->t_activate_us =
+            since_t0((u64)r->trace.activate_first_hi << 32 | r->trace.activate_first_lo);
+        r->t_rate_us = since_t0((u64)r->trace.rate_first_hi << 32 | r->trace.rate_first_lo);
+    }
     printf("TBX: dcpext stage %u error %d deadline %u connect %d (sent 0x%x resp 0x%x unk 0x%x) "
            "request %d hpd %d ib_hpd %d modes %d/%d ap activate %u lanes %u(%u) rate %u(%u)\n",
            r->stage, r->error, r->deadline_hit, r->connect_ret, r->connect_sent_target,
