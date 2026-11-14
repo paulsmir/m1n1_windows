@@ -51,6 +51,7 @@ hv_fb_stream_test
 hv_fb_stream_usb_limit_test
 hv_guest_cpu_state_test
 hv_irq_routes_test
+hv_irq_routes_wifi_test
 hv_pci_state_test
 hv_stage2_state_test
 hv_stage_role_test
@@ -273,6 +274,10 @@ for name in "$@"; do
             ;;
         hv_irq_routes_test)
             definitions="-DHV_IRQ_ROUTES_HOST_TEST"
+            sources="$sources src/hv_irq_routes.c"
+            ;;
+        hv_irq_routes_wifi_test)
+            definitions="-DHV_IRQ_ROUTES_HOST_TEST -DPCIE_WLAN_LINK"
             sources="$sources src/hv_irq_routes.c"
             ;;
         hv_pci_state_test)

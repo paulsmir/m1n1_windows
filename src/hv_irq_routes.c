@@ -28,6 +28,11 @@ size_t hv_irq_route_count(void)
     return STATIC_ROUTE_COUNT + dynamic_route_count;
 }
 
+size_t hv_irq_route_dynamic_count(void)
+{
+    return dynamic_route_count;
+}
+
 const struct hv_irq_route *hv_irq_route_at(size_t index)
 {
     if (index < STATIC_ROUTE_COUNT)

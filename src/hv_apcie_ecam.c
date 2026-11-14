@@ -135,12 +135,20 @@ bool hv_apcie_intx_init(u64 port_base, u32 port_irq, u32 vintid, u32 intx_mask)
                pcie_wlan_linked_port(), intx_mask);
         return false;
     }
+    /* Route first: a refused route must leave the port's interrupt mask untouched. */
+    if (!hv_irq_route_register(port_irq, vintid, true)) {
+        printf("HV: APCIE INTx route refused: IRQ route table (%lu of %lu dynamic routes "
+               "used, AIC %u taken=%d, vINTID %u taken=%d); port mask not written\n",
+               (unsigned long)hv_irq_route_dynamic_count(), (unsigned long)HV_IRQ_DYNAMIC_ROUTE_CAPACITY,
+               port_irq, hv_irq_route_from_hw(port_irq) != NULL, vintid,
+               hv_irq_route_from_vintid(vintid) != NULL);
+        return false;
+    }
     write32(port_base + PORT_INTMSKSET, 0xffffffff);
     write32(port_base + PORT_INTMSKCLR, intx_mask);
-    bool ok = hv_irq_route_register(port_irq, vintid, true);
-    printf("HV: APCIE INTx AIC %u -> vSPI %u level, INTx mask 0x%x (route=%d)\n", port_irq, vintid,
-           intx_mask, ok);
-    return ok;
+    printf("HV: APCIE INTx AIC %u -> vSPI %u level, INTx mask 0x%x (route=1)\n", port_irq, vintid,
+           intx_mask);
+    return true;
 }
 
 bool hv_apcie_ecam_init(u64 guest_ipa, u64 phys_ecam, u32 root_dev, u32 dev_bus)

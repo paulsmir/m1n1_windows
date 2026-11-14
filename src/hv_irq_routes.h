@@ -9,6 +9,7 @@
 #include <stdint.h>
 typedef uint32_t u32;
 #else
+#include "../build/build_cfg.h"
 #include "types.h"
 #endif
 
@@ -20,12 +21,29 @@ struct hv_irq_route {
     bool level;
 };
 
-#define HV_IRQ_DYNAMIC_ROUTE_CAPACITY (HV_AGX_G2_INTERRUPT_ROUTE_COUNT + 2u)
+/*
+ * Dynamic route owners and how many routes each may register.  The table holds
+ * exactly their sum, so every owner fits whatever the registration order (EXP2456:
+ * a "+2" literal left no slot for the wireless INTx route beside input and ANS).
+ * A new owner adds one row here.
+ */
+#define HV_IRQ_ROUTE_OWNER_AGX_G2      HV_AGX_G2_INTERRUPT_ROUTE_COUNT
+#define HV_IRQ_ROUTE_OWNER_APPLE_INPUT 1u /* hv_apple_input.c, SPI-HID parent line */
+#define HV_IRQ_ROUTE_OWNER_ANS         1u /* hv_ans_platform.c, ANS -> ANS_GUEST_GSIV */
+#ifdef PCIE_WLAN_LINK
+#define HV_IRQ_ROUTE_OWNER_APCIE_INTX  1u /* hv_apcie_ecam.c, one linked wireless port */
+#else
+#define HV_IRQ_ROUTE_OWNER_APCIE_INTX  0u
+#endif
+#define HV_IRQ_DYNAMIC_ROUTE_CAPACITY                                                      \
+    (HV_IRQ_ROUTE_OWNER_AGX_G2 + HV_IRQ_ROUTE_OWNER_APPLE_INPUT + HV_IRQ_ROUTE_OWNER_ANS + \
+     HV_IRQ_ROUTE_OWNER_APCIE_INTX)
 #define HV_IRQ_SYNTHETIC_NVME_VINTID 64u
 
 const struct hv_irq_route *hv_irq_route_from_hw(u32 hw_irq);
 const struct hv_irq_route *hv_irq_route_from_vintid(u32 vintid);
 size_t hv_irq_route_count(void);
+size_t hv_irq_route_dynamic_count(void);
 const struct hv_irq_route *hv_irq_route_at(size_t index);
 bool hv_irq_route_resolve_incoming(u32 hw_irq, u32 reserved_vintid, u32 *vintid);
 bool hv_irq_route_level_eoi_target(u32 vintid, bool enabled, u32 *hw_irq);
