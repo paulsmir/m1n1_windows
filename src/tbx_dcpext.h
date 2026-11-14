@@ -146,4 +146,14 @@ _Static_assert(sizeof(struct tbx_frame_result) == (21 + 24 + 6 + 32) * 4, "tbx_f
 
 s64 tbx_dcpext_frame(u32 max_width, u32 colour, u64 out_addr, u32 mode_timeout_ms);
 
+/* TBX-S1f measurement (read-only, after a successful connect in the same
+ * boot): all iBoot timing and colour modes.  out: u32 version (1),
+ * timing count, colour count, then <timing count> records of
+ * {valid, width, height, fps (16.16)} and <colour count> records of
+ * {valid, colorimetry, eotf, encoding, bpp}, at most 64 + 32. */
+#define TBX_MODES_MAX_TIMING 64
+#define TBX_MODES_MAX_COLOR  32
+#define TBX_MODES_WORDS      (3 + 4 * TBX_MODES_MAX_TIMING + 5 * TBX_MODES_MAX_COLOR)
+s64 tbx_dcpext_modes(u64 out_addr);
+
 #endif
