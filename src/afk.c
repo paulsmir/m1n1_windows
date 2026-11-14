@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "afk.h"
+#include "afk_wait_policy.h"
 #include "afk_command_internal.h"
 #include "afk_command_owner.h"
 #include "afk_deferred_message.h"
@@ -121,6 +122,11 @@ struct afk_epic_ep {
     afk_epic_service_t services[AFK_MAX_CHANNEL];
 
     void (*recv_handler)(afk_epic_ep_t *epic);
+
+    /* Opt-in (afk_epic_set_serve_calls_in_wait): answer standard-service
+     * calls that arrive while a command waits; false = old behaviour. */
+    bool serve_calls_in_wait;
+    u32 calls_served_in_wait;
 };
 
 enum RBEP_MSG {
@@ -668,12 +674,26 @@ int afk_epic_command_backend_poll_one(afk_epic_ep_t *epic, struct afk_epic_comma
     reply->sub_type = sub->type;
     reply->sequence = sub->seq;
 
-    if (rmsg->type != TYPE_REPLY || sub->category != CAT_REPLY) {
-        if (!afk_deferred_message_store(&epic->deferred, rmsg->channel, rmsg->type,
-                                        rmsg->data, rmsg->size))
+    switch (afk_wait_classify(epic->serve_calls_in_wait, rmsg->type, sub->category, sub->type)) {
+        case AFK_WAIT_REPLY:
+            break;
+        case AFK_WAIT_SERVE: {
+            /* same handling as afk_epic_notify_handler, inside the wait */
+            void *payload = rmsg->data + sizeof(*hdr) + sizeof(*sub);
+            size_t payload_size = rmsg->size - sizeof(*hdr) - sizeof(*sub);
+            afk_epic_handle_std_service(epic, rmsg->channel, sub->category, sub->seq, payload,
+                                        payload_size);
+            afk_epic_rx_ack(epic);
+            epic->calls_served_in_wait++;
             return 0;
-        afk_epic_rx_ack(epic);
-        return 0;
+        }
+        case AFK_WAIT_DEFER:
+        default:
+            if (!afk_deferred_message_store(&epic->deferred, rmsg->channel, rmsg->type,
+                                            rmsg->data, rmsg->size))
+                return 0;
+            afk_epic_rx_ack(epic);
+            return 0;
     }
     if (rmsg->size < min_reply_size || sub->length < sizeof(*rcmd) ||
         sub->length > rmsg->size - sizeof(*hdr) - sizeof(*sub)) {
@@ -1047,4 +1067,14 @@ int afk_epic_shutdown(afk_epic_t *afk)
     free(afk);
 
     return 0;
+}
+
+void afk_epic_set_serve_calls_in_wait(afk_epic_ep_t *epic, bool on)
+{
+    epic->serve_calls_in_wait = on;
+}
+
+u32 afk_epic_calls_served_in_wait(const afk_epic_ep_t *epic)
+{
+    return epic->calls_served_in_wait;
 }
