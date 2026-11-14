@@ -337,6 +337,7 @@ DCP_OBJECTS := $(patsubst %,dcp/%, \
 OBJECTS := \
 	adt.o \
 	afk.o \
+	afk_wait_policy.o \
 	afk_raw_router.o \
 	afk_command.o \
 	afk_command_owner.o \

@@ -740,7 +740,8 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             break;
         case P_TBX_DCPEXT_CONNECT:
             reply->retval = tbx_dcpext_connect(request->args[0], request->args[1],
-                                               request->args[2], request->args[3]);
+                                               request->args[2], request->args[3],
+                                               request->args[4]);
             break;
         case P_TBX_DPXBAR_ROUTE:
             reply->retval = tbx_dpxbar_route(request->args[0], request->args[1], request->args[2]);
