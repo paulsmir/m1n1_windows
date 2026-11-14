@@ -185,6 +185,17 @@ void hv_typec_on_guest_released(struct hv_typec_port *port, u64 now_ms,
                                 struct hv_typec_plan *plan);
 void hv_typec_on_step_failed(struct hv_typec_port *port, struct hv_typec_plan *plan);
 /* True only while the guest may touch the xHCI window. */
+/*
+ * Adopt a PHY mode that m1n1 already set before the guest handoff (cold-plug DP, TBX
+ * 2026-11-14): the port starts in HOST_UP (host = true) or PHY_ONLY with that mode and
+ * that controller snapshot, so an unchanged first reading plans nothing and the boot
+ * mode is never overwritten by the default USB2 bring-up.  Later changes follow the
+ * normal teardown/bring-up rules.  Refused (false) for the proxy port, an invalid
+ * mode, host without a USB data path, or a snapshot without a partner.
+ */
+bool hv_typec_port_adopt(struct hv_typec_port *port, const struct hv_tipd_snapshot *snapshot,
+                         enum hv_typec_phy_mode mode, bool host);
+
 /* Windows port driver registered (true) or went away (false, back to EL2 policy). */
 void hv_typec_set_guest_managed(struct hv_typec_port *port, bool managed);
 /* Guest-managed PHY request.  Returns false (empty plan) when refused: proxy port,

@@ -339,6 +339,38 @@ static void guest_requests_are_validated(void)
     assert(!port.guest_managed);
 }
 
+static void boot_dp_mode_is_adopted_not_overwritten(void)
+{
+    /* TBX cold plug: m1n1 set USB3+DP (pin D, flipped) before handoff. */
+    struct hv_typec_port port;
+    struct hv_typec_plan plan;
+    static const enum hv_typec_step release[] = {HV_TYPEC_STEP_GUEST_RELEASE_REQUEST};
+
+    hv_typec_port_init(&port, true);
+    assert(hv_typec_port_adopt(&port, &DOCK_PIN_D, HV_TYPEC_PHY_USB3_DP, true));
+    assert(port.state == HV_TYPEC_HOST_UP && port.phy_mode == HV_TYPEC_PHY_USB3_DP && port.flipped);
+    assert(hv_typec_xhci_guest_visible(&port));
+    /* The first runtime reading equals the boot reading: no plan, no USB2 bring-up. */
+    hv_typec_on_snapshot(&port, &DOCK_PIN_D, 0, 0, &plan);
+    assert(plan.count == 0);
+    hv_typec_on_tick(&port, 10 * HV_TYPEC_DEBOUNCE_MS, &plan);
+    assert(plan.count == 0 && port.phy_mode == HV_TYPEC_PHY_USB3_DP);
+    /* Unplug later: the normal bracket starts with the guest release. */
+    hv_typec_on_snapshot(&port, &NOTHING, HV_TIPD_INT_PLUG_EVENT, 1, &plan);
+    EXPECT(&plan, release);
+
+    /* Refusals: proxy port, OFF, host without a USB path, no partner. */
+    hv_typec_port_init(&port, false);
+    assert(!hv_typec_port_adopt(&port, &DOCK_PIN_D, HV_TYPEC_PHY_USB3_DP, true));
+    hv_typec_port_init(&port, true);
+    assert(!hv_typec_port_adopt(&port, &DOCK_PIN_D, HV_TYPEC_PHY_OFF, true));
+    assert(!hv_typec_port_adopt(&port, &DP_ONLY, HV_TYPEC_PHY_DP, true));
+    assert(!hv_typec_port_adopt(&port, &NOTHING, HV_TYPEC_PHY_USB2, true));
+    /* DP-only monitor without USB: adopt as PHY_ONLY. */
+    assert(hv_typec_port_adopt(&port, &DP_ONLY, HV_TYPEC_PHY_DP, false));
+    assert(port.state == HV_TYPEC_PHY_ONLY && !hv_typec_xhci_guest_visible(&port));
+}
+
 static void names_cover_all_steps(void)
 {
     for (u32 i = 0; i < HV_TYPEC_STEP_COUNT; i++)
@@ -361,6 +393,7 @@ int main(void)
     failed_step_holds_down_until_next_change();
     guest_managed_dp_entry_restarts_xhci();
     guest_requests_are_validated();
+    boot_dp_mode_is_adopted_not_overwritten();
     names_cover_all_steps();
     puts("hv_usb_typec_test: OK");
     return 0;

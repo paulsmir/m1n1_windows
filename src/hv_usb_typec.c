@@ -193,6 +193,27 @@ void hv_typec_on_guest_released(struct hv_typec_port *port, u64 now_ms,
     }
 }
 
+bool hv_typec_port_adopt(struct hv_typec_port *port, const struct hv_tipd_snapshot *snapshot,
+                         enum hv_typec_phy_mode mode, bool host)
+{
+    enum hv_typec_role role;
+
+    if (!port || !port->guest_owned || !snapshot || mode == HV_TYPEC_PHY_OFF ||
+        mode >= HV_TYPEC_PHY_MODE_COUNT)
+        return false;
+    role = hv_typec_desired_role(snapshot);
+    if (role == HV_TYPEC_ROLE_NONE || (host && role != HV_TYPEC_ROLE_HOST))
+        return false;
+    port->snapshot = *snapshot;
+    port->have_snapshot = true;
+    port->flipped = (snapshot->status & HV_TIPD_STATUS_PLUG_UPSIDE_DOWN) != 0;
+    port->phy_mode = mode;
+    port->state = host ? HV_TYPEC_HOST_UP : HV_TYPEC_PHY_ONLY;
+    if (host)
+        port->attaches++;
+    return true;
+}
+
 void hv_typec_set_guest_managed(struct hv_typec_port *port, bool managed)
 {
     if (port && port->guest_owned)
