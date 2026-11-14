@@ -565,6 +565,11 @@ bool nvme_direct_is_released(void)
     return nvme_direct_released;
 }
 
+bool nvme_storage_active(void)
+{
+    return nvme_initialized || nvme_backend_present || nvme_direct_released;
+}
+
 void nvme_ensure_shutdown(void)
 {
     if (nvme_native_reserved || nvme_backend_present || nvme_initialized)

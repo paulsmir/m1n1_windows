@@ -406,6 +406,7 @@ OBJECTS := \
 	nvme.o ans_queue.o \
 	payload.o \
 	pcie.o \
+	pcie_shutdown_policy.o \
 	pmgr.o \
 	proxy.o \
 	proxy_boot_identity.o \

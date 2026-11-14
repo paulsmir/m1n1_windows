@@ -45,6 +45,9 @@ bool nvme_native_init(u64 generation, u32 timeout_usec, u32 *stage);
  * controller again; every other nvme_* entry point refuses. Allocations are kept. */
 bool nvme_direct_boot_disabled(u32 timeout_usec, u32 *stage);
 bool nvme_direct_is_released(void);
+/* True while ANS runs: m1n1 driver initialised, native backend present, or the
+ * controller released running to the guest (ANS-DIRECT). */
+bool nvme_storage_active(void);
 int nvme_native_submit(u64 generation, unsigned queue, unsigned tag,
                         const struct nvme_command *cmd, u32 direction);
 int nvme_native_poll(u64 generation, unsigned queue, struct nvme_completion *cqe);

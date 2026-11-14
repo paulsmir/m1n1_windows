@@ -6,6 +6,8 @@
 #ifdef PCIE_WLAN_LINK
 #include "pcie_wlan.h"
 #endif
+#include "nvme.h"
+#include "pcie_shutdown_policy.h"
 #include "pmgr.h"
 #include "string.h"
 #include "tunables.h"
@@ -767,6 +769,15 @@ int pcie_shutdown(void)
     if (!pcie_initialized)
         return 0;
 
+    if (pcie_shutdown_decide(nvme_storage_active()) == PCIE_SHUTDOWN_REFUSE_STORAGE_ACTIVE) {
+        static bool warned;
+        if (!warned) {
+            warned = true;
+            printf("pcie: shutdown refused: ANS storage is active (shared APCIE controller)\n");
+        }
+        return -1;
+    }
+
     for (u32 controller = 0; controller < NUM_CONTROLLERS; controller++) {
         struct state *state = &controllers[controller];
 
@@ -774,6 +785,8 @@ int pcie_shutdown(void)
             continue;
 
         for (u32 port = 0; port < state->port_count; port++) {
+            if (!pcie_shutdown_port_present(state->port_base[port]))
+                continue;
             if (state->pcie_regs->type == APCIE_T602X)
                 clear32(state->port_base[port] + APCIE_T602X_PORT_RESET, APCIE_PORT_RESET_DIS);
             else

@@ -16,6 +16,7 @@ afk_tx_reservation_contract_test
 asc_tx_gate_test
 boot_options_test
 apcie_ecam_policy_test
+pcie_shutdown_policy_test
 chainload_layout_test
 hv_assisted_layout_test
 display_guest_test
@@ -154,6 +155,10 @@ for name in "$@"; do
         apcie_ecam_policy_test)
             definitions="-DAPCIE_ECAM_POLICY_HOST_TEST"
             sources="$sources src/apcie_ecam_policy.c"
+            ;;
+        pcie_shutdown_policy_test)
+            definitions="-DPCIE_SHUTDOWN_POLICY_HOST_TEST"
+            sources="$sources src/pcie_shutdown_policy.c"
             ;;
         boot_options_test)
             definitions="-DBOOT_OPTIONS_HOST_TEST"
