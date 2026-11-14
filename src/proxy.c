@@ -750,6 +750,9 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             reply->retval = tbx_dcpext_frame(request->args[0], request->args[1], request->args[2],
                                              request->args[3]);
             break;
+        case P_TBX_DCPEXT_MODES:
+            reply->retval = tbx_dcpext_modes(request->args[0]);
+            break;
 
         default:
             reply->status = S_BADCMD;
