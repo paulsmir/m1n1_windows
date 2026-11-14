@@ -387,7 +387,7 @@ OBJECTS := \
 	iova_aligned_fit.o \
 	isp.o \
 	kboot.o kboot_atc.o atc_tunables.o \
-	atcphy.o atcphy_adt.o \
+	atcphy.o atcphy_adt.o tbx_atc_proxy.o \
 	main.o \
 	mitigations.o \
 	mcc.o \
