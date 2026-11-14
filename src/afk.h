@@ -52,6 +52,7 @@ int afk_epic_work(afk_epic_t *afk, int endpoint);
 /* Opt-in per endpoint, default off: see afk_wait_policy.h. */
 void afk_epic_set_serve_calls_in_wait(afk_epic_ep_t *epic, bool on);
 u32 afk_epic_calls_served_in_wait(const afk_epic_ep_t *epic);
+int afk_epic_service_pending(afk_epic_ep_t *epic);
 /* Dispatch one preallocated notification deferred by the nonblocking command
  * poller.  This may invoke service callbacks and is normal-context only. */
 int afk_epic_dispatch_deferred(afk_epic_ep_t *epic);

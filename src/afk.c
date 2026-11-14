@@ -1078,3 +1078,29 @@ u32 afk_epic_calls_served_in_wait(const afk_epic_ep_t *epic)
 {
     return epic->calls_served_in_wait;
 }
+
+/*
+ * Handle everything already queued on <epic> (deferred slot first, then the
+ * RX ring) with the endpoint's notify handler, without touching the RTKit
+ * mailbox.  For a caller that waits for a command on another endpoint and
+ * must keep this one's AP calls answered (TBX SET_MODE).  Returns the
+ * number of messages handled, or <0.
+ */
+int afk_epic_service_pending(afk_epic_ep_t *epic)
+{
+    int n = 0;
+
+    if (!epic || !epic->recv_handler)
+        return 0;
+    if (epic->deferred.valid) {
+        int ret = afk_epic_dispatch_deferred(epic);
+        if (ret < 0)
+            return ret;
+        n++;
+    }
+    while (epic->rx.hdr->rptr != epic->rx.hdr->wptr && n < 64) {
+        epic->recv_handler(epic);
+        n++;
+    }
+    return n;
+}
