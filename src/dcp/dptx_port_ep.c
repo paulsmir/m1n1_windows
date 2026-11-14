@@ -194,9 +194,10 @@ int dptxport_connect(afk_epic_service_t *service, u8 core, u8 atc, u8 die)
     if (ret)
         return ret;
 
+    /* The echoed target is the check (Asahi dptxep.c dptxport_connect).  The
+     * reply's unk was required to be 0x100 here, but J313 dcpext answers 0
+     * to a request with unk 0 (EXP2418/2427/2442) and Asahi only logs it. */
     if (resp.target != target)
-        return -1;
-    if (resp.unk != 0x100)
         return -1;
 
     return 0;
