@@ -140,6 +140,8 @@ static void TestAtcBackendContract(void)
     assert(t.activate_calls == 1 && t.activate_ret == 0);
     assert(t.lane_calls == 3 && t.last_lanes == 0 && t.lane_ret == 0);
     assert(t.rate_calls == 2 && t.last_rate_mbps == 1234 && t.rate_ret == -22);
+    /* first-call stamps: set once, activate before the first rate call */
+    assert(t.activate_first_lo != 0 && t.rate_first_lo > t.activate_first_lo);
     dptx_phy_shutdown(p);
 
     /* Not in a DP mode: ACTIVATE fails, no lanes. */

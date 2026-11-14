@@ -35,6 +35,9 @@ struct dptx_phy_trace {
     u32 rate_calls;
     u32 last_rate_mbps;
     s32 rate_ret;
+    /* get_ticks() of the first ACTIVATE / SET_LINK_RATE (0 = none) */
+    u32 activate_first_lo, activate_first_hi;
+    u32 rate_first_lo, rate_first_hi;
 };
 
 const char *dptx_phy_backend_name(const dptx_phy_t *phy);

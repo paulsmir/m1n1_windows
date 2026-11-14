@@ -26,7 +26,7 @@
  * live panel DCP is not touched.  Folding this into dcp_init() for N
  * instances is the TBX-S1d change (DESIGN.md section 3.8).
  */
-#define TBX_DCPEXT_RESULT_VERSION 2
+#define TBX_DCPEXT_RESULT_VERSION 3
 
 enum tbx_dcpext_stage {
     TBX_DCPEXT_ST_NONE = 0,
@@ -65,9 +65,18 @@ struct tbx_dcpext_result {
     u32 connect_resp_target; /* echo check (Asahi rule): == connect_sent_target */
     u32 connect_resp_unk;
     u32 deadline_hit; /* the RTKit deadline expired before the op finished */
+    /* Timing, microseconds from op entry (0xffffffff = did not happen):
+     * CONNECT issued, REQUEST_DISPLAY returned, SET_HPD returned, first
+     * ACTIVATE and first SET_LINK_RATE AP call answered.  Tells whether an
+     * AP call arrived while a command was waiting (afk.c defers it). */
+    u32 t_connect_us;
+    u32 t_request_done_us;
+    u32 t_hpd_done_us;
+    u32 t_activate_us;
+    u32 t_rate_us;
 };
-/* All fields are 32-bit: no padding, the proxyclient reads it as 27 LE words. */
-_Static_assert(sizeof(struct tbx_dcpext_result) == 27 * 4, "tbx_dcpext_result layout");
+/* All fields are 32-bit: no padding, the proxyclient reads it as 36 LE words. */
+_Static_assert(sizeof(struct tbx_dcpext_result) == 36 * 4, "tbx_dcpext_result layout");
 
 #define TBX_DCPEXT_E_BUSY   (-1100) /* already ran this boot */
 #define TBX_DCPEXT_E_ARGS   (-1101)
