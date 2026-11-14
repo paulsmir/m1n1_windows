@@ -6,21 +6,18 @@
 
 #define TBX_ATC_MAX_INSTANCES 8
 
-static struct atcphy_adt *tbx_phys[TBX_ATC_MAX_INSTANCES];
-
 static atcphy_dev_t *tbx_phy(u32 instance, s64 *err)
 {
+    atcphy_dev_t *phy;
+
     if (instance >= TBX_ATC_MAX_INSTANCES) {
         *err = TBX_ATC_E_INSTANCE;
         return NULL;
     }
-    if (!tbx_phys[instance])
-        tbx_phys[instance] = atcphy_adt_create(instance);
-    if (!tbx_phys[instance]) {
+    phy = atcphy_adt_get(instance);
+    if (!phy)
         *err = TBX_ATC_E_ADT;
-        return NULL;
-    }
-    return atcphy_adt_phy(tbx_phys[instance]);
+    return phy;
 }
 
 /*

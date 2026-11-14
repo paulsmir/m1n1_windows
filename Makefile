@@ -328,6 +328,8 @@ LIBFDT_OBJECTS := $(patsubst %,libfdt/%, \
 DCP_OBJECTS := $(patsubst %,dcp/%, \
 	dpav_ep.o \
 	dptx_phy.o \
+	dptx_phy_atc.o \
+	dptx_phy_lpdptx.o \
 	dptx_port_ep.o \
 	parser.o \
 	system_ep.o)
@@ -394,7 +396,7 @@ OBJECTS := \
 	iova_aligned_fit.o \
 	isp.o \
 	kboot.o kboot_atc.o atc_tunables.o \
-	atcphy.o atcphy_adt.o tbx_atc_proxy.o \
+	atcphy.o atcphy_adt.o tbx_atc_proxy.o tbx_dcpext.o display_ext.o \
 	main.o \
 	mitigations.o \
 	mcc.o \

@@ -2,6 +2,7 @@
 
 #include "proxy.h"
 #include "tbx_atc_proxy.h"
+#include "tbx_dcpext.h"
 #include "proxy_boot_identity.h"
 #include "cpufreq.h"
 #include "dapf.h"
@@ -735,6 +736,10 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             break;
         case P_TBX_ATCPHY_DP_LINK_RATE:
             reply->retval = tbx_atcphy_dp_link_rate(request->args[0], request->args[1]);
+            break;
+        case P_TBX_DCPEXT_CONNECT:
+            reply->retval = tbx_dcpext_connect(request->args[0], request->args[1],
+                                               request->args[2], request->args[3]);
             break;
 
         default:

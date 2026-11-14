@@ -83,6 +83,9 @@ typedef struct dptx_port {
     afk_epic_service_t *service;
     dptx_phy_t *phy;
     u32 link_rate, pending_link_rate;
+    /* Last CONNECT/REQUEST_DISPLAY results (dcp_dptx_connect ignores them,
+     * as before; read by dcp_dptx_connect_status for bring-up). */
+    int connect_ret, request_ret;
 } dptx_port_t;
 
 typedef struct dcp_dptx_if {
@@ -246,14 +249,16 @@ static int dptxport_call_get_max_link_rate(afk_epic_service_t *service, void *re
 static int dptxport_call_get_max_lane_count(afk_epic_service_t *service, void *reply_,
                                             size_t reply_size)
 {
-    UNUSED(service);
+    struct dptx_port *port = service->cookie;
     struct dptxport_apcall_lane_count *reply = reply_;
 
     if (reply_size < sizeof(*reply))
         return -1;
 
     reply->retcode = 0;
-    reply->lane_count = 4;
+    /* The PHY backend knows: 4 for a standalone DPTX PHY, the alt-mode
+     * lanes (2 or 4) for a Type-C PHY.  4 before a PHY is connected. */
+    reply->lane_count = port->phy ? dptx_phy_max_lane_count(port->phy) : 4;
 
     return 0;
 }
@@ -521,9 +526,19 @@ int dcp_dptx_connect(dcp_dptx_if_t *dptx, dptx_phy_t *phy, u32 die, u32 port)
 
     dptx->port[port].phy = dptx->phy = phy;
 
-    dptxport_connect(dptx->port[port].service, 0, dptx_phy_dcp_output(phy), die);
-    dptxport_request_display(dptx->port[port].service);
+    dptx->port[port].connect_ret =
+        dptxport_connect(dptx->port[port].service, 0, dptx_phy_dcp_output(phy), die);
+    dptx->port[port].request_ret = dptxport_request_display(dptx->port[port].service);
 
+    return 0;
+}
+
+int dcp_dptx_connect_status(dcp_dptx_if_t *dptx, u32 port, int *connect_ret, int *request_ret)
+{
+    if (port > 1 || !dptx->port[port].service)
+        return -1;
+    *connect_ret = dptx->port[port].connect_ret;
+    *request_ret = dptx->port[port].request_ret;
     return 0;
 }
 
