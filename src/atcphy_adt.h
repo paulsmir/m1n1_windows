@@ -14,4 +14,8 @@ struct atcphy_adt *atcphy_adt_create(u32 instance);
 atcphy_dev_t *atcphy_adt_phy(struct atcphy_adt *a);
 void atcphy_adt_destroy(struct atcphy_adt *a);
 
+/* The shared PHY of instance <n> (created on first use, never freed);
+ * NULL as atcphy_adt_create.  All m1n1 users go through this. */
+atcphy_dev_t *atcphy_adt_get(u32 instance);
+
 #endif
