@@ -275,3 +275,40 @@ out:
            r->deadline_hit);
     return r->stage == TBX_FRAME_ST_DONE ? 0 : -(s64)r->stage;
 }
+
+s64 tbx_dcpext_modes(u64 out_addr)
+{
+    u32 *w = (u32 *)out_addr;
+    dcp_timing_mode_t *t;
+    dcp_color_mode_t *c;
+    int nt, nc;
+
+    if (!out_addr)
+        return TBX_DCPEXT_E_ARGS;
+    if (!tbx_iboot)
+        return TBX_FRAME_E_NOT_CONNECTED;
+    memset(w, 0, TBX_MODES_WORDS * 4);
+    w[0] = 1;
+    if ((nt = dcp_ib_get_timing_modes(tbx_iboot, &t)) < 0)
+        return nt;
+    w[1] = (u32)nt;
+    for (int i = 0; i < nt && i < TBX_MODES_MAX_TIMING; i++) {
+        w[3 + 4 * i] = t[i].valid;
+        w[4 + 4 * i] = t[i].width;
+        w[5 + 4 * i] = t[i].height;
+        w[6 + 4 * i] = t[i].fps;
+    }
+    if ((nc = dcp_ib_get_color_modes(tbx_iboot, &c)) < 0)
+        return nc;
+    w[2] = (u32)nc;
+    u32 *cw = w + 3 + 4 * TBX_MODES_MAX_TIMING;
+    for (int i = 0; i < nc && i < TBX_MODES_MAX_COLOR; i++) {
+        cw[5 * i] = c[i].valid;
+        cw[5 * i + 1] = c[i].colorimetry;
+        cw[5 * i + 2] = c[i].eotf;
+        cw[5 * i + 3] = c[i].encoding;
+        cw[5 * i + 4] = c[i].bpp;
+    }
+    printf("TBX: modes %d timings %d colour modes\n", nt, nc);
+    return 0;
+}
