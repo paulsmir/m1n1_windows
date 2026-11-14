@@ -36,6 +36,11 @@ struct apcie_ecam_decision {
     u64 value;
 };
 
+/* Receipt counters (no locking: the trap path only increments). */
+struct apcie_ecam_counters {
+    u64 reads, writes, passes, ones, drops, busno_clamps, bme_masks;
+};
+
 /* Size of the window the hook must cover: buses 0..dev_bus. */
 u64 apcie_ecam_window_size(const struct apcie_ecam_policy *p);
 
@@ -45,5 +50,8 @@ u64 apcie_ecam_window_size(const struct apcie_ecam_policy *p);
  */
 struct apcie_ecam_decision apcie_ecam_decide(const struct apcie_ecam_policy *p, u64 off,
                                              bool write, int width, u64 val, u32 busno_cur);
+
+void apcie_ecam_count(struct apcie_ecam_counters *c, const struct apcie_ecam_decision *d,
+                      bool write);
 
 #endif

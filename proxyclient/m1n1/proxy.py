@@ -666,6 +666,7 @@ class M1N1Proxy(Reloadable):
     P_HV_ANS_DIRECT = 0xc22
     P_HV_MAP_CPPC = 0xc30
     P_HV_MAP_APCIE_ECAM = 0xc40
+    P_HV_APCIE_ECAM_STATS = 0xc41
 
     P_FB_INIT = 0xd00
     P_FB_SHUTDOWN = 0xd01
@@ -1141,8 +1142,11 @@ class M1N1Proxy(Reloadable):
         return self.request(self.P_HV_PT_WALK, addr)
     def hv_map_vuart(self, base, irq, iodev):
         return self.request(self.P_HV_MAP_VUART, base, irq, iodev)
-    def hv_map_apcie_ecam(self, ecam, root_dev, dev_bus):
-        return self.request(self.P_HV_MAP_APCIE_ECAM, ecam, root_dev, dev_bus)
+    def hv_map_apcie_ecam(self, guest_ipa, phys_ecam, root_dev, dev_bus):
+        return self.request(self.P_HV_MAP_APCIE_ECAM, guest_ipa, phys_ecam, root_dev, dev_bus)
+
+    def hv_apcie_ecam_stats(self):
+        return self.request(self.P_HV_APCIE_ECAM_STATS)
 
     def hv_pci_init(self, ecam, bar_window, irq):
         return self.request(self.P_HV_MAP_PCI, ecam, bar_window, irq)

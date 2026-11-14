@@ -529,9 +529,12 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             break;
 #ifdef PCIE_WLAN_LINK
         case P_HV_MAP_APCIE_ECAM:
-            // Guest ECAM filter for the trained wireless port. args: ecam, root_dev, dev_bus.
+            // Guest ECAM filter. args: guest_ipa, phys_ecam, root_dev, dev_bus.
             reply->retval = hv_apcie_ecam_init(request->args[0], request->args[1],
-                                               request->args[2]);
+                                               request->args[2], request->args[3]);
+            break;
+        case P_HV_APCIE_ECAM_STATS:
+            reply->retval = hv_apcie_ecam_stats();
             break;
 #endif
         case P_HV_FB_STREAM_CONFIG:

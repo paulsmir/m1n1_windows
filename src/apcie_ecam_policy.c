@@ -7,6 +7,32 @@
 #define CFG_BUSNO       0x18
 #define CFG_STD_END     0x40 /* type-1 header: writes beyond it reach DWC/vendor space */
 
+void apcie_ecam_count(struct apcie_ecam_counters *c, const struct apcie_ecam_decision *d,
+                      bool write)
+{
+    if (write)
+        c->writes++;
+    else
+        c->reads++;
+    switch (d->op) {
+        case APCIE_ECAM_PASS:
+            c->passes++;
+            break;
+        case APCIE_ECAM_ONES:
+            c->ones++;
+            break;
+        case APCIE_ECAM_DROP:
+            c->drops++;
+            break;
+        case APCIE_ECAM_WRITE:
+            c->bme_masks++;
+            break;
+        case APCIE_ECAM_BUSNO:
+            c->busno_clamps++;
+            break;
+    }
+}
+
 u64 apcie_ecam_window_size(const struct apcie_ecam_policy *p)
 {
     return ((u64)p->dev_bus + 1) << 20;

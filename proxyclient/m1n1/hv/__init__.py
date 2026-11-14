@@ -1746,6 +1746,14 @@ class HV(Reloadable):
                 print(f"Disable iodev {iodev!s}")
                 self.p.iodev_set_usage(iodev, 0)
 
+        if os.environ.get("WOM1_WIFI_PCIE", "0") == "1":
+            # Wireless profile: m1n1 (WIFI_PCIE_LINK) powers the module and trains the
+            # APCIE link now, before hv_init (which keeps a link trained in this boot) and
+            # before map_pci() brings ANS up for the emulated NVMe.
+            rc = self.p.pcie_init()
+            print(f"HV: wireless profile: pcie_init rc={rc}")
+            if rc != 0:
+                raise RuntimeError("wireless profile: pcie_init failed")
         print("Initializing hypervisor over iodev %s" % self.iodev)
         hv_init_result = self.p.hv_init()
         legacy_zero = os.environ.get("WOM1_ALLOW_LEGACY_HV_INIT_ZERO", "0")
@@ -1853,12 +1861,6 @@ class HV(Reloadable):
         self.add_tracer(zone, "VUART", TraceMode.RESERVED)
 
     def map_pci(self):
-        # Wireless profile: UEFI still boots from the emulated NVMe before ExitBootServices
-        # (ANS-DIRECT hands ANS over only at EBS), so the emulator stays.  The real APCIE
-        # ECAM is filtered in addition, which needs the emulator moved off the real ECAM
-        # address first (WOM1_PCI_ECAM, matching Mu's MCFG/PCI0 for that profile).
-        if os.environ.get("WOM1_WIFI_PCIE", "0") == "1":
-            self.map_apcie_ecam()
         # Emulated PCIe root + NVMe (m1n1 hv_pci.c / hv_nvme.c). ECAM and the MMIO BAR window
         # match MCFG/DSDT and the firmware PCDs. INTx GSIV 512 is provisional and must equal
         # the DSDT _PRT GSIV / the vGIC SPI asserted at Layer 3 (reconcile empirically).
@@ -1868,10 +1870,7 @@ class HV(Reloadable):
         # free-hole alternative (0x3_0000_0000) faults the firmware on any unmapped neighbour.
         # INTx is a small vSPI (64) injected directly into the vGIC (no AIC line), so no ADT
         # irq reservation is needed; it just has to match the DSDT _PRT GSIV.
-        ecam = int(os.environ.get("WOM1_PCI_ECAM", "0x690000000"), 0)
-        if os.environ.get("WOM1_WIFI_PCIE", "0") == "1" and \
-                ecam == self.adt["/arm-io/apcie"].get_reg(0)[0]:
-            raise RuntimeError("wireless profile needs the emulated NVMe ECAM moved (WOM1_PCI_ECAM)")
+        ecam = 0x690000000
         bar_window = 0x400000000
         irq = 64
         pci_init_result = self.p.hv_pci_init(ecam, bar_window, irq)
@@ -1885,18 +1884,47 @@ class HV(Reloadable):
         # map_vuart() does for its C hook.
         self.add_tracer(irange(ecam, 0x100000), "PCI-ECAM", TraceMode.RESERVED)
         print(f"HV: emulated PCIe/NVMe: ECAM 0x{ecam:x}, BAR window 0x{bar_window:x}, INTx vSPI {irq}")
+        # Wireless profile: UEFI boots from the emulated NVMe before ExitBootServices
+        # (ANS-DIRECT hands ANS over only at EBS), so the emulator above stays unchanged as
+        # segment 0.  The real APCIE is added as segment 1 at its own guest IPA.
+        if os.environ.get("WOM1_WIFI_PCIE", "0") == "1":
+            self.map_apcie_ecam(emulator=(ecam, 0x100000))
 
-    def map_apcie_ecam(self):
-        # Wireless profile (m1n1 built with WIFI_PCIE_LINK=1; P_PCIE_INIT already trained
-        # the port before hv_init, which then keeps it).  The guest sees the real APCIE
-        # ECAM through the C filter (apcie_ecam_policy.c) instead of the emulated NVMe.
+    # Segment-1 guest layout for the wireless profile (matches Mu MCFG entry 1 and PCI1).
+    # The BAR window's guest IPA equals the real bus address of the APCIE non-prefetchable
+    # window, so ACPI declares it with _TRA = 0 and stage 2 does the bus->CPU translation.
+    APCIE_GUEST_BAR_SIZE = 0x1000000     # 16 MiB: G1b needs ~12.1 MiB plus alignment
+    APCIE_GUEST_ECAM_GAP = 0x200000      # ECAM (buses 0-1) right below the BAR window
+
+    def map_apcie_ecam(self, emulator):
+        # Requires m1n1 built with WIFI_PCIE_LINK=1 and P_PCIE_INIT having trained the port
+        # before hv_init (which then keeps it).
         node = self.adt["/arm-io/apcie"]
-        ecam = node.get_reg(0)[0]
+        phys_ecam = node.get_reg(0)[0]
+        np = [r for r in node.ranges if (r.bus_addr[0] >> 24) & 3 == 2 and not r.bus_addr[0] & 0x40000000]
+        if len(np) != 1:
+            raise RuntimeError("APCIE: expected one 32-bit non-prefetchable window in ADT ranges")
+        bus = (np[0].bus_addr[2] << 32) | np[0].bus_addr[1]
+        cpu = np[0].parent_addr
+        if bus + self.APCIE_GUEST_BAR_SIZE > (1 << 32) or self.APCIE_GUEST_BAR_SIZE > np[0].size:
+            raise RuntimeError("APCIE: guest BAR window does not fit the bridge window")
+        guest_ecam = bus - self.APCIE_GUEST_ECAM_GAP
         root_dev, dev_bus = 0, 1
-        if not self.p.hv_map_apcie_ecam(ecam, root_dev, dev_bus):
+        lo, hi = guest_ecam, bus + self.APCIE_GUEST_BAR_SIZE
+        for name, (b, sz) in (("emulated NVMe ECAM", emulator), ("guest low memory",
+                              (0x0, 0x40000000)), ("emulated NVMe BARs", (0x400000000, 0x20000000))):
+            if lo < b + sz and b < hi:
+                raise RuntimeError(f"APCIE guest window overlaps {name}")
+        if not self.p.hv_map_apcie_ecam(guest_ecam, phys_ecam, root_dev, dev_bus):
             raise RuntimeError("APCIE ECAM filter refused (no trained wireless port?)")
-        self.add_tracer(irange(ecam, (dev_bus + 1) << 20), "APCIE-ECAM", TraceMode.RESERVED)
-        print(f"HV: APCIE ECAM filter: 0x{ecam:x} root port {root_dev}, device bus {dev_bus}")
+        self.add_tracer(irange(guest_ecam, (dev_bus + 1) << 20), "APCIE-ECAM", TraceMode.RESERVED)
+        # BAR MMIO: direct pass-through (no trap), guest bus address -> real CPU window.
+        self.map_hw(bus, cpu, self.APCIE_GUEST_BAR_SIZE)
+        print(f"HV: APCIE segment 1: ECAM guest 0x{guest_ecam:x} -> 0x{phys_ecam:x}, "
+              f"BAR window guest/bus 0x{bus:x} -> CPU 0x{cpu:x} size 0x{self.APCIE_GUEST_BAR_SIZE:x}")
+
+    def apcie_ecam_stats(self):
+        return self.p.hv_apcie_ecam_stats()
 
     def map_ans_native_broker(self):
         mode = os.environ.get("WOM1_STORAGE_MODE", "VNVME_RECOVERY")

@@ -47,6 +47,25 @@ int main(void)
     assert(apcie_ecam_decide(&p, OFF(1, 0, 0, 0x02), false, 2, 0, 0).op == APCIE_ECAM_ONES);
     assert(apcie_ecam_decide(&p, OFF(1, 0, 0, 0x00), false, 3, 0, 0).op == APCIE_ECAM_ONES);
 
+    /* counters: one of each kind */
+    {
+        struct apcie_ecam_counters c = {0};
+        struct apcie_ecam_policy q = {.root_dev = 0, .dev_bus = 1, .mask_bme = true};
+        struct apcie_ecam_decision e;
+        e = apcie_ecam_decide(&q, OFF(0, 0, 0, 0x00), false, 2, 0, 0);
+        apcie_ecam_count(&c, &e, false);
+        e = apcie_ecam_decide(&q, OFF(0, 1, 0, 0x00), false, 2, 0, 0);
+        apcie_ecam_count(&c, &e, false);
+        e = apcie_ecam_decide(&q, OFF(0, 0, 0, 0x8bc), true, 2, 1, 0);
+        apcie_ecam_count(&c, &e, true);
+        e = apcie_ecam_decide(&q, OFF(0, 0, 0, 0x18), true, 2, 0, 0);
+        apcie_ecam_count(&c, &e, true);
+        e = apcie_ecam_decide(&q, OFF(1, 0, 0, 0x04), true, 2, 6, 0);
+        apcie_ecam_count(&c, &e, true);
+        assert(c.reads == 2 && c.writes == 3 && c.passes == 1 && c.ones == 1 && c.drops == 1 &&
+               c.busno_clamps == 1 && c.bme_masks == 1);
+    }
+
     /* without masking, Command writes pass */
     p.mask_bme = false;
     assert(apcie_ecam_decide(&p, OFF(1, 0, 0, 0x04), true, 2, 6, 0).op == APCIE_ECAM_PASS);

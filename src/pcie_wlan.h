@@ -13,6 +13,7 @@ int pcie_wlan_link_start(u64 port_base, u32 port);
 /* First port whose link pcie_init trained in this boot, or -1. */
 int pcie_wlan_linked_port(void);
 /* hv_apcie_ecam.c: guest ECAM filter for that port (P_HV_MAP_APCIE_ECAM). */
-bool hv_apcie_ecam_init(u64 ecam, u32 root_dev, u32 dev_bus);
+bool hv_apcie_ecam_init(u64 guest_ipa, u64 phys_ecam, u32 root_dev, u32 dev_bus);
+u64 hv_apcie_ecam_stats(void);
 
 #endif

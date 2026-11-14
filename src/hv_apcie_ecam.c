@@ -2,11 +2,15 @@
 
 /*
  * Guest ECAM filter for the trained wireless APCIE port (build flag WIFI_PCIE_LINK).
- * Policy in apcie_ecam_policy.c (host-tested): bus 0 shows only the root port (header
- * writes pass, DWC/vendor space dropped, bus numbers clamped), the device bus behind it
- * is passed through with bus mastering masked, everything else reads all-ones.
- * Installed by the P_HV_MAP_APCIE_ECAM proxy call in place of the emulated NVMe ECAM
- * (hv_pci.c), only when pcie_init trained that port in this boot.
+ *
+ * Table-driven: one entry per exposed controller maps a guest-IPA ECAM window (a new
+ * PCI segment, away from the emulated NVMe at its unchanged IPA) onto the real ECAM
+ * physical address.  Every access traps; apcie_ecam_policy.c (host-tested) decides:
+ * bus 0 shows only the root port (header writes pass, DWC/vendor space dropped, bus
+ * numbers clamped), the device bus is passed through with Command.BME masked, all else
+ * reads all-ones.  Passed accesses go to phys_ecam + offset.  The trap path never
+ * blocks: it decides, counts and forwards one access.  Counters are printed by
+ * P_HV_APCIE_ECAM_STATS for the launcher's receipt.
  */
 
 #include "../build/build_cfg.h"
@@ -18,60 +22,102 @@
 #include "pcie_wlan.h"
 #include "utils.h"
 
-static struct apcie_ecam_policy policy;
-static u64 ecam_base;
-static u64 drops, masks;
+struct apcie_ecam_map {
+    u64 guest_ipa;
+    u64 phys_ecam;
+    struct apcie_ecam_policy policy;
+    struct apcie_ecam_counters counters;
+    bool active;
+};
+
+#define APCIE_ECAM_MAPS 1
+static struct apcie_ecam_map maps[APCIE_ECAM_MAPS];
+
+static struct apcie_ecam_map *map_for(u64 ipa)
+{
+    for (int i = 0; i < APCIE_ECAM_MAPS; i++) {
+        struct apcie_ecam_map *m = &maps[i];
+        if (m->active && ipa >= m->guest_ipa &&
+            ipa - m->guest_ipa < apcie_ecam_window_size(&m->policy))
+            return m;
+    }
+    return NULL;
+}
 
 static bool hv_apcie_ecam_hook(struct exc_info *ctx, u64 addr, u64 *val, bool write, int width)
 {
-    u64 off = addr - ecam_base;
+    struct apcie_ecam_map *m = map_for(addr);
+    if (!m) {
+        if (!write)
+            *val = ~0ULL;
+        return true;
+    }
+    u64 off = addr - m->guest_ipa;
+    u64 pa = m->phys_ecam + off;
     u32 busno_cur = 0;
     u64 v;
 
-    if (write && (off >> 20) == 0 && ((off >> 15) & 0x1f) == policy.root_dev &&
+    if (write && (off >> 20) == 0 && ((off >> 15) & 0x1f) == m->policy.root_dev &&
         (off & 0xffc) == 0x18)
-        busno_cur = read32(ecam_base + ((u64)policy.root_dev << 15) + 0x18);
+        busno_cur = read32(m->phys_ecam + ((u64)m->policy.root_dev << 15) + 0x18);
 
     struct apcie_ecam_decision d =
-        apcie_ecam_decide(&policy, off, write, width, write ? *val : 0, busno_cur);
+        apcie_ecam_decide(&m->policy, off, write, width, write ? *val : 0, busno_cur);
+    apcie_ecam_count(&m->counters, &d, write);
 
     switch (d.op) {
         case APCIE_ECAM_PASS:
-            return hv_pa_rw(ctx, addr, val, write, width);
+            return hv_pa_rw(ctx, pa, val, write, width);
         case APCIE_ECAM_ONES:
             *val = d.value;
             return true;
         case APCIE_ECAM_DROP:
-            if (!drops++)
-                printf("HV: APCIE ECAM first dropped write off=0x%lx\n", off);
             return true;
         case APCIE_ECAM_WRITE:
-            masks++;
             v = d.value;
-            return hv_pa_rw(ctx, addr, &v, true, width);
+            return hv_pa_rw(ctx, pa, &v, true, width);
         case APCIE_ECAM_BUSNO:
             v = d.value;
-            return hv_pa_rw(ctx, addr & ~3ULL, &v, true, 2);
+            return hv_pa_rw(ctx, pa & ~3ULL, &v, true, 2);
     }
     return false;
 }
 
-bool hv_apcie_ecam_init(u64 ecam, u32 root_dev, u32 dev_bus)
+bool hv_apcie_ecam_init(u64 guest_ipa, u64 phys_ecam, u32 root_dev, u32 dev_bus)
 {
-    if (pcie_wlan_linked_port() < 0 || (u32)pcie_wlan_linked_port() != root_dev || dev_bus == 0 ||
-        dev_bus > 255) {
-        printf("HV: APCIE ECAM filter refused (linked port %d, root %u, bus %u)\n",
-               pcie_wlan_linked_port(), root_dev, dev_bus);
+    struct apcie_ecam_map *m = &maps[0];
+
+    if (m->active || pcie_wlan_linked_port() < 0 || (u32)pcie_wlan_linked_port() != root_dev ||
+        dev_bus == 0 || dev_bus > 255 || (guest_ipa & 0xfffff) || (phys_ecam & 0xfffff)) {
+        printf("HV: APCIE ECAM filter refused (linked port %d, root %u, bus %u, ipa 0x%lx)\n",
+               pcie_wlan_linked_port(), root_dev, dev_bus, guest_ipa);
         return false;
     }
-    policy.root_dev = root_dev;
-    policy.dev_bus = dev_bus;
-    policy.mask_bme = true;
-    ecam_base = ecam;
-    int r = hv_map_hook(ecam, hv_apcie_ecam_hook, apcie_ecam_window_size(&policy));
-    printf("HV: APCIE ECAM filter at 0x%lx size 0x%lx root %u bus %u (map_hook=%d)\n", ecam,
-           apcie_ecam_window_size(&policy), root_dev, dev_bus, r);
+    m->guest_ipa = guest_ipa;
+    m->phys_ecam = phys_ecam;
+    m->policy.root_dev = root_dev;
+    m->policy.dev_bus = dev_bus;
+    m->policy.mask_bme = true;
+    m->active = true;
+    u64 size = apcie_ecam_window_size(&m->policy);
+    int r = hv_map_hook(guest_ipa, hv_apcie_ecam_hook, size);
+    printf("HV: APCIE ECAM filter guest 0x%lx -> phys 0x%lx size 0x%lx root %u bus %u "
+           "(map_hook=%d)\n",
+           guest_ipa, phys_ecam, size, root_dev, dev_bus, r);
+    if (r)
+        m->active = false;
     return r == 0;
+}
+
+u64 hv_apcie_ecam_stats(void)
+{
+    struct apcie_ecam_map *m = &maps[0];
+    struct apcie_ecam_counters *c = &m->counters;
+    printf("HV: APCIE ECAM stats active=%d reads=%lu writes=%lu passes=%lu ones=%lu drops=%lu "
+           "busno_clamps=%lu bme_masks=%lu\n",
+           m->active, c->reads, c->writes, c->passes, c->ones, c->drops, c->busno_clamps,
+           c->bme_masks);
+    return c->drops;
 }
 
 #endif
