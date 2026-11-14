@@ -274,6 +274,9 @@ s64 tbx_dcpext_frame(u32 max_width, u32 colour, u64 out_addr, u32 mode_timeout_m
     u64 f_t0 = 0, f_deadline = 0;
     int n;
 
+    /* max_width: bits 15:0 width cap, bits 31:16 optional height cap (0 = none) */
+    u32 max_height = max_width >> 16;
+    max_width &= 0xffff;
     if (!out_addr || !max_width || mode_timeout_ms > 10000)
         return TBX_DCPEXT_E_ARGS;
     if (!mode_timeout_ms)
@@ -317,6 +320,7 @@ s64 tbx_dcpext_frame(u32 max_width, u32 colour, u64 out_addr, u32 mode_timeout_m
             r->modes[3 * i + 2] = tmodes[i].fps;
         }
         if (tmodes[i].valid && tmodes[i].width <= max_width &&
+            (!max_height || tmodes[i].height <= max_height) &&
             (!tbest.valid || timing_better(&tmodes[i], &tbest)))
             tbest = tmodes[i];
     }
