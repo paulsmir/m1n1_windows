@@ -95,6 +95,11 @@ typedef struct dcp_dptx_if {
     dcp_dev_t *dcp;
     dptx_phy_t *phy;
 
+    /* AP-call log for bring-up diagnostics: index and get_ticks() of the
+     * first DCP_DPTX_CALL_LOG_LEN calls, plus the total count. */
+    struct dcp_dptx_call_log_entry call_log[DCP_DPTX_CALL_LOG_LEN];
+    u32 call_count;
+
     struct dptx_port port[2];
 } dcp_dptx_if_t;
 
@@ -443,6 +448,12 @@ static int dptxport_call(afk_epic_service_t *service, u32 idx, const void *data,
 {
     dcp_dptx_if_t *dptx = (dcp_dptx_if_t *)service->intf;
 
+    if (dptx->call_count < DCP_DPTX_CALL_LOG_LEN) {
+        dptx->call_log[dptx->call_count].idx = idx;
+        dptx->call_log[dptx->call_count].ticks = get_ticks();
+    }
+    dptx->call_count++;
+
     switch (idx) {
         case DPTX_APCALL_WILL_CHANGE_LINKG_CONFIG:
             return dptxport_call_will_change_link_config(service);
@@ -618,4 +629,12 @@ void dcp_dptx_serve_calls_in_wait(dcp_dptx_if_t *dptx, bool on)
 u32 dcp_dptx_calls_served_in_wait(const dcp_dptx_if_t *dptx)
 {
     return afk_epic_calls_served_in_wait(dptx->epic);
+}
+
+u32 dcp_dptx_call_log(const dcp_dptx_if_t *dptx, struct dcp_dptx_call_log_entry *out, u32 max)
+{
+    u32 n = dptx->call_count < DCP_DPTX_CALL_LOG_LEN ? dptx->call_count : DCP_DPTX_CALL_LOG_LEN;
+    for (u32 i = 0; i < n && i < max; i++)
+        out[i] = dptx->call_log[i];
+    return dptx->call_count;
 }
