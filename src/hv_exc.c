@@ -1776,14 +1776,19 @@ static bool hv_handle_smc(struct exc_info *ctx) {
                 printf("BUGCHECK no kernel base below ELR\n");
             }
         }
-        // Raw AGX ASC outbox control (bit 17 empty): read last, after the bugcheck line is out.
+        //
+        // RST-2A: no device access on this path.  The AGX ASC block (0x206400000) belongs to
+        // the guest; on a bugcheck its power and clock state is whatever the crash left, and
+        // the broker state does not track that (it records only the transitions it executed).
+        // A raw load here returned, took an external abort (which then rebooted through
+        // exception.c's GUARD_OFF branch), or - EXP2420 hypothesis - never completed.
+        //
         iodev_console_flush();
         {
             extern void hv_agx_ov5_beacon_report(void);
             hv_agx_ov5_beacon_report();
             iodev_console_flush();
         }
-        printf("ASC RX control=0x%x\n", read32(0x206400000UL + 0x8114));
         u64 sp = ctx->sp[1];
         for (int i = 0; i < 96; i++) {
             u64 va = sp + i * 8;
