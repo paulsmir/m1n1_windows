@@ -105,8 +105,14 @@ s64 tbx_dcpext_connect(u32 pipe, u32 atc, u32 pump_ms, u64 out_addr, u32 flags);
  * and the first valid colour mode of <= 32 bpp, SET_POWER on, SET_MODE,
  * then scan out one solid-colour BGRA frame (memory from the top of RAM,
  * mapped at the same IOVA in the pipe's two DARTs) with SET_SURFACE.
+ *
+ * v2 (EXP2443: SET_MODE -110 after 500 ms): SET_MODE waits up to
+ * <mode_timeout_ms> (Asahi: 8500) and answers the DPTX port's AP calls while
+ * it waits (dcp_ib_set_mode_serving); the op runs under its own RTKit
+ * deadline (the one 0x1402 armed has expired by then); the AP calls of the
+ * whole op are logged as a second window of the DPTX call log.
  */
-#define TBX_FRAME_RESULT_VERSION 1
+#define TBX_FRAME_RESULT_VERSION 2
 #define TBX_FRAME_MODES          8
 enum tbx_frame_stage {
     TBX_FRAME_ST_NONE = 0, TBX_FRAME_ST_CHECK = 1, TBX_FRAME_ST_HPD = 2, TBX_FRAME_ST_MODES = 3,
@@ -124,11 +130,19 @@ struct tbx_frame_result {
     u32 fb_pa_lo, fb_pa_hi, fb_iova, fb_size;
     u32 colour;
     u32 modes[TBX_FRAME_MODES * 3]; /* first timings: width, height, fps */
+    u32 mode_timeout_ms;
+    u32 set_mode_us;       /* SET_MODE duration */
+    u32 calls_served_mode; /* DPTX messages handled during the SET_MODE wait */
+    u32 call_first;        /* DPTX call number at op entry */
+    u32 call_count;        /* DPTX call total at op exit */
+    u32 deadline_hit;
+    /* DPTX AP calls from call_first on: index << 24 | 10 us units since op entry */
+    u32 calls[32];
 };
-_Static_assert(sizeof(struct tbx_frame_result) == (21 + 24) * 4, "tbx_frame_result layout");
+_Static_assert(sizeof(struct tbx_frame_result) == (21 + 24 + 6 + 32) * 4, "tbx_frame_result layout");
 #define TBX_FRAME_E_NOT_CONNECTED (-1300) /* no successful 0x1402 this boot */
 #define TBX_FRAME_E_BUSY          (-1301)
 
-s64 tbx_dcpext_frame(u32 max_width, u32 colour, u64 out_addr);
+s64 tbx_dcpext_frame(u32 max_width, u32 colour, u64 out_addr, u32 mode_timeout_ms);
 
 #endif

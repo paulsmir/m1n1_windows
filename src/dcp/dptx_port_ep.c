@@ -639,3 +639,17 @@ u32 dcp_dptx_call_log(const dcp_dptx_if_t *dptx, struct dcp_dptx_call_log_entry 
         out[i] = dptx->call_log[i];
     return dptx->call_count;
 }
+
+u32 dcp_dptx_call_log_from(const dcp_dptx_if_t *dptx, u32 first,
+                           struct dcp_dptx_call_log_entry *out, u32 max)
+{
+    u32 n = dptx->call_count < DCP_DPTX_CALL_LOG_LEN ? dptx->call_count : DCP_DPTX_CALL_LOG_LEN;
+    for (u32 i = 0; first + i < n && i < max; i++)
+        out[i] = dptx->call_log[first + i];
+    return dptx->call_count;
+}
+
+afk_epic_ep_t *dcp_dptx_epic(dcp_dptx_if_t *dptx)
+{
+    return dptx->epic;
+}
