@@ -390,7 +390,7 @@ OBJECTS := \
 	iova_aligned_fit.o \
 	isp.o \
 	kboot.o kboot_atc.o atc_tunables.o \
-	atcphy.o atcphy_adt.o tbx_atc_proxy.o tbx_dcpext.o display_ext.o tbx_dpxbar.o tbx_dpxbar_plan.o \
+	atcphy.o atcphy_adt.o tbx_atc_proxy.o tbx_dcpext.o dcp_ext.o display_ext.o tbx_dpxbar.o tbx_dpxbar_plan.o \
 	main.o \
 	mitigations.o \
 	mcc.o \
