@@ -66,6 +66,17 @@ static bool hv_apcie_ecam_hook(struct exc_info *ctx, u64 addr, u64 *val, bool wr
         apcie_ecam_decide(&m->policy, off, write, width, write ? *val : 0, busno_cur);
     apcie_ecam_count(&m->counters, &d, write);
 
+    /* Receipt without a proxy round trip (the proxy is busy while the guest runs):
+     * stats + port LINKSTS at the first access and whenever the access count reaches a
+     * power of two from 64 on.  Print only; no behaviour depends on it. */
+    u64 total = m->counters.reads + m->counters.writes;
+    if (total == 1 || (total >= 64 && !(total & (total - 1)))) {
+        u64 pb = pcie_wlan_linked_port_base();
+        hv_apcie_ecam_stats();
+        printf("HV: APCIE port LINKSTS 0x%x (accesses %lu)\n", pb ? read32(pb + 0x208) : 0,
+               total);
+    }
+
     switch (d.op) {
         case APCIE_ECAM_PASS:
             return hv_pa_rw(ctx, pa, val, write, width);
