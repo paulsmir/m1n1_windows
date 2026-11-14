@@ -215,3 +215,22 @@ atcphy_dev_t *atcphy_adt_phy(struct atcphy_adt *a)
 {
     return a ? a->phy : NULL;
 }
+
+/*
+ * One PHY object per ATC instance for every user in m1n1 (TBX proxy ops,
+ * the DCP DPTX backend, later the Type-C port owner): the PHY's mode and
+ * the "PIPE is up" state live in that object, so two copies would disagree.
+ * Created on first use, never destroyed.
+ */
+#define ATCPHY_ADT_MAX_INSTANCES 8
+
+static struct atcphy_adt *atcphy_adt_cache[ATCPHY_ADT_MAX_INSTANCES];
+
+atcphy_dev_t *atcphy_adt_get(u32 instance)
+{
+    if (instance >= ATCPHY_ADT_MAX_INSTANCES)
+        return NULL;
+    if (!atcphy_adt_cache[instance])
+        atcphy_adt_cache[instance] = atcphy_adt_create(instance);
+    return atcphy_adt_phy(atcphy_adt_cache[instance]);
+}

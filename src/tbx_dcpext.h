@@ -1,0 +1,66 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef TBX_DCPEXT_H
+#define TBX_DCPEXT_H
+
+#include "types.h"
+#include "dcp/dptx_phy.h"
+
+/*
+ * TBX-S1c (proxy only, not reachable from a guest): bring up external pipe
+ * <pipe>'s coprocessor without touching the panel's DCP, attach the DPTX
+ * PHY backend of ATC instance <atc>, CONNECT DPTX port 0 to it, REQUEST the
+ * display, raise HPD, service the firmware's AP calls for <pump_ms>, and
+ * ask the iBoot service for HPD and mode counts.  The ATC PHY must already
+ * be in a DP mode (P_TBX_ATCPHY_SET_MODE, TBX-S1b).  One call per boot.
+ *
+ * Unlike dcp_init(), this does not initialise the full-owner PIODMA DART
+ * (dcp_init hard-codes /arm-io/dart-disp0 SID 4, the panel's) and keeps the
+ * pipe's PMGR device local instead of in dcp.c's file-scope state, so the
+ * live panel DCP is not touched.  Folding this into dcp_init() for N
+ * instances is the TBX-S1d change (DESIGN.md section 3.8).
+ */
+#define TBX_DCPEXT_RESULT_VERSION 1
+
+enum tbx_dcpext_stage {
+    TBX_DCPEXT_ST_NONE = 0,
+    TBX_DCPEXT_ST_CONFIG = 1,
+    TBX_DCPEXT_ST_POWER = 2,
+    TBX_DCPEXT_ST_DART = 3,
+    TBX_DCPEXT_ST_FW_MAP = 4,
+    TBX_DCPEXT_ST_RTKIT = 5,
+    TBX_DCPEXT_ST_AFK = 6,
+    TBX_DCPEXT_ST_PHY = 7,
+    TBX_DCPEXT_ST_ENDPOINTS = 8,
+    TBX_DCPEXT_ST_CONNECT = 9,
+    TBX_DCPEXT_ST_HPD = 10,
+    TBX_DCPEXT_ST_PUMP = 11,
+    TBX_DCPEXT_ST_DONE = 12,
+};
+
+struct tbx_dcpext_result {
+    u32 version;
+    u32 stage; /* last stage entered */
+    s32 error; /* 0, or the failing call's return at <stage> */
+    u32 pipe;
+    u32 atc_instance;
+    u32 dcp_output; /* DFP field sent in CONNECT */
+    u32 max_lanes;  /* GET_MAX_LANE_COUNT answer */
+    s32 connect_ret; /* 0 = firmware echoed the remote-port word with unk 0x100 */
+    s32 request_ret;
+    s32 hpd_ret;
+    s32 ib_hpd; /* dcp_ib_get_hpd: 1 connected, 0 not, <0 error */
+    s32 ib_timing_modes;
+    s32 ib_color_modes;
+    u32 pump_ms;
+    u32 fw_mappings_created;
+    struct dptx_phy_trace trace;
+};
+/* All fields are 32-bit: no padding, the proxyclient reads it as 23 LE words. */
+_Static_assert(sizeof(struct tbx_dcpext_result) == 23 * 4, "tbx_dcpext_result layout");
+
+#define TBX_DCPEXT_E_BUSY   (-1100) /* already ran this boot */
+#define TBX_DCPEXT_E_ARGS   (-1101)
+
+s64 tbx_dcpext_connect(u32 pipe, u32 atc, u32 pump_ms, u64 out_addr);
+
+#endif
