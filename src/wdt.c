@@ -33,6 +33,24 @@ void wdt_disable(void)
     printf("WDT disabled\n");
 }
 
+/*
+ * Arm the SoC watchdog without resetting now: after `ticks` counts of its reference clock
+ * the SoC resets, unless a later write re-programs it.  The counter runs on the 24 MHz
+ * reference clock (t8103 DT: watchdog@23d2b0000 clocks = <&clkref>, clock-frequency =
+ * 24000000), so wdt_reboot's 0x100000 is ~43.7 ms and WDT_ARM_3S below is 3 s.
+ * Same registers and write order as wdt_reboot; a later wdt_reboot simply replaces the
+ * alarm with its shorter one and restarts the count.
+ */
+void wdt_arm(u32 ticks)
+{
+    if (!wdt_base)
+        return;
+
+    write32(wdt_base + WDT_ALARM, ticks);
+    write32(wdt_base + WDT_COUNT, 0);
+    write32(wdt_base + WDT_CTL, 4);
+}
+
 void wdt_reboot(void)
 {
     if (!wdt_base)

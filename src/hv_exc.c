@@ -21,6 +21,7 @@
 #include "string.h"
 #include "uart.h"
 #include "uartproxy.h"
+#include "wdt.h"
 #include "xnuboot.h"
 #include "hv_vgic.h"
 #include "hv_vgic_diag.h"
@@ -1718,6 +1719,12 @@ static bool hv_handle_smc(struct exc_info *ctx) {
     // 0x8510B4000) and look the offset up in Build/.../FV/FVMAIN.Fv.map.
     //
     if (ctx->regs[0] == 0x84000009 || ctx->regs[0] == 0x84000008) {
+        //
+        // RST-1: bound the whole reset/off path first.  Both end in a SoC watchdog reset
+        // (hv_psci_reset_system -> reboot, hv_psci_turn_off_system -> flush_and_reboot), so
+        // any stall below (device load, USB flush) now ends in the same reset after 3 s.
+        //
+        wdt_arm(WDT_ARM_3S);
         //
         // ELR lands inside ResetSystemRuntimeDxe (it issues the SMC), which tells us
         // nothing about who asked for the reset. Walk the guest stack and print any word
