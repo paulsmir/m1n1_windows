@@ -101,7 +101,8 @@ s64 tbx_dcpext_connect(u32 pipe, u32 atc, u32 pump_ms, u64 out_addr, u32 flags);
 /*
  * TBX-S1e (proxy only), after a successful tbx_dcpext_connect in the same
  * boot: through the pipe's iBoot service read HPD and the mode lists, pick
- * the largest valid timing with width <= max_width (refresh nearest 60 Hz)
+ * the largest valid timing with width <= max_width (refresh nearest 60 Hz;
+ * bits 31:16 of max_width optionally cap the height, 0 = no cap)
  * and the first valid colour mode of <= 32 bpp, SET_POWER on, SET_MODE,
  * then scan out one solid-colour BGRA frame (memory from the top of RAM,
  * mapped at the same IOVA in the pipe's two DARTs) with SET_SURFACE.
