@@ -206,6 +206,7 @@ typedef enum {
     P_TBX_ATCPHY_SET_MODE = 0x1400,
     P_TBX_ATCPHY_DP_LINK_RATE = 0x1401,
     P_TBX_DCPEXT_CONNECT = 0x1402,
+    P_TBX_DPXBAR_ROUTE = 0x1403,
 } ProxyOp;
 
 #define S_OK     0
