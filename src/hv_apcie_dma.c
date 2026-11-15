@@ -60,7 +60,20 @@ static struct {
     u32 sid, runs, l2, rid_idx[2];
     u32 mps_root, mps_fn_before[2];
     u64 dart_regs;
+    u32 err_pre;      /* DART_ERROR before m1n1 touched the DART (EXP2498: 0x05000400) */
+    u64 err_addr_pre;
 } st;
+
+/* T8020 DART_ERROR fields (Asahi apple-dart.c): FLAG bit 31 = an error is latched (the
+ * Linux handler ignores the register while it is clear), STREAM 27:24, CODE 11:0 with
+ * named bits READ_FAULT 4, WRITE_FAULT 3, NO_PTE 2, NO_PMD 1, NO_TTBR 0; other code bits
+ * are undocumented there. */
+static void print_dart_error(const char *when, u32 err, u64 addr)
+{
+    printf("HV: APCIE DART_ERROR %s 0x%x (flag=%u stream=%u code=0x%x%s) addr 0x%lx\n", when, err,
+           (err >> 31) & 1, (err >> 24) & 0xf, err & 0xfff,
+           (err & 0xfff) & ~0x1fu ? " undocumented-bits" : "", addr);
+}
 
 struct cfg_ctx {
     u64 base;
@@ -143,6 +156,10 @@ bool hv_apcie_dma_init(u64 iova, u64 size, u32 sid)
             adt_get_reg(adt, path, "reg", 0, &st.dart_regs, NULL) < 0 || !st.dart_regs)
             return fail("DART node/reg");
     }
+    st.err_pre = read32(st.dart_regs + DART_ERROR_REG);
+    st.err_addr_pre = ((u64)read32(st.dart_regs + DART_ERROR_ADDR_HI) << 32) |
+                      read32(st.dart_regs + DART_ERROR_ADDR_LO);
+    print_dart_error("before install", st.err_pre, st.err_addr_pre);
     if (read32(st.dart_regs + DART_CONFIG) & DART_CONFIG_LOCK)
         return fail("DART locked by iBoot");
     dart_dev_t *dart = dart_init_adt(DART_NODE, 0, sid, false);
@@ -271,8 +288,10 @@ void hv_apcie_dma_stats(void)
     u64 addr = st.dart_regs ? ((u64)read32(st.dart_regs + DART_ERROR_ADDR_HI) << 32) |
                                   read32(st.dart_regs + DART_ERROR_ADDR_LO)
                             : 0;
-    printf("HV: APCIE DMA window SID %u IOVA 0x%lx+0x%lx DART_ERROR 0x%x addr 0x%lx\n", st.sid,
-           st.iova, st.size, err, addr);
+    printf("HV: APCIE DMA window SID %u IOVA 0x%lx+0x%lx DART_ERROR 0x%x addr 0x%lx%s\n", st.sid,
+           st.iova, st.size, err, addr,
+           (err == st.err_pre && addr == st.err_addr_pre) ? " (unchanged since before install)" : " (CHANGED)");
+    print_dart_error("now", err, addr);
 }
 
 #endif
