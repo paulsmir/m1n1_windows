@@ -1918,8 +1918,15 @@ class HV(Reloadable):
         if not self.p.hv_map_apcie_ecam(guest_ecam, phys_ecam, root_dev, dev_bus):
             raise RuntimeError("APCIE ECAM filter refused (no trained wireless port?)")
         self.add_tracer(irange(guest_ecam, (dev_bus + 1) << 20), "APCIE-ECAM", TraceMode.RESERVED)
-        # BAR MMIO: direct pass-through (no trap), guest bus address -> real CPU window.
-        self.map_hw(bus, cpu, self.APCIE_GUEST_BAR_SIZE)
+        # BAR MMIO: direct pass-through (the guest's stage-1 memory type applies), or with
+        # WOM1_WIFI_PCIE_BAR_TRAP=1 trap-and-forward from EL2 so every access uses m1n1's
+        # posted Device-nGnRE mapping of the PCIe window (ADT pmap-io-ranges class 0x8...).
+        if os.environ.get("WOM1_WIFI_PCIE_BAR_TRAP", "0") == "1":
+            if not self.p.hv_apcie_bar_trap(bus, cpu, self.APCIE_GUEST_BAR_SIZE):
+                raise RuntimeError("APCIE BAR trap refused")
+            self.add_tracer(irange(bus, self.APCIE_GUEST_BAR_SIZE), "APCIE-BAR", TraceMode.RESERVED)
+        else:
+            self.map_hw(bus, cpu, self.APCIE_GUEST_BAR_SIZE)
         # INTx (G3b, opt-in WOM1_WIFI_PCIE_INTX=1): port AIC line -> one level vSPI; the
         # guest number equals the AIC number (as for xHCI 857), matching PCI1 _PRT.
         if os.environ.get("WOM1_WIFI_PCIE_INTX", "0") == "1":

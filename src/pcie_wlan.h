@@ -25,5 +25,8 @@ bool hv_apcie_dma_init(u64 iova, u64 size, u32 sid);
 bool hv_apcie_dma_arm(u64 iova, u64 size, u32 sid);
 void hv_apcie_dma_on_command_write(void);
 void hv_apcie_dma_stats(void);
+bool hv_apcie_bar_trap_init(u64 guest_ipa, u64 phys, u64 size);
+struct exc_info;
+void hv_apcie_serror_diag(struct exc_info *ctx);
 
 #endif

@@ -184,6 +184,67 @@ bool hv_apcie_ecam_init(u64 guest_ipa, u64 phys_ecam, u32 root_dev, u32 dev_bus)
     return r == 0;
 }
 
+/*
+ * Guest BAR window as a trap-and-forward hook (opt-in WOM1_WIFI_PCIE_BAR_TRAP, EXP2499/
+ * EXP2500).  The ADT /defaults pmap-io-ranges marks every PCIe window posted (class
+ * 0x8xxxxxxx); m1n1's own mapping of it is Device-nGnRE (memory.c mmu_remap_ranges), as
+ * XNU's.  A direct stage-2 pass-through leaves the memory type to the guest's stage 1,
+ * which may be non-posted.  Forwarding from EL2 issues every guest access with the
+ * platform's posted type.
+ */
+static struct {
+    bool active;
+    u64 guest_ipa, phys, size;
+    u64 reads, writes;
+} bar_trap;
+
+static bool hv_apcie_bar_hook(struct exc_info *ctx, u64 addr, u64 *val, bool write, int width)
+{
+    u64 off = addr - bar_trap.guest_ipa;
+    if (!bar_trap.active || off >= bar_trap.size || width < 0 || width > 3) {
+        if (!write)
+            *val = ~0ULL;
+        return true;
+    }
+    if (write)
+        bar_trap.writes++;
+    else
+        bar_trap.reads++;
+    return hv_pa_rw(ctx, bar_trap.phys + off, val, write, width);
+}
+
+bool hv_apcie_bar_trap_init(u64 guest_ipa, u64 phys, u64 size)
+{
+    if (bar_trap.active || !maps[0].active || !size || ((guest_ipa | phys | size) & 0x3fff)) {
+        printf("HV: APCIE BAR trap refused (active=%d, ECAM filter %d, ipa 0x%lx size 0x%lx)\n",
+               bar_trap.active, maps[0].active, guest_ipa, size);
+        return false;
+    }
+    bar_trap.guest_ipa = guest_ipa;
+    bar_trap.phys = phys;
+    bar_trap.size = size;
+    bar_trap.active = true;
+    int r = hv_map_hook(guest_ipa, hv_apcie_bar_hook, size);
+    printf("HV: APCIE BAR window trap-forwarded guest 0x%lx -> phys 0x%lx size 0x%lx (EL2 posted "
+           "mapping, map_hook=%d)\n", guest_ipa, phys, size, r);
+    if (r)
+        bar_trap.active = false;
+    return r == 0;
+}
+
+/* First guest SError in a wireless build: the guest's memory type at the fault address. */
+void hv_apcie_serror_diag(struct exc_info *ctx)
+{
+    static u32 printed;
+    u64 par = 0;
+    if (printed++ >= 4)
+        return;
+    u64 far = mrs(FAR_EL2);
+    u64 pa = hv_translate(far, true, false, &par);
+    printf("HV: guest SError diag: FAR 0x%lx -> IPA 0x%lx PAR 0x%lx (ATTR 0x%lx) MAIR_EL1 0x%lx "
+           "ELR 0x%lx\n", far, pa, par, (par >> 56) & 0xff, mrs(MAIR_EL1), ctx->elr);
+}
+
 u64 hv_apcie_ecam_stats(void)
 {
     struct apcie_ecam_map *m = &maps[0];
@@ -194,6 +255,8 @@ u64 hv_apcie_ecam_stats(void)
            c->bme_masks, c->mps_clamps, m->policy.mask_bme ? "masked" : "open");
     printf("HV: APCIE ECAM drop split bridge_ext=%lu absent=%lu\n", drops_bridge_ext,
            drops_absent);
+    if (bar_trap.active)
+        printf("HV: APCIE BAR trap reads=%lu writes=%lu\n", bar_trap.reads, bar_trap.writes);
     hv_apcie_dma_stats();
     return c->drops;
 }

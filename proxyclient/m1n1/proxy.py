@@ -669,6 +669,7 @@ class M1N1Proxy(Reloadable):
     P_HV_APCIE_ECAM_STATS = 0xc41
     P_HV_APCIE_INTX = 0xc42
     P_HV_APCIE_DMA = 0xc43
+    P_HV_APCIE_BAR_TRAP = 0xc44
 
     P_FB_INIT = 0xd00
     P_FB_SHUTDOWN = 0xd01
@@ -1152,6 +1153,9 @@ class M1N1Proxy(Reloadable):
 
     def hv_apcie_intx(self, port_base, port_irq, vintid, intx_mask):
         return self.request(self.P_HV_APCIE_INTX, port_base, port_irq, vintid, intx_mask)
+
+    def hv_apcie_bar_trap(self, ipa, pa, size):
+        return self.request(self.P_HV_APCIE_BAR_TRAP, ipa, pa, size)
 
     def hv_apcie_dma(self, iova, size, sid):
         return self.request(self.P_HV_APCIE_DMA, iova, size, sid)

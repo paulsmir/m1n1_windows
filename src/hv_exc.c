@@ -2579,11 +2579,18 @@ void hv_exc_fiq(struct exc_info *ctx)
     hv_wdt_breadcrumb('f');
 }
 
+#ifdef PCIE_WLAN_DMA
+void hv_apcie_serror_diag(struct exc_info *ctx);
+#endif
+
 void hv_exc_serr(struct exc_info *ctx)
 {
     hv_wdt_breadcrumb('E');
     hv_get_context(ctx);
     hv_exc_entry();
+#ifdef PCIE_WLAN_DMA
+    hv_apcie_serror_diag(ctx);
+#endif
     hv_exc_proxy(ctx, START_EXCEPTION_LOWER, EXC_SERROR, NULL);
     hv_exc_exit(ctx);
     hv_wdt_breadcrumb('e');

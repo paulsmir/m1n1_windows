@@ -541,6 +541,11 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             reply->retval = hv_apcie_intx_init(request->args[0], request->args[1],
                                                request->args[2], request->args[3]);
             break;
+        case P_HV_APCIE_BAR_TRAP:
+            // args: guest IPA of the BAR window, CPU physical address, size
+            reply->retval = hv_apcie_bar_trap_init(request->args[0], request->args[1],
+                                                   request->args[2]);
+            break;
         case P_HV_APCIE_DMA:
             // args: window IOVA (= guest IPA), size, DART stream (SID)
             reply->retval = hv_apcie_dma_arm(request->args[0], request->args[1],
