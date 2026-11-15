@@ -90,6 +90,7 @@ hv_xhci_handoff_test
 atcphy_test
 dptx_phy_test
 tbx_dpxbar_plan_test
+tbx_coldplug_plan_test
 iodev_console_backpressure_test
 ringbuffer_test
 rtkit_deferred_test
@@ -412,6 +413,10 @@ for name in "$@"; do
         tbx_dpxbar_plan_test)
             definitions="-DTBX_DPXBAR_HOST_TEST"
             sources="$sources src/tbx_dpxbar_plan.c"
+            ;;
+        tbx_coldplug_plan_test)
+            definitions="-DTBX_COLDPLUG_HOST_TEST"
+            sources="$sources src/tbx_coldplug_plan.c"
             ;;
         dptx_phy_test)
             definitions="-DDPTX_PHY_HOST_TEST -Itests"

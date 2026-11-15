@@ -3,6 +3,9 @@
 #include "proxy.h"
 #include "tbx_atc_proxy.h"
 #include "tbx_dcpext.h"
+#ifdef TBX_COLDPLUG
+#include "tbx_coldplug.h"
+#endif
 #include "tbx_dpxbar.h"
 #include "proxy_boot_identity.h"
 #include "cpufreq.h"
@@ -753,6 +756,11 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
         case P_TBX_DCPEXT_MODES:
             reply->retval = tbx_dcpext_modes(request->args[0]);
             break;
+#ifdef TBX_COLDPLUG
+        case P_TBX_COLDPLUG_RESULT:
+            reply->retval = tbx_coldplug_result(request->args[0]);
+            break;
+#endif
 
         default:
             reply->status = S_BADCMD;
