@@ -151,6 +151,44 @@ int pcie_wlan_port_refclk(u64 port_base, u64 port_phy_base)
     return 0;
 }
 
+/* Opt-in (P_HV_WLAN_PERST_FIRST): assert the wireless PERST# before the rail is switched,
+ * as Asahi apple_pcie_setup_port does (assert PERST#, pwren, refclk, 100 ms, deassert),
+ * instead of inheriting whatever level iBoot left on the pin.  The inherited pin
+ * register and the rail key are printed either way. */
+bool pcie_wlan_perst_first;
+
+static int wlan_perst_reg(int bridge_offset, u64 *reg)
+{
+    struct adt_function2 perst;
+    u32 gpio_ph;
+    u64 gpio_base;
+    int gpio_path[8];
+    if (get_function(bridge_offset, "function-perst", &perst, 16) ||
+        node_phandle("/arm-io/gpio", &gpio_ph) || perst.phandle != gpio_ph ||
+        memcmp(perst.op, "OIPG", 4) || perst.arg[1] != 0 || perst.arg[0] >= 256 ||
+        adt_path_offset_trace(adt, "/arm-io/gpio", gpio_path) < 0 ||
+        adt_get_reg(adt, gpio_path, "reg", 0, &gpio_base, NULL))
+        return -1;
+    *reg = gpio_base + 4 * perst.arg[0];
+    return 0;
+}
+
+void pcie_wlan_perst_inherited(const char *controller_path)
+{
+    char bridge[96];
+    u64 reg;
+    snprintf(bridge, sizeof(bridge), "%s/pci-bridge0", controller_path);
+    int off = adt_path_offset(adt, bridge);
+    if (off < 0 || wlan_perst_reg(off, &reg))
+        return;
+    printf("pcie-wlan: inherited PERST# pin reg 0x%x (bit0 = level, 1 = released)%s\n",
+           read32(reg), pcie_wlan_perst_first ? "; asserting before the rail (opt-in)" : "");
+    if (pcie_wlan_perst_first) {
+        clear32(reg, BIT(0));
+        udelay(200); /* Tperst >= 100 us before power/refclk changes */
+    }
+}
+
 int pcie_wlan_perst_release(int bridge_offset)
 {
     struct adt_function2 perst;

@@ -472,8 +472,10 @@ static int pcie_init_controller(int controller, const char *path)
 
 #ifdef PCIE_WLAN_LINK
     /* Wireless module rail, if the ADT ties one to this controller (pcie_wlan.c). */
-    if (state->pcie_regs->type == APCIE_T81XX)
+    if (state->pcie_regs->type == APCIE_T81XX) {
+        pcie_wlan_perst_inherited(path);
         pcie_wlan_rail_on(path);
+    }
 #endif
 
     for (u32 port = 0; port < state->port_count; port++) {

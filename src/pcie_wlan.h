@@ -9,6 +9,8 @@
 int pcie_wlan_rail_on(const char *controller_path);
 int pcie_wlan_port_refclk(u64 port_base, u64 port_phy_base);
 int pcie_wlan_perst_release(int bridge_offset);
+extern bool pcie_wlan_perst_first;
+void pcie_wlan_perst_inherited(const char *controller_path);
 int pcie_wlan_link_start(u64 port_base, u32 port);
 /* First port whose link pcie_init trained in this boot, or -1. */
 int pcie_wlan_linked_port(void);

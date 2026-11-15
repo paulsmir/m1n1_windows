@@ -542,6 +542,11 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             reply->retval = hv_apcie_intx_init(request->args[0], request->args[1],
                                                request->args[2], request->args[3]);
             break;
+        case P_WLAN_PERST_FIRST:
+            pcie_wlan_perst_first = request->args[0] != 0;
+            printf("pcie-wlan: PERST#-first policy %d (applies at the next pcie_init)\n", pcie_wlan_perst_first);
+            reply->retval = 1;
+            break;
         case P_HV_SERROR_POLICY: {
             extern struct hv_serror_policy hv_serror_policy;
             hv_serror_policy.inject = request->args[0] != 0;
