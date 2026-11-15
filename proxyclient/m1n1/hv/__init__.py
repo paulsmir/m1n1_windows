@@ -1750,6 +1750,11 @@ class HV(Reloadable):
             # Wireless profile: m1n1 (WIFI_PCIE_LINK) powers the module and trains the
             # APCIE link now, before hv_init (which keeps a link trained in this boot) and
             # before map_pci() brings ANS up for the emulated NVMe.
+            # Opt-in WOM1_WIFI_PERST_FIRST=1: assert PERST# before the rail (Asahi
+            # apple_pcie_setup_port order; P_WLAN_PERST_FIRST, m1n1 257d408e).  EXP2513 read the
+            # inherited pin at level 0 (already asserted), so on J313 it only adds 200 us.
+            if os.environ.get("WOM1_WIFI_PERST_FIRST", "0") == "1":
+                self.p.wlan_perst_first(True)
             rc = self.p.pcie_init()
             print(f"HV: wireless profile: pcie_init rc={rc}")
             if rc != 0:
