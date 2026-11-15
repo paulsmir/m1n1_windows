@@ -93,7 +93,10 @@ endif
 # Wireless PCIe port link bring-up on T81XX APCIE (src/pcie_wlan.c); default off.
 ifeq ($(WIFI_PCIE_LINK),1)
 CFG += PCIE_WLAN_LINK
-OBJECTS_WLAN := pcie_wlan.o apcie_ecam_policy.o hv_apcie_ecam.o
+OBJECTS_WLAN := pcie_wlan.o apcie_ecam_policy.o hv_apcie_ecam.o pcie_shutdown_policy.o
+# ANS guard: refuse pcie_shutdown while ANS storage is live (wireless builds only, so the
+# default build stays bit-identical to the bench image)
+CFLAGS += -DPCIE_SHUTDOWN_ANS_GUARD=1
 endif
 ifeq ($(HV_HIDE_PMU),1)
 CFG += HV_HIDE_PMU
@@ -406,7 +409,6 @@ OBJECTS := \
 	nvme.o ans_queue.o \
 	payload.o \
 	pcie.o \
-	pcie_shutdown_policy.o \
 	pmgr.o \
 	proxy.o \
 	proxy_boot_identity.o \

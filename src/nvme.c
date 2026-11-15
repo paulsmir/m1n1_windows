@@ -565,10 +565,12 @@ bool nvme_direct_is_released(void)
     return nvme_direct_released;
 }
 
+#ifdef PCIE_SHUTDOWN_ANS_GUARD
 bool nvme_storage_active(void)
 {
     return nvme_initialized || nvme_backend_present || nvme_direct_released;
 }
+#endif
 
 void nvme_ensure_shutdown(void)
 {

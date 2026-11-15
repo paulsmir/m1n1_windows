@@ -6,8 +6,10 @@
 #ifdef PCIE_WLAN_LINK
 #include "pcie_wlan.h"
 #endif
+#ifdef PCIE_SHUTDOWN_ANS_GUARD
 #include "nvme.h"
 #include "pcie_shutdown_policy.h"
+#endif
 #include "pmgr.h"
 #include "string.h"
 #include "tunables.h"
@@ -769,6 +771,7 @@ int pcie_shutdown(void)
     if (!pcie_initialized)
         return 0;
 
+#ifdef PCIE_SHUTDOWN_ANS_GUARD
     if (pcie_shutdown_decide(nvme_storage_active()) == PCIE_SHUTDOWN_REFUSE_STORAGE_ACTIVE) {
         static bool warned;
         if (!warned) {
@@ -777,6 +780,7 @@ int pcie_shutdown(void)
         }
         return -1;
     }
+#endif
 
     for (u32 controller = 0; controller < NUM_CONTROLLERS; controller++) {
         struct state *state = &controllers[controller];
@@ -785,8 +789,10 @@ int pcie_shutdown(void)
             continue;
 
         for (u32 port = 0; port < state->port_count; port++) {
+#ifdef PCIE_SHUTDOWN_ANS_GUARD
             if (!pcie_shutdown_port_present(state->port_base[port]))
                 continue;
+#endif
             if (state->pcie_regs->type == APCIE_T602X)
                 clear32(state->port_base[port] + APCIE_T602X_PORT_RESET, APCIE_PORT_RESET_DIS);
             else
