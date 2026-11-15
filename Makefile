@@ -103,6 +103,13 @@ CFG += AGX_GUEST_VMID1
 CFLAGS += -DAGX_GUEST_VMID1=1
 endif
 
+# CPPC_CAPACITY_SCALE: _CPC performance on a per-core capacity scale instead
+# of MHz (src/cppc_scale.h).  Must be paired with the matching Mu DSDT
+# (handoff cppc-scale); off by default so the default image is unchanged.
+ifeq ($(CPPC_CAPACITY_SCALE),1)
+CFLAGS += -DCPPC_CAPACITY_SCALE=1
+endif
+
 # S2: scanout broker ABI V3 (two DCP layers per commit).  Off by default:
 # without it the broker is byte-identical V1/V2.
 ifeq ($(AGX_SCANOUT_TWO_LAYERS),1)

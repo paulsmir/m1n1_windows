@@ -33,6 +33,7 @@ dcp_iomfb_properties_test
 dcp_iomfb_present_test
 dcp_iomfb_resources_test
 cpufreq_state_test
+cppc_scale_test
 hv_autonomous_manifest_test
 hv_bootstrap_manifest_test
 hv_bootstrap_test
@@ -208,6 +209,8 @@ for name in "$@"; do
             ;;
         cpufreq_state_test)
             sources="$sources src/cpufreq_state.c"
+            ;;
+        cppc_scale_test)
             ;;
         rtkit_endpoint_map_test)
             sources="$sources src/rtkit_endpoint_map.c"

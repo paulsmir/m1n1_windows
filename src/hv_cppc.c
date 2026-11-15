@@ -31,6 +31,17 @@
 #include "soc.h"
 #include "utils.h"
 
+#ifdef CPPC_CAPACITY_SCALE
+/* _CPC performance on a capacity scale (cppc_scale.h): the DSDT carries
+ * perf = MHz * capacity / 1024 per cluster and the desired value is converted
+ * back to cluster MHz here.  Capacities are the Asahi t8103.dtsi
+ * capacity-dmips-mhz values (Icestorm 714, Firestorm 1024); the Mu DSDT
+ * numbers must come from the same table (handoff cppc-scale). */
+#include "cppc_scale.h"
+#define CPPC_CAPACITY_REF 1024
+static const u32 cluster_capacity[2] = {714, 1024};
+#endif
+
 #define CPPC_CPUS     8
 #define CPPC_STRIDE   0x40
 #define REG_DESIRED   0x00
@@ -108,6 +119,9 @@ static void cluster_update(int index)
     if (!want)
         return;
 
+#ifdef CPPC_CAPACITY_SCALE
+    want = cppc_scale_mhz_from_perf(want, cluster_capacity[index], CPPC_CAPACITY_REF);
+#endif
     int ps = pstate_for(c, want);
     if (ps == c->pstate)
         return;
@@ -267,5 +281,13 @@ bool hv_cppc_map(void)
     printf("HV CPPC: _CPC page at 0x%lx, counters at 0x%lx (E P1-5 600-2064 MHz, P P1-12 600-2988 MHz, "
            "DRAMCFG fast >= %u MHz)\n",
            (u64)HV_CPPC_BASE, (u64)HV_CPPC_COUNTERS_BASE, dram_fast_mhz);
+#ifdef CPPC_CAPACITY_SCALE
+    for (int k = 0; k < 2; k++)
+        printf("HV CPPC: capacity scale cluster %d capacity %u/%u perf %u..%u = %u..%u MHz\n", k,
+               cluster_capacity[k], CPPC_CAPACITY_REF,
+               cppc_scale_perf_from_mhz(clusters[k].mhz[1], cluster_capacity[k], CPPC_CAPACITY_REF),
+               cppc_scale_perf_from_mhz(nominal_mhz(&clusters[k]), cluster_capacity[k], CPPC_CAPACITY_REF),
+               clusters[k].mhz[1], nominal_mhz(&clusters[k]));
+#endif
     return true;
 }
