@@ -46,6 +46,8 @@ static u64 guest_fb_size;
 static u32 guest_fb_width;
 static u32 guest_fb_height;
 static u32 guest_fb_stride;
+/* A1: its physical base, for the guest-surface diagnostic samples. */
+static u64 guest_fb_pa;
 bool has_dcp;
 bool display_is_external;
 bool display_is_dptx;
@@ -1019,30 +1021,43 @@ display_scanout_release_surface(enum display_release_reason reason,
     return kind;
 }
 
+static bool display_scanout_quiesce_present(const struct display_release_surface *surface,
+                                            u64 *cookie);
+
 /* Broker RELEASE (guest-initiated; the only caller is the EL2 scanout
  * service). */
 bool display_scanout_quiesce_begin(u64 *cookie)
 {
     struct display_release_surface surface;
+
+    if (!cookie || scanout_swap_active || !display_scanout_ready() ||
+        display_scanout_release_surface(DISPLAY_RELEASE_GUEST, &surface) ==
+            DISPLAY_RELEASE_SURFACE_NONE)
+        return false;
+    return display_scanout_quiesce_present(&surface, cookie);
+}
+
+/* The one-slot release swap of `surface` (full panel), completed by
+ * display_scanout_quiesce_poll. */
+static bool display_scanout_quiesce_present(const struct display_release_surface *surface,
+                                            u64 *cookie)
+{
     dcp_layer_t layer;
     dcp_rect_t source;
     dcp_rect_t target;
 
-    if (!cookie || scanout_swap_active || !display_scanout_ready() ||
-        display_scanout_release_surface(DISPLAY_RELEASE_GUEST, &surface) ==
-            DISPLAY_RELEASE_SURFACE_NONE ||
-        !display_scanout_build_layer(surface.iova, surface.width,
-                                     surface.height, surface.stride, false,
+    if (!display_scanout_build_layer(surface->iova, surface->width,
+                                     surface->height, surface->stride, false,
                                      NULL, &layer, &source, &target))
         return false;
     if (dcp_iomfb_owner_active(dcp)) {
         int owner_swap_id = dcp_iomfb_owner_present(
-            dcp, surface.iova, surface.width, surface.height, surface.stride,
+            dcp, surface->iova, surface->width, surface->height, surface->stride,
             DCP_IOMFB_FORMAT_BGRA, NULL);
         if (owner_swap_id <= 0)
             return false;
         scanout_owner_swap_id = (u32)owner_swap_id;
-        scanout_owner_surface_iova = surface.iova;
+        scanout_owner_surface_iova = surface->iova;
         scanout_swap_active = true;
         scanout_quiescing = true;
         if (++scanout_cookie == 0)
@@ -1118,6 +1133,79 @@ bool display_scanout_quiesce_slot1_begin(u64 *cookie)
                         cur_boot_args.video.height},
         .surface_id = 3};
     return display_scanout_owner_slots_begin(layers, 1u << 1, true, cookie);
+}
+
+/* A1 emergency hand-back (bugcheck display; the only caller is the EL2
+ * scanout service once the broker doorbell was rung).  The release surface
+ * of a guest RELEASE (display_release_select_surface(DISPLAY_RELEASE_GUEST)),
+ * in slot 0, with slot 1 removed in the same swap when remove_slot1.  A swap
+ * the IOMFB owner still expects (an in-flight swap the service gave up on)
+ * is abandoned first, so its late latch is ignored.  Completion via
+ * display_scanout_quiesce_poll.  No release receipt line: the service
+ * prints one emergency line. */
+bool display_scanout_emergency_begin(bool remove_slot1, u64 *cookie,
+                                     struct display_release_surface *surface,
+                                     enum display_release_surface_kind *kind,
+                                     u32 *swap_id)
+{
+    const struct display_release_surface guest = {
+        .iova = guest_fb_dva, .width = guest_fb_width,
+        .height = guest_fb_height, .stride = guest_fb_stride,
+    };
+    const struct display_release_surface own = {
+        .iova = fb_dva, .width = cur_boot_args.video.width,
+        .height = cur_boot_args.video.height,
+        .stride = cur_boot_args.video.stride,
+    };
+    bool owner;
+
+    if (!cookie || !surface || !kind || !swap_id || !display_scanout_ready())
+        return false;
+    *swap_id = 0;
+    *kind = display_release_select_surface(DISPLAY_RELEASE_GUEST, &guest, &own,
+                                           surface);
+    if (*kind == DISPLAY_RELEASE_SURFACE_NONE)
+        return false;
+    owner = dcp_iomfb_owner_active(dcp);
+    if (!owner && scanout_swap_active)
+        return false; /* an iBoot swap cannot be abandoned */
+    if (owner && dcp->iomfb_expected_swap_id)
+        dcp_iomfb_owner_abandon_swap(dcp, dcp->iomfb_expected_swap_id);
+    scanout_swap_active = false;
+    scanout_quiescing = false;
+    if (owner && remove_slot1) {
+        struct dcp_iomfb_present_layer layers[DCP_IOMFB_J313_LAYERS];
+
+        memset(layers, 0, sizeof(layers));
+        layers[0] = (struct dcp_iomfb_present_layer){
+            .iova = surface->iova, .width = surface->width,
+            .height = surface->height, .stride = surface->stride,
+            .dcp_format = DCP_IOMFB_FORMAT_BGRA,
+            .source = {0, 0, surface->width, surface->height},
+            .destination = {0, 0, cur_boot_args.video.width,
+                            cur_boot_args.video.height},
+            .surface_id = 3};
+        if (!display_scanout_owner_slots_begin(layers, 1u << 1, true, cookie))
+            return false;
+    } else if (!display_scanout_quiesce_present(surface, cookie)) {
+        return false;
+    }
+    *swap_id = owner ? scanout_owner_swap_id : 0;
+    return true;
+}
+
+bool display_guest_surface_info(u64 *pa, u32 *width, u32 *height, u32 *stride)
+{
+    if (!pa || !width || !height || !stride || !guest_fb_dva || !guest_fb_pa ||
+        !guest_fb_width || !guest_fb_height ||
+        (u64)guest_fb_stride < (u64)guest_fb_width * 4 ||
+        (u64)guest_fb_stride * guest_fb_height > guest_fb_size)
+        return false;
+    *pa = guest_fb_pa;
+    *width = guest_fb_width;
+    *height = guest_fb_height;
+    *stride = guest_fb_stride;
+    return true;
 }
 
 int display_scanout_quiesce_poll(u64 cookie)
@@ -1196,6 +1284,7 @@ int display_prepare_guest_surface(u64 base, u64 size, u32 width, u32 height, u32
         guest_fb_width = width;
         guest_fb_height = height;
         guest_fb_stride = stride;
+        guest_fb_pa = base;
         printf("display: IOMFB guest surface latched PA=%#lx DVA=%#lx size=%#lx %ux%u stride=%u\n",
                base, new_dva, size, width, height, stride);
         return 1;
@@ -1225,6 +1314,7 @@ int display_prepare_guest_surface(u64 base, u64 size, u32 width, u32 height, u32
     guest_fb_width = width;
     guest_fb_height = height;
     guest_fb_stride = stride;
+    guest_fb_pa = base;
 
     printf("display: guest surface active PA=%#lx DVA=%#lx size=%#lx %ux%u stride=%u\n",
            base, new_dva, size, width, height, stride);

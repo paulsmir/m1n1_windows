@@ -32,6 +32,21 @@ enum hv_agx_scanout_async_result {
     HV_AGX_SCANOUT_ASYNC_FAILED,
 };
 
+/* A1: the surface the emergency hand-back presented. */
+enum hv_agx_scanout_emergency_kind {
+    HV_AGX_SCANOUT_EMERGENCY_SURFACE_NONE = 0,
+    HV_AGX_SCANOUT_EMERGENCY_SURFACE_OWN,
+    HV_AGX_SCANOUT_EMERGENCY_SURFACE_GUEST,
+};
+
+struct hv_agx_scanout_emergency_surface {
+    enum hv_agx_scanout_emergency_kind kind;
+    uint64_t iova;
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride;
+};
+
 enum hv_agx_scanout_latch_result {
     HV_AGX_SCANOUT_LATCH_PENDING = 0,
     HV_AGX_SCANOUT_LATCHED,
@@ -93,6 +108,20 @@ struct hv_agx_scanout_platform_ops {
      * swap_id (deadline or latch-poll error): the platform stops expecting
      * it so the next swap may start, and ignores its late latch. */
     void (*present_latch_abandon)(void *opaque, uint32_t swap_id);
+    /* A1 emergency hand-back (broker CAP_EMERGENCY_SURFACE), optional.
+     * emergency_begin presents the guest-release surface (slot 1 removed in
+     * the same swap when remove_slot1), first abandoning any swap still
+     * expected by the platform; it fills *surface and *swap_id.  Its latch
+     * is polled with quiesce_poll(cookie) and abandoned with
+     * present_latch_abandon(swap_id) at the deadline.  emergency_report is
+     * called once with the terminal status.  now_us times the latch. */
+    bool (*emergency_begin)(void *opaque, bool remove_slot1, uint64_t *cookie,
+                            struct hv_agx_scanout_emergency_surface *surface,
+                            uint32_t *swap_id);
+    void (*emergency_report)(void *opaque, uint32_t status,
+                             const struct hv_agx_scanout_emergency_surface *surface,
+                             uint32_t swap_id, uint32_t latch_us);
+    uint64_t (*now_us)(void *opaque);
 };
 
 enum hv_agx_scanout_service_state {
@@ -113,6 +142,9 @@ enum hv_agx_scanout_service_state {
     HV_AGX_SCANOUT_SERVICE_UNMAP_DCP,
     HV_AGX_SCANOUT_SERVICE_UNMAP_DISPLAY,
     HV_AGX_SCANOUT_SERVICE_COMPLETE_RELEASE,
+    /* A1: the emergency swap is submitted / terminal (nothing runs again). */
+    HV_AGX_SCANOUT_SERVICE_EMERGENCY_POLL,
+    HV_AGX_SCANOUT_SERVICE_EMERGENCY,
 };
 
 enum hv_agx_scanout_service_step_result {
@@ -148,6 +180,15 @@ struct hv_agx_scanout_service {
     uint64_t swap_submit_ms;
     uint64_t latch_deadline_expiries;
     uint64_t latch_poll_errors;
+    /* REGISTER_POOL requests taken (A1 diagnostic: first-register sample). */
+    uint64_t register_requests_taken;
+    /* A1 emergency hand-back. */
+    bool emergency_armed;
+    uint64_t emergency_start_ms;
+    uint64_t emergency_submit_ms;
+    uint64_t emergency_submit_us;
+    uint32_t emergency_swap_id;
+    struct hv_agx_scanout_emergency_surface emergency_surface;
 };
 
 void hv_agx_scanout_service_init(struct hv_agx_scanout_service *service,
@@ -167,6 +208,18 @@ bool hv_agx_scanout_pixel_stats(const void *pixels, uint32_t width,
                                  uint32_t height, uint32_t stride,
                                  uint64_t bytes,
                                  struct hv_agx_scanout_pixel_stats *stats);
+/* A1 diagnostic: FNV-1a over the 32-bit pixels of every row_step-th row and
+ * the number of those pixels whose colour bytes (alpha ignored) are not all
+ * zero.  Read-only. */
+struct hv_agx_scanout_surface_digest {
+    uint64_t hash;
+    uint64_t nonblack;
+    uint32_t rows;
+};
+bool hv_agx_scanout_surface_digest(const void *pixels, uint32_t width,
+                                   uint32_t height, uint32_t stride,
+                                   uint32_t row_step,
+                                   struct hv_agx_scanout_surface_digest *digest);
 enum hv_agx_scanout_service_step_result
 hv_agx_scanout_service_step(struct hv_agx_scanout_service *service,
                             struct hv_agx_scanout_broker *broker);

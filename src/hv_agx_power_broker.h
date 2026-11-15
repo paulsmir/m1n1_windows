@@ -88,6 +88,8 @@ bool hv_agx_power_broker_mmio(struct hv_agx_power_broker *broker, uint64_t offse
 const struct hv_agx_power_ops *hv_agx_power_j313_ops(void);
 bool hv_agx_g2_resources_map(void);
 void hv_agx_scanout_service_run_once(void);
+/* A1 diagnostic print on the PSCI SYSTEM_RESET/OFF path (guest surface). */
+void hv_agx_scanout_reset_report(void);
 /* RQ-2: copies struct display_scanout_recovery_status (size must match). */
 bool hv_agx_scanout_recovery_status(void *destination, uint64_t size);
 

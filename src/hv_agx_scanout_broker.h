@@ -38,6 +38,29 @@
  * V3 offset (>= 0xa8) refuses access exactly as before V3 existed.
  */
 #define HV_AGX_SCANOUT_CAP_TWO_LAYERS (1u << 9)
+/*
+ * A1 (bugcheck display): REG_EMERGENCY is decoded only while this bit is
+ * advertised; without it 0x1c refuses access exactly as before.  A u32 write
+ * of HV_AGX_SCANOUT_EMERGENCY_MAGIC requests the emergency hand-back in any
+ * broker state, with no sequence number: the scanout service lets an
+ * in-flight swap latch (or abandons it at the latch deadline), presents the
+ * registered guest surface (m1n1's own frame buffer when none is
+ * registered), waits for that latch under the same deadline and then stays
+ * terminal: every later command except QUERY is refused BUSY.  The pool is
+ * never unmapped.  A u32 read returns HV_AGX_SCANOUT_EMERGENCY_*.
+ */
+#define HV_AGX_SCANOUT_CAP_EMERGENCY_SURFACE (1u << 10)
+#define HV_AGX_SCANOUT_EMERGENCY_MAGIC UINT32_C(0x4B484342) /* "BCHK" */
+#define HV_AGX_SCANOUT_EMERGENCY_IDLE 0u
+#define HV_AGX_SCANOUT_EMERGENCY_REQUESTED 1u
+#define HV_AGX_SCANOUT_EMERGENCY_LATCHED_GUEST 2u
+#define HV_AGX_SCANOUT_EMERGENCY_LATCHED_OWN 3u
+/* 0x80 | cause: terminal failure. */
+#define HV_AGX_SCANOUT_EMERGENCY_FAILED 0x80u
+#define HV_AGX_SCANOUT_EMERGENCY_CAUSE_NO_OPS 1u        /* backend lacks the ops */
+#define HV_AGX_SCANOUT_EMERGENCY_CAUSE_BEGIN 2u         /* no surface or swap refused */
+#define HV_AGX_SCANOUT_EMERGENCY_CAUSE_LATCH_FAILED 3u  /* latch poll error */
+#define HV_AGX_SCANOUT_EMERGENCY_CAUSE_LATCH_TIMEOUT 4u /* no latch within the deadline */
 
 #define HV_AGX_SCANOUT_J313_WIDTH 2560u
 #define HV_AGX_SCANOUT_J313_HEIGHT 1600u
@@ -80,6 +103,8 @@ enum hv_agx_scanout_register {
     HV_AGX_SCANOUT_REG_RESULT = 0x10,
     HV_AGX_SCANOUT_REG_IRQ_STATUS = 0x14,
     HV_AGX_SCANOUT_REG_IRQ_ENABLE = 0x18,
+    /* u32 rw, CAP_EMERGENCY_SURFACE only (see above). */
+    HV_AGX_SCANOUT_REG_EMERGENCY = 0x1c,
     HV_AGX_SCANOUT_REG_RECEIPT_SEQUENCE = 0x20,
     HV_AGX_SCANOUT_REG_APPLIED_SEQUENCE = 0x28,
     HV_AGX_SCANOUT_REG_LATCHED_SEQUENCE = 0x30,
@@ -298,6 +323,9 @@ struct hv_agx_scanout_broker {
     uint64_t latch_rollback_applied_sequence;
     uint64_t latch_rollback_active_offset;
     uint64_t latch_rollback_active_offset_1;
+    /* A1: HV_AGX_SCANOUT_EMERGENCY_*; written by the doorbell (IDLE ->
+     * REQUESTED) and by the scanout service (REQUESTED -> terminal). */
+    uint32_t emergency_status;
 };
 
 void hv_agx_scanout_broker_init(struct hv_agx_scanout_broker *broker);
@@ -311,6 +339,9 @@ void hv_agx_scanout_broker_init_v2(struct hv_agx_scanout_broker *broker,
 /* V3: advertises CAP_TWO_LAYERS.  Only on a V2 broker with the latch
  * capabilities and before any pool is registered; false otherwise. */
 bool hv_agx_scanout_broker_enable_two_layers(struct hv_agx_scanout_broker *broker);
+/* A1: advertises CAP_EMERGENCY_SURFACE.  Only before any pool is
+ * registered; false otherwise. */
+bool hv_agx_scanout_broker_enable_emergency(struct hv_agx_scanout_broker *broker);
 bool hv_agx_scanout_broker_mmio(struct hv_agx_scanout_broker *broker, uint64_t offset,
                                 uint64_t *value, bool write, unsigned width);
 bool hv_agx_scanout_broker_take_pending(struct hv_agx_scanout_broker *broker,

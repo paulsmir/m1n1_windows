@@ -837,6 +837,56 @@ static enum hv_agx_scanout_async_result scanout_quiesce_poll(void *opaque,
                                     : HV_AGX_SCANOUT_ASYNC_FAILED;
 }
 
+/* A1 emergency hand-back (broker CAP_EMERGENCY_SURFACE). */
+static bool scanout_emergency_begin(void *opaque, bool remove_slot1,
+                                    uint64_t *cookie,
+                                    struct hv_agx_scanout_emergency_surface *surface,
+                                    uint32_t *swap_id)
+{
+    struct display_release_surface chosen;
+    enum display_release_surface_kind kind = DISPLAY_RELEASE_SURFACE_NONE;
+    u32 id = 0;
+    bool ok;
+
+    (void)opaque;
+    memset(&chosen, 0, sizeof(chosen));
+    ok = display_scanout_emergency_begin(remove_slot1, cookie, &chosen, &kind, &id);
+    surface->kind = kind == DISPLAY_RELEASE_SURFACE_GUEST
+                        ? HV_AGX_SCANOUT_EMERGENCY_SURFACE_GUEST
+                        : kind == DISPLAY_RELEASE_SURFACE_OWN
+                              ? HV_AGX_SCANOUT_EMERGENCY_SURFACE_OWN
+                              : HV_AGX_SCANOUT_EMERGENCY_SURFACE_NONE;
+    surface->iova = chosen.iova;
+    surface->width = chosen.width;
+    surface->height = chosen.height;
+    surface->stride = chosen.stride;
+    *swap_id = id;
+    return ok;
+}
+
+static void scanout_emergency_report(void *opaque, uint32_t status,
+                                     const struct hv_agx_scanout_emergency_surface *surface,
+                                     uint32_t swap_id, uint32_t latch_us)
+{
+    (void)opaque;
+    if (status == HV_AGX_SCANOUT_EMERGENCY_LATCHED_GUEST ||
+        status == HV_AGX_SCANOUT_EMERGENCY_LATCHED_OWN)
+        printf("scanout: emergency -> %s dva=%#lx %ux%u stride=%u swap=%u latch_us=%u\n",
+               status == HV_AGX_SCANOUT_EMERGENCY_LATCHED_GUEST ? "guest" : "own",
+               surface->iova, surface->width, surface->height, surface->stride,
+               swap_id, latch_us);
+    else
+        printf("scanout: emergency failed status=%#x dva=%#lx %ux%u stride=%u swap=%u latch_us=%u\n",
+               status, surface->iova, surface->width, surface->height,
+               surface->stride, swap_id, latch_us);
+}
+
+static uint64_t scanout_now_us(void *opaque)
+{
+    (void)opaque;
+    return ticks_to_usecs(get_ticks());
+}
+
 static const struct hv_agx_scanout_platform_ops scanout_ops = {
     .translate = scanout_translate,
     .is_ram = scanout_is_ram,
@@ -865,7 +915,80 @@ static const struct hv_agx_scanout_platform_ops scanout_ops = {
     .present_layers_begin = scanout_present_layers_begin,
     .quiesce_slot1_begin = scanout_quiesce_slot1_begin,
     .present_latch_abandon = scanout_present_latch_abandon,
+    .emergency_begin = scanout_emergency_begin,
+    .emergency_report = scanout_emergency_report,
+    .now_us = scanout_now_us,
 };
+
+/* A1 diagnostic, print-only: digest of the registered guest surface (the GOP
+ * frame buffer) at the first REGISTER_POOL and at PSCI SYSTEM_RESET/OFF, so a
+ * bugcheck that draws into that (unscanned) surface shows as changed=1.  Full
+ * pass over every row: 2560x1600x4 = 16 MiB, one FNV multiply per pixel plus
+ * a cache clean+invalidate first (the guest may write it through a
+ * non-cacheable mapping, and the first sample left our lines in the cache). */
+static struct {
+    bool taken;
+    uint64_t hash;
+    uint64_t nonblack;
+} guest_surface_baseline;
+
+static bool scanout_guest_surface_sample(struct hv_agx_scanout_surface_digest *digest,
+                                         uint32_t *elapsed_us)
+{
+    u64 pa, size, start;
+    u32 width, height, stride;
+
+    if (!display_guest_surface_info(&pa, &width, &height, &stride))
+        return false;
+    size = (u64)stride * height;
+    if (size < (u64)stride || pa < cur_boot_args.phys_base ||
+        size > cur_boot_args.mem_size ||
+        pa - cur_boot_args.phys_base > cur_boot_args.mem_size - size)
+        return false;
+    start = get_ticks();
+    dc_civac_range((void *)(uintptr_t)pa, size);
+    if (!hv_agx_scanout_surface_digest((const void *)(uintptr_t)pa, width, height,
+                                       stride, 1, digest))
+        return false;
+    *elapsed_us = (uint32_t)ticks_to_usecs(get_ticks() - start);
+    return true;
+}
+
+static void scanout_guest_surface_register_sample(void)
+{
+    struct hv_agx_scanout_surface_digest digest;
+    uint32_t us = 0;
+
+    guest_surface_baseline.taken = true;
+    if (!scanout_guest_surface_sample(&digest, &us)) {
+        printf("scanout: guest-surface register stats unavailable\n");
+        return;
+    }
+    guest_surface_baseline.hash = digest.hash;
+    guest_surface_baseline.nonblack = digest.nonblack;
+    printf("scanout: guest-surface register stats nonblack=%lu hash=%016lx rows=%u us=%u\n",
+           digest.nonblack, digest.hash, digest.rows, us);
+}
+
+/* PSCI SYSTEM_RESET/OFF (hv_exc.c), after the RST-1 watchdog is armed.  RAM
+ * reads only, no device access, no lock. */
+void hv_agx_scanout_reset_report(void)
+{
+    struct hv_agx_scanout_surface_digest digest;
+    uint32_t us = 0;
+
+    if (!resources_mapped)
+        return;
+    if (!scanout_guest_surface_sample(&digest, &us)) {
+        printf("scanout: guest-surface reset stats unavailable\n");
+        return;
+    }
+    printf("scanout: guest-surface reset stats changed=%d nonblack=%u hash=%016lx "
+           "base_hash=%016lx base_nonblack=%lu us=%u\n",
+           guest_surface_baseline.taken ? (digest.hash != guest_surface_baseline.hash) : -1,
+           (uint32_t)digest.nonblack, digest.hash, guest_surface_baseline.hash,
+           guest_surface_baseline.nonblack, us);
+}
 
 static u32 ov5_beacon[12];
 
@@ -1057,9 +1180,11 @@ bool hv_agx_g2_resources_map(void)
         if (hv_agx_scanout_broker_enable_two_layers(&scanout_broker))
             printf("HV: AGX scanout CAP_TWO_LAYERS (ABI V3) advertised\n");
 #endif
+        (void)hv_agx_scanout_broker_enable_emergency(&scanout_broker);
     } else {
         hv_agx_scanout_broker_init(&scanout_broker);
         printf("HV: AGX scanout stays ABI v1 without a proven latch source\n");
+        (void)hv_agx_scanout_broker_enable_emergency(&scanout_broker);
     }
     scanout_pool_follow_reserve();
     config_snapshot_valid = hv_agx_config_snapshot_from_adt(adt, &config_snapshot);
@@ -1147,5 +1272,9 @@ void hv_agx_scanout_service_run_once(void)
             HV_AGX_SCANOUT_GUEST_VINTID,
             hv_vgic3_get_priority(HV_AGX_SCANOUT_GUEST_VINTID), false, true,
             false, 0);
+    /* A1 diagnostic: once, outside broker_lock and after the injection (a
+     * 16 MiB read, about 10-20 ms of this tick). */
+    if (!guest_surface_baseline.taken && scanout_service.register_requests_taken)
+        scanout_guest_surface_register_sample();
     spin_unlock(&service_lock);
 }

@@ -43,6 +43,33 @@ bool hv_agx_scanout_pixel_stats(const void *pixels, uint32_t width,
     return true;
 }
 
+bool hv_agx_scanout_surface_digest(const void *pixels, uint32_t width,
+                                   uint32_t height, uint32_t stride,
+                                   uint32_t row_step,
+                                   struct hv_agx_scanout_surface_digest *digest)
+{
+    const uint8_t *base = pixels;
+
+    if (!base || !digest || !width || !height || !row_step ||
+        width > UINT32_MAX / 4u || stride < width * 4u || (stride & 3u))
+        return false;
+    memset(digest, 0, sizeof(*digest));
+    digest->hash = UINT64_C(0xcbf29ce484222325);
+    for (uint32_t y = 0; y < height; y += row_step) {
+        const uint32_t *row = (const uint32_t *)(base + (uint64_t)y * stride);
+        for (uint32_t x = 0; x < width; ++x) {
+            uint32_t value = row[x];
+            digest->nonblack += (value & UINT32_C(0x00ffffff)) != 0;
+            digest->hash ^= value;
+            digest->hash *= UINT64_C(0x100000001b3);
+        }
+        digest->rows++;
+        if (height - y <= row_step)
+            break;
+    }
+    return true;
+}
+
 bool hv_agx_scanout_fill_bgra_stripes(void *pixels, uint32_t width,
                                       uint32_t height, uint32_t stride,
                                       uint64_t bytes)
@@ -128,6 +155,7 @@ take_request(struct hv_agx_scanout_service *service,
 
     switch (service->request.Command) {
     case HV_AGX_SCANOUT_CMD_REGISTER_POOL:
+        service->register_requests_taken++;
         service->validated_bytes = 0;
         service->pool_pa = 0;
         service->pool_iova = 0;
@@ -429,6 +457,162 @@ static void unmap_release_chunk(struct hv_agx_scanout_service *service,
     service->unmapped_bytes[dart] += size;
 }
 
+/* ---- A1 emergency hand-back ---- */
+
+static bool emergency_expired(const struct hv_agx_scanout_service *service,
+                              uint64_t since_ms)
+{
+    uint64_t now;
+
+    if (!service->ops || !service->ops->now_ms)
+        return false;
+    now = service->ops->now_ms(service->opaque);
+    return now >= since_ms &&
+           now - since_ms >= HV_AGX_SCANOUT_SERVICE_LATCH_DEADLINE_MS;
+}
+
+static uint64_t emergency_now_us(const struct hv_agx_scanout_service *service)
+{
+    if (service->ops && service->ops->now_us)
+        return service->ops->now_us(service->opaque);
+    if (service->ops && service->ops->now_ms)
+        return service->ops->now_ms(service->opaque) * UINT64_C(1000);
+    return 0;
+}
+
+/* Terminal: the broker refuses every command but QUERY from the doorbell on,
+ * the pool stays mapped and the service never steps again. */
+static enum hv_agx_scanout_service_step_result
+emergency_finish(struct hv_agx_scanout_service *service,
+                 struct hv_agx_scanout_broker *broker, uint32_t status)
+{
+    uint64_t elapsed = 0;
+
+    if (service->state == HV_AGX_SCANOUT_SERVICE_EMERGENCY_POLL) {
+        uint64_t now = emergency_now_us(service);
+
+        if (now >= service->emergency_submit_us)
+            elapsed = now - service->emergency_submit_us;
+        if (elapsed > UINT32_MAX)
+            elapsed = UINT32_MAX;
+    }
+    broker->emergency_status = status;
+    service->state = HV_AGX_SCANOUT_SERVICE_EMERGENCY;
+    service->latch_deadline_armed = false;
+    if (service->ops && service->ops->emergency_report)
+        service->ops->emergency_report(service->opaque, status,
+                                       &service->emergency_surface,
+                                       service->emergency_swap_id,
+                                       (uint32_t)elapsed);
+    return HV_AGX_SCANOUT_SERVICE_PROGRESSED;
+}
+
+static enum hv_agx_scanout_service_step_result
+emergency_begin(struct hv_agx_scanout_service *service,
+                struct hv_agx_scanout_broker *broker)
+{
+    const struct hv_agx_scanout_platform_ops *ops = service->ops;
+
+    memset(&service->emergency_surface, 0, sizeof(service->emergency_surface));
+    service->emergency_swap_id = 0;
+    if (!ops || !ops->emergency_begin || !ops->quiesce_poll)
+        return emergency_finish(service, broker,
+                                HV_AGX_SCANOUT_EMERGENCY_FAILED |
+                                    HV_AGX_SCANOUT_EMERGENCY_CAUSE_NO_OPS);
+    if (!ops->emergency_begin(service->opaque, broker->slot1_latched,
+                              &service->async_cookie,
+                              &service->emergency_surface,
+                              &service->emergency_swap_id) ||
+        service->emergency_surface.kind == HV_AGX_SCANOUT_EMERGENCY_SURFACE_NONE)
+        return emergency_finish(service, broker,
+                                HV_AGX_SCANOUT_EMERGENCY_FAILED |
+                                    HV_AGX_SCANOUT_EMERGENCY_CAUSE_BEGIN);
+    service->emergency_submit_ms = ops->now_ms ? ops->now_ms(service->opaque) : 0;
+    service->emergency_submit_us = emergency_now_us(service);
+    service->state = HV_AGX_SCANOUT_SERVICE_EMERGENCY_POLL;
+    return HV_AGX_SCANOUT_SERVICE_PROGRESSED;
+}
+
+static enum hv_agx_scanout_service_step_result
+emergency_poll(struct hv_agx_scanout_service *service,
+               struct hv_agx_scanout_broker *broker)
+{
+    const struct hv_agx_scanout_platform_ops *ops = service->ops;
+    enum hv_agx_scanout_async_result result =
+        ops->quiesce_poll(service->opaque, service->async_cookie);
+
+    if (result == HV_AGX_SCANOUT_ASYNC_APPLIED)
+        return emergency_finish(
+            service, broker,
+            service->emergency_surface.kind == HV_AGX_SCANOUT_EMERGENCY_SURFACE_GUEST
+                ? HV_AGX_SCANOUT_EMERGENCY_LATCHED_GUEST
+                : HV_AGX_SCANOUT_EMERGENCY_LATCHED_OWN);
+    if (result != HV_AGX_SCANOUT_ASYNC_PENDING) {
+        service->latch_poll_errors++;
+        return emergency_finish(service, broker,
+                                HV_AGX_SCANOUT_EMERGENCY_FAILED |
+                                    HV_AGX_SCANOUT_EMERGENCY_CAUSE_LATCH_FAILED);
+    }
+    if (!emergency_expired(service, service->emergency_submit_ms))
+        return HV_AGX_SCANOUT_SERVICE_WAITING;
+    service->latch_deadline_expiries++;
+    if (ops->present_latch_abandon)
+        ops->present_latch_abandon(service->opaque, service->emergency_swap_id);
+    return emergency_finish(service, broker,
+                            HV_AGX_SCANOUT_EMERGENCY_FAILED |
+                                HV_AGX_SCANOUT_EMERGENCY_CAUSE_LATCH_TIMEOUT);
+}
+
+/* One bounded step while the doorbell is pending.  A swap in flight first
+ * latches or is abandoned at the deadline (the RQ-2 one for a present, one
+ * deadline from the doorbell for a present still in submission or a RELEASE
+ * quiesce); then the emergency swap is submitted and polled.  Queued broker
+ * requests are not taken, a RELEASE never reaches its unmap, and a
+ * registration in progress is left where it stands: the guest is dying. */
+static enum hv_agx_scanout_service_step_result
+emergency_step(struct hv_agx_scanout_service *service,
+               struct hv_agx_scanout_broker *broker)
+{
+    enum hv_agx_scanout_service_step_result result;
+
+    if (!service->emergency_armed) {
+        service->emergency_armed = true;
+        service->emergency_start_ms =
+            service->ops && service->ops->now_ms
+                ? service->ops->now_ms(service->opaque) : 0;
+        service->late_snapshot_armed = false;
+        service->window_snapshot_armed = false;
+    }
+    switch (service->state) {
+    case HV_AGX_SCANOUT_SERVICE_PRESENT_POLL:
+        if (!emergency_expired(service, service->emergency_start_ms))
+            return poll_present(service, broker);
+        break;
+    case HV_AGX_SCANOUT_SERVICE_PRESENT_LATCH_POLL:
+        result = poll_present_latch(service, broker);
+        if (service->state != HV_AGX_SCANOUT_SERVICE_PRESENT_LATCH_POLL)
+            return result;
+        if (!emergency_expired(service, service->emergency_start_ms))
+            return HV_AGX_SCANOUT_SERVICE_WAITING;
+        service->latch_deadline_expiries++;
+        abandon_latch(service, broker);
+        return HV_AGX_SCANOUT_SERVICE_PROGRESSED;
+    case HV_AGX_SCANOUT_SERVICE_QUIESCE_POLL:
+        if (service->ops->quiesce_poll(service->opaque, service->async_cookie) ==
+                HV_AGX_SCANOUT_ASYNC_PENDING &&
+            !emergency_expired(service, service->emergency_start_ms))
+            return HV_AGX_SCANOUT_SERVICE_WAITING;
+        break;
+    case HV_AGX_SCANOUT_SERVICE_EMERGENCY_POLL:
+        return emergency_poll(service, broker);
+    case HV_AGX_SCANOUT_SERVICE_EMERGENCY:
+        return HV_AGX_SCANOUT_SERVICE_IDLE_STEP;
+    default:
+        break;
+    }
+    return emergency_begin(service, broker);
+}
+
 enum hv_agx_scanout_service_step_result
 hv_agx_scanout_service_step(struct hv_agx_scanout_service *service,
                             struct hv_agx_scanout_broker *broker)
@@ -437,6 +621,8 @@ hv_agx_scanout_service_step(struct hv_agx_scanout_service *service,
 
     if (!service || !broker)
         return HV_AGX_SCANOUT_SERVICE_IDLE_STEP;
+    if (broker->emergency_status == HV_AGX_SCANOUT_EMERGENCY_REQUESTED)
+        return emergency_step(service, broker);
 
     switch (service->state) {
     case HV_AGX_SCANOUT_SERVICE_IDLE:
@@ -605,6 +791,11 @@ hv_agx_scanout_service_step(struct hv_agx_scanout_service *service,
             broker, service->request.Sequence, HV_AGX_SCANOUT_RESULT_OK, true);
         service->state = HV_AGX_SCANOUT_SERVICE_IDLE;
         break;
+    case HV_AGX_SCANOUT_SERVICE_EMERGENCY_POLL:
+        /* Unreachable: the status stays REQUESTED until terminal. */
+        break;
+    case HV_AGX_SCANOUT_SERVICE_EMERGENCY:
+        return HV_AGX_SCANOUT_SERVICE_IDLE_STEP;
     }
     return HV_AGX_SCANOUT_SERVICE_PROGRESSED;
 }

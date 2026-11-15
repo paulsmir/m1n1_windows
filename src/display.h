@@ -5,6 +5,7 @@
 
 #include "dcp.h"
 #include "dcp_iboot.h"
+#include "display_guest.h"
 #include "types.h"
 
 typedef enum _dcp_shutdown_mode {
@@ -84,5 +85,16 @@ bool display_scanout_present_layers_begin(
     const struct dcp_iomfb_present_layer layers[DCP_IOMFB_J313_LAYERS],
     u32 remove_mask, u64 *cookie);
 bool display_scanout_quiesce_slot1_begin(u64 *cookie);
+/* A1 (broker CAP_EMERGENCY_SURFACE): the guest-release surface in slot 0
+ * (slot 1 removed in the same swap when remove_slot1), after abandoning any
+ * swap the owner still expects; completion via display_scanout_quiesce_poll.
+ * *swap_id is the owner swap id (0 on the iBoot frontend). */
+bool display_scanout_emergency_begin(bool remove_slot1, u64 *cookie,
+                                     struct display_release_surface *surface,
+                                     enum display_release_surface_kind *kind,
+                                     u32 *swap_id);
+/* A1 diagnostic: the registered guest surface (physical base, geometry);
+ * false when none is registered. */
+bool display_guest_surface_info(u64 *pa, u32 *width, u32 *height, u32 *stride);
 
 #endif

@@ -104,6 +104,11 @@ static bool two_layers_advertised(const struct hv_agx_scanout_broker *broker)
     return (broker->capabilities & HV_AGX_SCANOUT_CAP_TWO_LAYERS) != 0;
 }
 
+static bool emergency_advertised(const struct hv_agx_scanout_broker *broker)
+{
+    return (broker->capabilities & HV_AGX_SCANOUT_CAP_EMERGENCY_SURFACE) != 0;
+}
+
 static bool scale_ok(uint32_t source, uint32_t destination)
 {
     return (uint64_t)destination <= (uint64_t)HV_AGX_SCANOUT_V3_MAX_SCALE * source &&
@@ -214,6 +219,12 @@ static bool submit(struct hv_agx_scanout_broker *broker, uint32_t command)
 
     if (!sequence_fresh(broker, sequence)) {
         reject(broker, HV_AGX_SCANOUT_RESULT_STALE_SEQUENCE);
+        return true;
+    }
+    /* A1: from the doorbell on the service owns the panel; only QUERY. */
+    if (broker->emergency_status != HV_AGX_SCANOUT_EMERGENCY_IDLE &&
+        command != HV_AGX_SCANOUT_CMD_QUERY) {
+        reject(broker, HV_AGX_SCANOUT_RESULT_BUSY);
         return true;
     }
     if (broker->state == HV_AGX_SCANOUT_PENDING ||
@@ -385,6 +396,35 @@ bool hv_agx_scanout_broker_enable_two_layers(struct hv_agx_scanout_broker *broke
         broker->state != HV_AGX_SCANOUT_UNREGISTERED)
         return false;
     broker->capabilities |= HV_AGX_SCANOUT_CAP_TWO_LAYERS;
+    return true;
+}
+
+bool hv_agx_scanout_broker_enable_emergency(struct hv_agx_scanout_broker *broker)
+{
+    if (!broker || broker->state != HV_AGX_SCANOUT_UNREGISTERED ||
+        broker->registered_pool_size != 0)
+        return false;
+    broker->capabilities |= HV_AGX_SCANOUT_CAP_EMERGENCY_SURFACE;
+    return true;
+}
+
+/* A1 doorbell.  Taken in every broker state and without a sequence check, so
+ * a guest whose client state is half-updated (a bugcheck) can still ring it.
+ * Only the first magic write after IDLE changes anything; other values are
+ * ignored (never an abort: a nested fault during a bugcheck loses the
+ * dump). */
+static bool emergency_mmio(struct hv_agx_scanout_broker *broker, uint64_t *value,
+                           bool write)
+{
+    if (!emergency_advertised(broker))
+        return false;
+    if (!write) {
+        *value = broker->emergency_status;
+        return true;
+    }
+    if ((uint32_t)*value == HV_AGX_SCANOUT_EMERGENCY_MAGIC && (*value >> 32) == 0 &&
+        broker->emergency_status == HV_AGX_SCANOUT_EMERGENCY_IDLE)
+        broker->emergency_status = HV_AGX_SCANOUT_EMERGENCY_REQUESTED;
     return true;
 }
 
@@ -615,6 +655,8 @@ bool hv_agx_scanout_broker_mmio(struct hv_agx_scanout_broker *broker, uint64_t o
     if (width == 2) {
         if (offset & 3)
             return false;
+        if (offset == HV_AGX_SCANOUT_REG_EMERGENCY)
+            return emergency_mmio(broker, value, write);
         if (!write)
             return read_u32(broker, offset, value);
         switch (offset) {

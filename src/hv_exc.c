@@ -1816,6 +1816,8 @@ static bool hv_handle_smc(struct exc_info *ctx) {
         {
             extern void hv_agx_ov5_beacon_report(void);
             hv_agx_ov5_beacon_report();
+            // A1 diagnostic: guest GOP surface digest (RAM reads only, ~16 MiB).
+            hv_agx_scanout_reset_report();
             iodev_console_flush_deadline(IODEV_RESET_FLUSH_USEC);
         }
         u64 sp = ctx->sp[1];
