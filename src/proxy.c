@@ -541,6 +541,11 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             reply->retval = hv_apcie_intx_init(request->args[0], request->args[1],
                                                request->args[2], request->args[3]);
             break;
+        case P_HV_APCIE_DMA:
+            // args: window IOVA (= guest IPA), size, DART stream (SID)
+            reply->retval = hv_apcie_dma_arm(request->args[0], request->args[1],
+                                              request->args[2]);
+            break;
 #endif
         case P_HV_FB_STREAM_CONFIG:
             reply->retval = hv_configure_fb_stream(

@@ -17,5 +17,13 @@ u64 pcie_wlan_linked_port_base(void);
 bool hv_apcie_ecam_init(u64 guest_ipa, u64 phys_ecam, u32 root_dev, u32 dev_bus);
 u64 hv_apcie_ecam_stats(void);
 bool hv_apcie_intx_init(u64 port_base, u32 port_irq, u32 vintid, u32 intx_mask);
+/* hv_apcie_dma.c (G3c): identity DART window + RID2SID + MPS clamp, then BME released. */
+struct apcie_ecam_policy;
+struct apcie_ecam_policy *hv_apcie_ecam_policy(void);
+u64 hv_apcie_ecam_phys(void);
+bool hv_apcie_dma_init(u64 iova, u64 size, u32 sid);
+bool hv_apcie_dma_arm(u64 iova, u64 size, u32 sid);
+void hv_apcie_dma_on_command_write(void);
+void hv_apcie_dma_stats(void);
 
 #endif

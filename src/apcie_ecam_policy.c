@@ -30,6 +30,9 @@ void apcie_ecam_count(struct apcie_ecam_counters *c, const struct apcie_ecam_dec
         case APCIE_ECAM_BUSNO:
             c->busno_clamps++;
             break;
+        case APCIE_ECAM_CLAMP:
+            c->mps_clamps++;
+            break;
     }
 }
 
@@ -71,6 +74,16 @@ struct apcie_ecam_decision apcie_ecam_decide(const struct apcie_ecam_policy *p, 
         if (write && p->mask_bme && reg == CFG_COMMAND) {
             d.op = APCIE_ECAM_WRITE;
             d.value = val & ~(u64)CMD_BUS_MASTER;
+        }
+        /* DevCtl.MPS is bits 7:5 of DevCtl's first byte */
+        if (write && p->mps_clamp && p->devctl_reg[fn] >= reg &&
+            p->devctl_reg[fn] < reg + bytes) {
+            u32 shift = (p->devctl_reg[fn] - reg) * 8 + 5;
+            u64 field = (val >> shift) & 7;
+            if (field > p->mps_max_code) {
+                d.op = APCIE_ECAM_CLAMP;
+                d.value = (val & ~((u64)7 << shift)) | ((u64)p->mps_max_code << shift);
+            }
         }
         return d;
     }

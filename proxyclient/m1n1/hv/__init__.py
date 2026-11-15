@@ -1931,6 +1931,17 @@ class HV(Reloadable):
             port_irq = node.interrupts[root_dev]
             if not self.p.hv_apcie_intx(port_base, port_irq, port_irq, 0x3):
                 raise RuntimeError("APCIE INTx route refused")
+        # G3c DMA window (opt-in WOM1_WIFI_PCIE_DMA=1): identity DART view over the guest's
+        # low RAM window, installed by m1n1 at the device's first Command write; BME stays
+        # masked unless the install and its read-back succeed.  The window must equal the
+        # guest low-memory alias (public_windows config/j313-guest-layout.json low_mem_*);
+        # m1n1 refuses any page without stage-2 backing.
+        if os.environ.get("WOM1_WIFI_PCIE_DMA", "0") == "1":
+            win = os.environ.get("WOM1_WIFI_PCIE_DMA_WINDOW", "0x100000:0x3ff00000")
+            iova, size = (int(x, 0) for x in win.split(":"))
+            sid = int(os.environ.get("WOM1_WIFI_PCIE_DMA_SID", "1"), 0)
+            if not self.p.hv_apcie_dma(iova, size, sid):
+                raise RuntimeError("APCIE DMA window arm refused")
         print(f"HV: APCIE segment 1: ECAM guest 0x{guest_ecam:x} -> 0x{phys_ecam:x}, "
               f"BAR window guest/bus 0x{bus:x} -> CPU 0x{cpu:x} size 0x{self.APCIE_GUEST_BAR_SIZE:x}")
 

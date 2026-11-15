@@ -69,3 +69,12 @@ void *heapblock_get_init_base(void)
 {
     return heap_init_base;
 }
+
+#ifdef PCIE_WLAN_DMA
+u64 heapblock_headroom(void)
+{
+    if (!heap_ceiling)
+        return ~0ULL;
+    return heap_ceiling > (uintptr_t)heap_base ? heap_ceiling - (uintptr_t)heap_base : 0;
+}
+#endif

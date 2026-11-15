@@ -18,6 +18,10 @@ void *heapblock_alloc_aligned(size_t size, size_t align);
 bool heapblock_set_ceiling(void *ceiling);
 void *heapblock_get_ceiling(void);
 void *heapblock_get_init_base(void);
+#ifdef PCIE_WLAN_DMA
+/* bytes left below the ceiling (UINT64 max when no ceiling is set) */
+u64 heapblock_headroom(void);
+#endif
 
 
 #endif

@@ -21,6 +21,11 @@ struct apcie_ecam_policy {
     u32 root_dev; /* bus-0 device number of the root port (= APCIE port index) */
     u32 dev_bus;  /* the root port's secondary bus */
     bool mask_bme; /* device-bus Command writes get bus mastering cleared */
+    /* G3c: device-bus DevCtl.MPS writes above mps_max_code are clamped to it.  devctl_reg
+     * is the DevCtl offset per function (0 = unknown, no clamp). */
+    bool mps_clamp;
+    u32 mps_max_code;
+    u32 devctl_reg[8];
 };
 
 enum apcie_ecam_op {
@@ -29,6 +34,7 @@ enum apcie_ecam_op {
     APCIE_ECAM_DROP,      /* write is discarded */
     APCIE_ECAM_WRITE,     /* write `value` (same width) instead of the guest value */
     APCIE_ECAM_BUSNO,     /* write `value` as an aligned dword (bus-number clamp) */
+    APCIE_ECAM_CLAMP,     /* write `value` (same width): DevCtl.MPS clamped */
 };
 
 struct apcie_ecam_decision {
@@ -38,7 +44,7 @@ struct apcie_ecam_decision {
 
 /* Receipt counters (no locking: the trap path only increments). */
 struct apcie_ecam_counters {
-    u64 reads, writes, passes, ones, drops, busno_clamps, bme_masks;
+    u64 reads, writes, passes, ones, drops, busno_clamps, bme_masks, mps_clamps;
 };
 
 /* Size of the window the hook must cover: buses 0..dev_bus. */

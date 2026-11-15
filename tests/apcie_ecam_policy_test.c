@@ -69,5 +69,31 @@ int main(void)
     /* without masking, Command writes pass */
     p.mask_bme = false;
     assert(apcie_ecam_decide(&p, OFF(1, 0, 0, 0x04), true, 2, 6, 0).op == APCIE_ECAM_PASS);
+    /* G3c MPS clamp: fn0 DevCtl at 0xb4 (PCIe cap 0xac), root port at 128 B (code 0) */
+    struct apcie_ecam_policy q = {.root_dev = 0, .dev_bus = 1, .mask_bme = false,
+                                  .mps_clamp = true, .mps_max_code = 0};
+    q.devctl_reg[0] = 0xb4;
+    q.devctl_reg[1] = 0xb4;
+    d = apcie_ecam_decide(&q, OFF(1, 0, 0, 0xb4), true, 1, 0x2830, 0); /* MPS 256 */
+    assert(d.op == APCIE_ECAM_CLAMP && d.value == 0x2810);
+    d = apcie_ecam_decide(&q, OFF(1, 0, 0, 0xb4), true, 2, 0x00102830, 0);
+    assert(d.op == APCIE_ECAM_CLAMP && d.value == 0x00102810);
+    d = apcie_ecam_decide(&q, OFF(1, 0, 1, 0xb4), true, 0, 0x30, 0);
+    assert(d.op == APCIE_ECAM_CLAMP && d.value == 0x10);
+    assert(apcie_ecam_decide(&q, OFF(1, 0, 0, 0xb4), true, 1, 0x2810, 0).op == APCIE_ECAM_PASS);
+    assert(apcie_ecam_decide(&q, OFF(1, 0, 0, 0xb6), true, 1, 0xffff, 0).op == APCIE_ECAM_PASS);
+    assert(apcie_ecam_decide(&q, OFF(1, 0, 0, 0xb4), false, 1, 0, 0).op == APCIE_ECAM_PASS);
+    q.devctl_reg[2] = 0; /* unknown function: no clamp */
+    assert(apcie_ecam_decide(&q, OFF(1, 0, 2, 0xb4), true, 1, 0x2830, 0).op == APCIE_ECAM_PASS);
+    q.mps_clamp = false;
+    assert(apcie_ecam_decide(&q, OFF(1, 0, 0, 0xb4), true, 1, 0x2830, 0).op == APCIE_ECAM_PASS);
+    /* BME gate open (window ready): Command writes pass with bus mastering */
+    d = apcie_ecam_decide(&q, OFF(1, 0, 0, 0x04), true, 1, 0x0006, 0);
+    assert(d.op == APCIE_ECAM_PASS && d.value == 0x0006);
+    struct apcie_ecam_counters cc = {0};
+    struct apcie_ecam_decision cd = {APCIE_ECAM_CLAMP, 0};
+    apcie_ecam_count(&cc, &cd, true);
+    assert(cc.mps_clamps == 1 && cc.bme_masks == 0);
+
     return 0;
 }

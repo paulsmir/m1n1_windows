@@ -167,6 +167,7 @@ typedef enum {
     P_HV_MAP_APCIE_ECAM = 0xc40,   /* WIFI_PCIE_LINK builds only */
     P_HV_APCIE_ECAM_STATS = 0xc41, /* WIFI_PCIE_LINK builds only */
     P_HV_APCIE_INTX = 0xc42,       /* WIFI_PCIE_LINK builds only */
+    P_HV_APCIE_DMA = 0xc43,        /* WIFI_PCIE_LINK builds only (G3c) */
 
     P_FB_INIT = 0xd00,
     P_FB_SHUTDOWN,

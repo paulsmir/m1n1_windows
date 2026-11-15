@@ -67,6 +67,10 @@ static bool hv_apcie_ecam_hook(struct exc_info *ctx, u64 addr, u64 *val, bool wr
         (off & 0xffc) == 0x18)
         busno_cur = read32(m->phys_ecam + ((u64)m->policy.root_dev << 15) + 0x18);
 
+    if (write && ((off >> 20) & 0xff) == m->policy.dev_bus && ((off >> 15) & 0x1f) == 0 &&
+        (off & 0xffc) == 0x04)
+        hv_apcie_dma_on_command_write();
+
     struct apcie_ecam_decision d =
         apcie_ecam_decide(&m->policy, off, write, width, write ? *val : 0, busno_cur);
     apcie_ecam_count(&m->counters, &d, write);
@@ -74,7 +78,7 @@ static bool hv_apcie_ecam_hook(struct exc_info *ctx, u64 addr, u64 *val, bool wr
     if (write && d.op != APCIE_ECAM_PASS) {
         u32 bus = (u32)(off >> 20) & 0xff, dev = (u32)(off >> 15) & 0x1f;
         u32 fn = (u32)(off >> 12) & 0x7, reg = (u32)off & 0xfff;
-        static const char *const opname[] = {"pass", "ones", "drop", "bme", "busno"};
+        static const char *const opname[] = {"pass", "ones", "drop", "bme", "busno", "clamp"};
         if (d.op == APCIE_ECAM_DROP) {
             if (bus == 0 && dev == m->policy.root_dev && fn == 0 && width >= 0 && width <= 2 &&
                 !(reg & ((1u << width) - 1)) && reg >= 0x40)
@@ -110,6 +114,7 @@ static bool hv_apcie_ecam_hook(struct exc_info *ctx, u64 addr, u64 *val, bool wr
         case APCIE_ECAM_DROP:
             return true;
         case APCIE_ECAM_WRITE:
+        case APCIE_ECAM_CLAMP:
             v = d.value;
             return hv_pa_rw(ctx, pa, &v, true, width);
         case APCIE_ECAM_BUSNO:
@@ -184,12 +189,23 @@ u64 hv_apcie_ecam_stats(void)
     struct apcie_ecam_map *m = &maps[0];
     struct apcie_ecam_counters *c = &m->counters;
     printf("HV: APCIE ECAM stats active=%d reads=%lu writes=%lu passes=%lu ones=%lu drops=%lu "
-           "busno_clamps=%lu bme_masks=%lu\n",
+           "busno_clamps=%lu bme_masks=%lu mps_clamps=%lu bme_gate=%s\n",
            m->active, c->reads, c->writes, c->passes, c->ones, c->drops, c->busno_clamps,
-           c->bme_masks);
+           c->bme_masks, c->mps_clamps, m->policy.mask_bme ? "masked" : "open");
     printf("HV: APCIE ECAM drop split bridge_ext=%lu absent=%lu\n", drops_bridge_ext,
            drops_absent);
+    hv_apcie_dma_stats();
     return c->drops;
+}
+
+struct apcie_ecam_policy *hv_apcie_ecam_policy(void)
+{
+    return maps[0].active ? &maps[0].policy : NULL;
+}
+
+u64 hv_apcie_ecam_phys(void)
+{
+    return maps[0].active ? maps[0].phys_ecam : 0;
 }
 
 #endif
