@@ -70,8 +70,66 @@ static void fake_owner_wait(void *opaque)
     ((struct fake_display *)opaque)->waits++;
 }
 
+/* PD-1.  Real bug caught: the panel showing m1n1's own frame buffer (its
+ * logo) after the guest GPU driver releases scanout, while the guest's basic
+ * display driver presents into the registered guest surface. */
+static void test_release_surface_selection(void)
+{
+    const struct display_release_surface guest = {
+        .iova = UINT64_C(0x12340000), .width = 1280, .height = 800,
+        .stride = 5120,
+    };
+    const struct display_release_surface own = {
+        .iova = UINT64_C(0x00004000), .width = 2560, .height = 1600,
+        .stride = 10240,
+    };
+    const struct display_release_surface none = {0};
+    struct display_release_surface out;
+
+    /* Guest release with a registered guest surface: the guest surface. */
+    assert(display_release_select_surface(DISPLAY_RELEASE_GUEST, &guest, &own,
+                                          &out) == DISPLAY_RELEASE_SURFACE_GUEST);
+    assert(out.iova == guest.iova && out.width == guest.width &&
+           out.height == guest.height && out.stride == guest.stride);
+
+    /* Guest release with none registered: m1n1's own frame buffer. */
+    assert(display_release_select_surface(DISPLAY_RELEASE_GUEST, &none, &own,
+                                          &out) == DISPLAY_RELEASE_SURFACE_OWN);
+    assert(out.iova == own.iova && out.stride == own.stride);
+    assert(display_release_select_surface(DISPLAY_RELEASE_GUEST, NULL, &own,
+                                          &out) == DISPLAY_RELEASE_SURFACE_OWN);
+
+    /* A registered DVA with unusable geometry is not a guest surface. */
+    struct display_release_surface bad = guest;
+    bad.stride = guest.width * 4 - 4;
+    assert(display_release_select_surface(DISPLAY_RELEASE_GUEST, &bad, &own,
+                                          &out) == DISPLAY_RELEASE_SURFACE_OWN);
+    bad = guest;
+    bad.height = 0;
+    assert(display_release_select_surface(DISPLAY_RELEASE_GUEST, &bad, &own,
+                                          &out) == DISPLAY_RELEASE_SURFACE_OWN);
+
+    /* Host reclaim: m1n1's own frame buffer, even with a guest surface. */
+    assert(display_release_select_surface(DISPLAY_RELEASE_HOST_RECLAIM, &guest,
+                                          &own, &out) ==
+           DISPLAY_RELEASE_SURFACE_OWN);
+    assert(out.iova == own.iova);
+
+    /* Nothing valid: NONE and a cleared surface (caller fails the release). */
+    assert(display_release_select_surface(DISPLAY_RELEASE_GUEST, &none, &none,
+                                          &out) == DISPLAY_RELEASE_SURFACE_NONE);
+    assert(out.iova == 0 && out.width == 0);
+    assert(display_release_select_surface(DISPLAY_RELEASE_HOST_RECLAIM, &guest,
+                                          &none, &out) ==
+           DISPLAY_RELEASE_SURFACE_NONE);
+    assert(out.iova == 0);
+    assert(display_release_select_surface(DISPLAY_RELEASE_GUEST, &guest, &own,
+                                          NULL) == DISPLAY_RELEASE_SURFACE_NONE);
+}
+
 int main(void)
 {
+    test_release_surface_selection();
     const uint64_t base = UINT64_C(0x85f000000);
     const uint64_t size = UINT64_C(0x3e8000);
 

@@ -107,3 +107,31 @@ bool display_guest_fit(uint32_t source_width, uint32_t source_height, uint32_t p
     destination->y = (panel_height - destination->height) / 2;
     return destination->width && destination->height;
 }
+
+static bool display_release_surface_valid(const struct display_release_surface *surface)
+{
+    return surface && surface->iova && surface->width && surface->height &&
+           surface->width <= UINT32_MAX / DISPLAY_GUEST_BYTES_PER_PIXEL &&
+           surface->stride >= surface->width * DISPLAY_GUEST_BYTES_PER_PIXEL;
+}
+
+enum display_release_surface_kind display_release_select_surface(
+    enum display_release_reason reason,
+    const struct display_release_surface *guest,
+    const struct display_release_surface *own,
+    struct display_release_surface *out)
+{
+    if (!out)
+        return DISPLAY_RELEASE_SURFACE_NONE;
+    if (reason == DISPLAY_RELEASE_GUEST && display_release_surface_valid(guest)) {
+        *out = *guest;
+        return DISPLAY_RELEASE_SURFACE_GUEST;
+    }
+    if ((reason == DISPLAY_RELEASE_GUEST || reason == DISPLAY_RELEASE_HOST_RECLAIM) &&
+        display_release_surface_valid(own)) {
+        *out = *own;
+        return DISPLAY_RELEASE_SURFACE_OWN;
+    }
+    *out = (struct display_release_surface){0};
+    return DISPLAY_RELEASE_SURFACE_NONE;
+}

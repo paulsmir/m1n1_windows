@@ -42,6 +42,10 @@ static u64 fb_dva;
 static u64 fb_size;
 static u64 guest_fb_dva;
 static u64 guest_fb_size;
+/* PD-1: geometry of the registered guest surface (display_prepare_guest_surface). */
+static u32 guest_fb_width;
+static u32 guest_fb_height;
+static u32 guest_fb_stride;
 bool has_dcp;
 bool display_is_external;
 bool display_is_dptx;
@@ -985,26 +989,60 @@ bool display_scanout_observe_latched(u32 *swap_id, u64 *surface_iova)
     return *swap_id != 0;
 }
 
+/* PD-1: the one decision point for the surface shown when the scanout owner
+ * gives the panel up.  A guest RELEASE shows the registered guest surface
+ * (the frame buffer the guest's basic display driver draws into) and falls
+ * back to m1n1's own frame buffer only when none is registered; a host
+ * reclaim always shows m1n1's own frame buffer.  One receipt line per call;
+ * the callers run once per broker RELEASE. */
+static enum display_release_surface_kind
+display_scanout_release_surface(enum display_release_reason reason,
+                                struct display_release_surface *out)
+{
+    const struct display_release_surface guest = {
+        .iova = guest_fb_dva, .width = guest_fb_width,
+        .height = guest_fb_height, .stride = guest_fb_stride,
+    };
+    const struct display_release_surface own = {
+        .iova = fb_dva, .width = cur_boot_args.video.width,
+        .height = cur_boot_args.video.height,
+        .stride = cur_boot_args.video.stride,
+    };
+    enum display_release_surface_kind kind =
+        display_release_select_surface(reason, &guest, &own, out);
+
+    printf("display: release (%s) -> %s surface dva=%#lx %ux%u stride=%u\n",
+           reason == DISPLAY_RELEASE_GUEST ? "guest" : "host",
+           kind == DISPLAY_RELEASE_SURFACE_GUEST ? "guest" :
+           kind == DISPLAY_RELEASE_SURFACE_OWN ? "own" : "no",
+           out->iova, out->width, out->height, out->stride);
+    return kind;
+}
+
+/* Broker RELEASE (guest-initiated; the only caller is the EL2 scanout
+ * service). */
 bool display_scanout_quiesce_begin(u64 *cookie)
 {
+    struct display_release_surface surface;
     dcp_layer_t layer;
     dcp_rect_t source;
     dcp_rect_t target;
 
-    if (!cookie || scanout_swap_active || !display_scanout_ready() || !fb_dva ||
-        !display_scanout_build_layer(fb_dva, cur_boot_args.video.width,
-                                     cur_boot_args.video.height,
-                                     cur_boot_args.video.stride, false, NULL,
-                                     &layer, &source, &target))
+    if (!cookie || scanout_swap_active || !display_scanout_ready() ||
+        display_scanout_release_surface(DISPLAY_RELEASE_GUEST, &surface) ==
+            DISPLAY_RELEASE_SURFACE_NONE ||
+        !display_scanout_build_layer(surface.iova, surface.width,
+                                     surface.height, surface.stride, false,
+                                     NULL, &layer, &source, &target))
         return false;
     if (dcp_iomfb_owner_active(dcp)) {
         int owner_swap_id = dcp_iomfb_owner_present(
-            dcp, fb_dva, cur_boot_args.video.width, cur_boot_args.video.height,
-            cur_boot_args.video.stride, DCP_IOMFB_FORMAT_BGRA, NULL);
+            dcp, surface.iova, surface.width, surface.height, surface.stride,
+            DCP_IOMFB_FORMAT_BGRA, NULL);
         if (owner_swap_id <= 0)
             return false;
         scanout_owner_swap_id = (u32)owner_swap_id;
-        scanout_owner_surface_iova = fb_dva;
+        scanout_owner_surface_iova = surface.iova;
         scanout_swap_active = true;
         scanout_quiescing = true;
         if (++scanout_cookie == 0)
@@ -1058,23 +1096,24 @@ bool display_scanout_present_layers_begin(
     return display_scanout_owner_slots_begin(layers, remove_mask, false, cookie);
 }
 
-/* RELEASE after a two-layer commit: display_scanout_quiesce_begin's boot
- * framebuffer in slot 0 and, in the same swap, slot 1 removed (enable bit
- * set, surface null) so DCP stops reading the guest pool before it is
- * unmapped. */
+/* RELEASE after a two-layer commit: display_scanout_quiesce_begin's release
+ * surface in slot 0 and, in the same swap, slot 1 removed (enable bit set,
+ * surface null) so DCP stops reading the guest pool before it is unmapped. */
 bool display_scanout_quiesce_slot1_begin(u64 *cookie)
 {
     struct dcp_iomfb_present_layer layers[DCP_IOMFB_J313_LAYERS];
+    struct display_release_surface surface;
 
-    if (!fb_dva)
+    if (!cookie || scanout_swap_active || !display_scanout_ready() ||
+        display_scanout_release_surface(DISPLAY_RELEASE_GUEST, &surface) ==
+            DISPLAY_RELEASE_SURFACE_NONE)
         return false;
     memset(layers, 0, sizeof(layers));
     layers[0] = (struct dcp_iomfb_present_layer){
-        .iova = fb_dva, .width = cur_boot_args.video.width,
-        .height = cur_boot_args.video.height,
-        .stride = cur_boot_args.video.stride,
+        .iova = surface.iova, .width = surface.width,
+        .height = surface.height, .stride = surface.stride,
         .dcp_format = DCP_IOMFB_FORMAT_BGRA,
-        .source = {0, 0, cur_boot_args.video.width, cur_boot_args.video.height},
+        .source = {0, 0, surface.width, surface.height},
         .destination = {0, 0, cur_boot_args.video.width,
                         cur_boot_args.video.height},
         .surface_id = 3};
@@ -1154,6 +1193,9 @@ int display_prepare_guest_surface(u64 base, u64 size, u32 width, u32 height, u32
             display_guest_unmap(NULL, guest_fb_dva, guest_fb_size);
         guest_fb_dva = new_dva;
         guest_fb_size = size;
+        guest_fb_width = width;
+        guest_fb_height = height;
+        guest_fb_stride = stride;
         printf("display: IOMFB guest surface latched PA=%#lx DVA=%#lx size=%#lx %ux%u stride=%u\n",
                base, new_dva, size, width, height, stride);
         return 1;
@@ -1180,6 +1222,9 @@ int display_prepare_guest_surface(u64 base, u64 size, u32 width, u32 height, u32
         display_guest_unmap(NULL, guest_fb_dva, guest_fb_size);
     guest_fb_dva = new_dva;
     guest_fb_size = size;
+    guest_fb_width = width;
+    guest_fb_height = height;
+    guest_fb_stride = stride;
 
     printf("display: guest surface active PA=%#lx DVA=%#lx size=%#lx %ux%u stride=%u\n",
            base, new_dva, size, width, height, stride);
