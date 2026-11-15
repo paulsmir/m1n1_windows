@@ -17,6 +17,7 @@ asc_tx_gate_test
 boot_options_test
 apcie_ecam_policy_test
 apcie_dma_window_test
+hv_serror_policy_test
 pcie_shutdown_policy_test
 chainload_layout_test
 hv_assisted_layout_test
@@ -156,6 +157,10 @@ for name in "$@"; do
         apcie_ecam_policy_test)
             definitions="-DAPCIE_ECAM_POLICY_HOST_TEST"
             sources="$sources src/apcie_ecam_policy.c"
+            ;;
+        hv_serror_policy_test)
+            definitions="-DHV_SERROR_POLICY_HOST_TEST"
+            sources="$sources src/hv_serror_policy.c"
             ;;
         apcie_dma_window_test)
             definitions="-DAPCIE_DMA_WINDOW_HOST_TEST"

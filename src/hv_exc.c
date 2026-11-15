@@ -2580,7 +2580,9 @@ void hv_exc_fiq(struct exc_info *ctx)
 }
 
 #ifdef PCIE_WLAN_DMA
+#include "hv_serror_policy.h"
 void hv_apcie_serror_diag(struct exc_info *ctx);
+struct hv_serror_policy hv_serror_policy; /* inject set by P_HV_SERROR_POLICY */
 #endif
 
 void hv_exc_serr(struct exc_info *ctx)
@@ -2589,7 +2591,21 @@ void hv_exc_serr(struct exc_info *ctx)
     hv_get_context(ctx);
     hv_exc_entry();
 #ifdef PCIE_WLAN_DMA
-    hv_apcie_serror_diag(ctx);
+    {
+        enum hv_serror_action a = hv_serror_decide(&hv_serror_policy);
+        if (a != HV_SERROR_INJECT_QUIET)
+            hv_apcie_serror_diag(ctx);
+        if (a != HV_SERROR_PROXY) {
+            if (a == HV_SERROR_INJECT_REPORT)
+                printf("HV: guest SError #%u (ESR 0x%lx ELR 0x%lx) -> virtual SError injected\n",
+                       hv_serror_policy.count, ctx->esr, ctx->elr);
+            /* HCR_EL2.VSE (bit 8): the guest takes a virtual SError when it unmasks A */
+            hv_write_hcr(mrs(HCR_EL2) | BIT(8));
+            hv_exc_exit(ctx);
+            hv_wdt_breadcrumb('e');
+            return;
+        }
+    }
 #endif
     hv_exc_proxy(ctx, START_EXCEPTION_LOWER, EXC_SERROR, NULL);
     hv_exc_exit(ctx);

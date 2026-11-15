@@ -94,7 +94,7 @@ endif
 ifeq ($(WIFI_PCIE_LINK),1)
 CFG += PCIE_WLAN_LINK
 OBJECTS_WLAN := pcie_wlan.o apcie_ecam_policy.o hv_apcie_ecam.o pcie_shutdown_policy.o \
-	apcie_dma_window.o hv_apcie_dma.o
+	apcie_dma_window.o hv_apcie_dma.o hv_serror_policy.o
 CFLAGS += -DPCIE_WLAN_DMA=1
 # ANS guard: refuse pcie_shutdown while ANS storage is live (wireless builds only, so the
 # default build stays bit-identical to the bench image)

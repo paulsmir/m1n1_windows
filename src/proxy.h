@@ -169,6 +169,7 @@ typedef enum {
     P_HV_APCIE_INTX = 0xc42,       /* WIFI_PCIE_LINK builds only */
     P_HV_APCIE_DMA = 0xc43,        /* WIFI_PCIE_LINK builds only (G3c) */
     P_HV_APCIE_BAR_TRAP = 0xc44,   /* WIFI_PCIE_LINK builds only (posted BAR writes) */
+    P_HV_SERROR_POLICY = 0xc45,    /* WIFI_PCIE_LINK builds only: 1 = inject virtual SError */
 
     P_FB_INIT = 0xd00,
     P_FB_SHUTDOWN,

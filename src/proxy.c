@@ -26,6 +26,7 @@
 #include "../build/build_cfg.h"
 #ifdef PCIE_WLAN_LINK
 #include "pcie_wlan.h"
+#include "hv_serror_policy.h"
 #endif
 #include "pmgr.h"
 #include "smp.h"
@@ -541,6 +542,13 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             reply->retval = hv_apcie_intx_init(request->args[0], request->args[1],
                                                request->args[2], request->args[3]);
             break;
+        case P_HV_SERROR_POLICY: {
+            extern struct hv_serror_policy hv_serror_policy;
+            hv_serror_policy.inject = request->args[0] != 0;
+            printf("HV: guest SError policy: %s\n", hv_serror_policy.inject ? "inject virtual SError" : "proxy");
+            reply->retval = 1;
+            break;
+        }
         case P_HV_APCIE_BAR_TRAP:
             // args: guest IPA of the BAR window, CPU physical address, size
             reply->retval = hv_apcie_bar_trap_init(request->args[0], request->args[1],

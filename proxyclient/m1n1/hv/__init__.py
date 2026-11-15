@@ -1921,6 +1921,10 @@ class HV(Reloadable):
         # BAR MMIO: direct pass-through (the guest's stage-1 memory type applies), or with
         # WOM1_WIFI_PCIE_BAR_TRAP=1 trap-and-forward from EL2 so every access uses m1n1's
         # posted Device-nGnRE mapping of the PCIe window (ADT pmap-io-ranges class 0x8...).
+        # Guest SError policy (separate switch WOM1_HV_SERROR_INJECT=1): handle lower-EL
+        # SErrors in the HV and inject a virtual SError instead of a proxy round trip.
+        if os.environ.get("WOM1_HV_SERROR_INJECT", "0") == "1":
+            self.p.hv_serror_policy(True)
         if os.environ.get("WOM1_WIFI_PCIE_BAR_TRAP", "0") == "1":
             if not self.p.hv_apcie_bar_trap(bus, cpu, self.APCIE_GUEST_BAR_SIZE):
                 raise RuntimeError("APCIE BAR trap refused")
