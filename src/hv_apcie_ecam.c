@@ -34,6 +34,20 @@ struct apcie_ecam_map {
 #define APCIE_ECAM_MAPS 1
 static struct apcie_ecam_map maps[APCIE_ECAM_MAPS];
 
+/*
+ * Guest breadcrumbs that survive a crash (EXP2501: registry markers flushed by the guest
+ * were lost).  Device-bus writes of one byte to config 0x3C (Interrupt Line: a software
+ * scratch byte without hardware effect; ARM64 Windows routes interrupts via ACPI) are
+ * printed as markers and passed through unchanged.  Device-bus writes to config 0x80
+ * (Broadcom BAR0 backplane window) are kept in a ring that the SError diag prints.
+ */
+#define GUEST_MARKER_REG   0x3c
+#define BAR0_WINDOW_REG    0x80
+#define WINDOW_RING        8
+static u32 window_ring[WINDOW_RING];
+static u32 window_ring_pos;
+static u32 markers_printed;
+
 /* Print-only attribution of modified writes (EXP2453: drops had no BDF). */
 #define APCIE_ECAM_LOG_MODIFIED 64
 static u32 modified_logged;
@@ -70,6 +84,15 @@ static bool hv_apcie_ecam_hook(struct exc_info *ctx, u64 addr, u64 *val, bool wr
     if (write && ((off >> 20) & 0xff) == m->policy.dev_bus && ((off >> 15) & 0x1f) == 0 &&
         (off & 0xffc) == 0x04)
         hv_apcie_dma_on_command_write();
+    if (write && ((off >> 20) & 0xff) == m->policy.dev_bus && ((off >> 15) & 0x1f) == 0) {
+        u32 reg = (u32)off & 0xfff;
+        if (reg == GUEST_MARKER_REG && width == 0 && markers_printed < 4096) {
+            markers_printed++;
+            printf("HV: APCIE guest marker fn%u 0x%02lx\n", (u32)(off >> 12) & 7, *val & 0xff);
+        }
+        if (reg == BAR0_WINDOW_REG && width == 2)
+            window_ring[window_ring_pos++ % WINDOW_RING] = (u32)*val;
+    }
 
     struct apcie_ecam_decision d =
         apcie_ecam_decide(&m->policy, off, write, width, write ? *val : 0, busno_cur);
@@ -243,6 +266,10 @@ void hv_apcie_serror_diag(struct exc_info *ctx)
     u64 pa = hv_translate(far, true, false, &par);
     printf("HV: guest SError diag: FAR 0x%lx -> IPA 0x%lx PAR 0x%lx (ATTR 0x%lx) MAIR_EL1 0x%lx "
            "ELR 0x%lx\n", far, pa, par, (par >> 56) & 0xff, mrs(MAIR_EL1), ctx->elr);
+    printf("HV: guest SError diag: last BAR0 windows (oldest first):");
+    for (u32 i = 0; i < WINDOW_RING; i++)
+        printf(" 0x%x", window_ring[(window_ring_pos + i) % WINDOW_RING]);
+    printf("\n");
 }
 
 u64 hv_apcie_ecam_stats(void)
