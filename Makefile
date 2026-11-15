@@ -435,6 +435,13 @@ OBJECTS := \
 	$(DCP_OBJECTS) \
 	$(MINILZLIB_OBJECTS) $(TINF_OBJECTS) $(DLMALLOC_OBJECTS) $(LIBFDT_OBJECTS) $(RUST_LIB)
 
+# TBX-S1f-b: boot-time cold plug of an external display on the dock port
+# (src/tbx_coldplug.c).  Off by default: the default image is unchanged.
+ifeq ($(TBX_COLDPLUG),1)
+CFLAGS += -DTBX_COLDPLUG=1
+OBJECTS += tbx_coldplug.o tbx_coldplug_plan.o
+endif
+
 FP_OBJECTS := \
 	kboot_gpu.o \
 	math/expf.o \

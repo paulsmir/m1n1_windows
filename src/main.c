@@ -34,6 +34,9 @@
 #include "utils.h"
 #include "wdt.h"
 #include "xnuboot.h"
+#ifdef TBX_COLDPLUG
+#include "tbx_coldplug.h"
+#endif
 
 #if defined(DCP_IOMFB_START_OBSERVER) || defined(DCP_IOMFB_EARLY_PIODMA_OBSERVER) || \
     defined(DCP_IOMFB_SET_SHMEM_OBSERVER) || defined(DCP_IOMFB_A401_OBSERVER) || \
@@ -179,6 +182,9 @@ proxy_fallback:
         usb_init();
         usb_iodev_init();
     }
+#ifdef TBX_COLDPLUG
+    tbx_coldplug_run();
+#endif
 #endif
 
     printf("Running proxy...\n");
