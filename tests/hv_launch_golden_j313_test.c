@@ -30,7 +30,12 @@ int main(void)
 {
     struct hv_contract_snapshot golden[HV_LAUNCH_PREFLIGHT_BLOCKING_CHECKPOINTS];
 
-    assert(hv_launch_golden_j313_init(golden, false));
+    struct hv_launch_golden_j313_options options = {0};
+
+    assert(!hv_launch_golden_j313_init(golden, NULL));
+    assert(hv_launch_golden_j313_init(golden, &options));
+    assert(golden[0].boot.ram_base == 0x850000000ULL);
+    assert(golden[0].boot.ram_size == 0x18f708000ULL);
     for (unsigned int i = 0; i < HV_LAUNCH_PREFLIGHT_BLOCKING_CHECKPOINTS; i++) {
         assert(golden[i].header.checkpoint == i);
         assert(golden[i].header.sequence == i + 1);
@@ -52,12 +57,27 @@ int main(void)
     assert(golden[1].irq_route_count == 10);
     assert_agx_routes(&golden[1]);
 
-    assert(hv_launch_golden_j313_init(golden, true));
+    options.apple_input_declared = true;
+    assert(hv_launch_golden_j313_init(golden, &options));
     assert(golden[0].irq_route_count == 1);
     assert(golden[1].irq_route_count == 11);
     assert_agx_routes(&golden[1]);
     assert(golden[1].irq_routes[10].physical_irq == HV_APPLE_INPUT_PHYSICAL_PARENT_IRQ);
     assert(golden[1].irq_routes[10].vintid == HV_APPLE_INPUT_GUEST_VINTID);
+
+    /* Expanded RAM: EXP2481 contract.bin boot/GUEST_RAM values; the heap,
+     * firmware, ADT and boot-args anchors stay at the fixed Mu layout. */
+    options.expanded_ram = true;
+    assert(hv_launch_golden_j313_init(golden, &options));
+    for (unsigned int i = 0; i < HV_LAUNCH_PREFLIGHT_BLOCKING_CHECKPOINTS; i++) {
+        assert(golden[i].boot.ram_base == 0x818000000ULL);
+        assert(golden[i].boot.ram_size == 0x1c7708000ULL);
+        assert(golden[i].regions[0].base == 0x818000000ULL);
+        assert(golden[i].regions[0].size == 0x1c7708000ULL);
+        assert(golden[i].regions[1].base == 0x850000000ULL);
+        assert(golden[i].regions[7].base == 0x850000000ULL);
+        assert(golden[i].boot.guest_entry == 0x8510b4000ULL);
+    }
 
     puts("hv_launch_golden_j313_test: ok");
     return 0;
