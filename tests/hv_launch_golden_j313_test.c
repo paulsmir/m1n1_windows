@@ -79,6 +79,25 @@ int main(void)
         assert(golden[i].boot.guest_entry == 0x8510b4000ULL);
     }
 
+    /* Working profile = EXP2481 contract.bin route list at POST_HV_INIT,
+     * POST_MAPS and PRE_GUEST: 857, nine AGX G2 routes, AppleInput 330->865,
+     * ANS 590->960, all level; PRE_HV_INIT has only the vUART route. */
+    static const uint32_t exp2481_routes[][2] = {
+        {857, 857}, {563, 880}, {564, 881}, {565, 882}, {566, 883}, {579, 884},
+        {576, 885}, {575, 886}, {578, 887}, {577, 888}, {330, 865}, {590, 960},
+    };
+    options.ans_direct = true;
+    assert(hv_launch_golden_j313_init(golden, &options));
+    assert(golden[0].irq_route_count == 1);
+    for (unsigned int c = 1; c < HV_LAUNCH_PREFLIGHT_BLOCKING_CHECKPOINTS; c++) {
+        assert(golden[c].irq_route_count == 12);
+        for (unsigned int i = 0; i < 12; i++) {
+            assert(golden[c].irq_routes[i].physical_irq == exp2481_routes[i][0]);
+            assert(golden[c].irq_routes[i].vintid == exp2481_routes[i][1]);
+            assert(golden[c].irq_routes[i].flags == HV_CONTRACT_IRQ_LEVEL);
+        }
+    }
+
     puts("hv_launch_golden_j313_test: ok");
     return 0;
 }
