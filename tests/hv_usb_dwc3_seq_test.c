@@ -91,6 +91,22 @@ int main(void)
     hv_usb_dwc3_record_core_exit(&s, BASE);
     assert(hv_mmio_seq_start(&s) && hv_mmio_seq_step(&s, &be, 0, 8) == HV_MMIO_SEQ_DONE);
     assert(*reg(BASE + HV_DWC3_GUSB2PHYCFG0) && *reg(BASE + HV_DWC3_GUSB3PIPECTL0));
+    /* xHCI halt: R/S cleared at replay, HCH polled; EXP2396 CAPLENGTH 0x20. */
+    hv_mmio_seq_init(&s, ops, 32);
+    *reg(BASE) = 0x01100020U;
+    *reg(BASE + 0x20) = 0x5;   /* USBCMD: R/S | INTE */
+    *reg(BASE + 0x24) = 0;     /* USBSTS: running */
+    assert(hv_usb_xhci_record_halt(&s, BASE, rd, 0) && s.count == 2);
+    assert(*reg(BASE + 0x20) == 0x5); /* recording wrote nothing */
+    assert(hv_mmio_seq_start(&s));
+    assert(hv_mmio_seq_step(&s, &be, 0, 4) == HV_MMIO_SEQ_RUNNING);
+    assert(*reg(BASE + 0x20) == 0x4); /* only R/S cleared */
+    *reg(BASE + 0x24) = HV_XHCI_USBSTS_HCH;
+    assert(hv_mmio_seq_step(&s, &be, 200, 4) == HV_MMIO_SEQ_DONE);
+    /* Unpowered controller (CAPLENGTH reads 0): nothing recorded. */
+    hv_mmio_seq_init(&s, ops, 32);
+    *reg(BASE) = 0;
+    assert(!hv_usb_xhci_record_halt(&s, BASE, rd, 0) && s.count == 0);
     puts("hv_usb_dwc3_seq_test: OK");
     return 0;
 }

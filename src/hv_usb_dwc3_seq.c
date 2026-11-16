@@ -48,3 +48,18 @@ void hv_usb_dwc3_record_core_exit(struct hv_mmio_seq *s, u64 base)
     hv_mmio_seq_mask32(s, base + HV_DWC3_GUSB2PHYCFG0, 0, HV_DWC3_GUSB2PHYCFG_SUSPHY);
     hv_mmio_seq_mask32(s, base + HV_DWC3_GUSB3PIPECTL0, 0, HV_DWC3_GUSB3PIPECTL_SUSPHY);
 }
+
+bool hv_usb_xhci_record_halt(struct hv_mmio_seq *s, u64 xhci_base, hv_dwc3_read_fn read, void *ctx)
+{
+    u32 caplen;
+
+    if (!s || !read)
+        return false;
+    caplen = read(ctx, xhci_base) & 0xffU; /* CAPLENGTH, xHCI 1.2 section 5.3.1 */
+    if (caplen < 0x20U)
+        return false;
+    hv_mmio_seq_mask32(s, xhci_base + caplen, HV_XHCI_USBCMD_RS, 0);
+    hv_mmio_seq_poll32(s, xhci_base + caplen + 4, HV_XHCI_USBSTS_HCH, HV_XHCI_USBSTS_HCH,
+                       HV_XHCI_HALT_TIMEOUT_US);
+    return !s->overflow;
+}

@@ -51,4 +51,15 @@ bool hv_usb_dwc3_record_core_init_host(struct hv_mmio_seq *s, u64 base, hv_dwc3_
                                        void *ctx);
 void hv_usb_dwc3_record_core_exit(struct hv_mmio_seq *s, u64 base);
 
+/*
+ * xHCI halt for the XHCI_HALT step (the guest no longer drives the controller, or did not
+ * release it in time): clear USBCMD.R/S and wait for USBSTS.HCHalted.  xHCI 1.2 section
+ * 5.4.1: the controller halts within 16 ms of R/S being cleared.  CAPLENGTH is read at
+ * record time.  Returns false when CAPLENGTH is implausible (controller not powered).
+ */
+#define HV_XHCI_USBCMD_RS     (1U << 0)
+#define HV_XHCI_USBSTS_HCH    (1U << 0)
+#define HV_XHCI_HALT_TIMEOUT_US 16000U
+bool hv_usb_xhci_record_halt(struct hv_mmio_seq *s, u64 xhci_base, hv_dwc3_read_fn read, void *ctx);
+
 #endif
