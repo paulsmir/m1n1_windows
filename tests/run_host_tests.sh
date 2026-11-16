@@ -57,6 +57,7 @@ hv_bootstrap_manifest_test
 hv_bootstrap_test
 hv_autonomous_memory_test
 hv_autonomous_profile_test
+hv_autonomous_platform_test
 hv_autonomous_stage_test
 hv_autonomous_boot_test
 hv_autonomous_transport_test
@@ -433,6 +434,9 @@ for name in "$@"; do
             ;;
         hv_autonomous_profile_test)
             sources="$sources src/hv_autonomous_profile.c"
+            ;;
+        hv_autonomous_platform_test)
+            sources="$sources src/hv_autonomous_platform.c"
             ;;
         hv_autonomous_stage_test)
             sources="$sources src/hv_autonomous.c"

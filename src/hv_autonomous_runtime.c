@@ -15,6 +15,7 @@
 #include "hv_launch_preflight.h"
 #include "hv_autonomous_layout.generated.h"
 #include "hv_autonomous_memory.h"
+#include "hv_autonomous_platform.h"
 #include "hv_autonomous_profile.h"
 #include "hv_vgic.h"
 #include "iodev.h"
@@ -22,6 +23,7 @@
 #include "mcc.h"
 #include "memory.h"
 #include "minilzlib/minlzma.h"
+#include "soc.h"
 #include "string.h"
 #include "tinf/tinf.h"
 #include "types.h"
@@ -456,6 +458,44 @@ static bool seal_heap_below_guest(const struct hv_autonomous_runtime *runtime)
     return true;
 }
 
+/* run_uefi.py after cpufreq_init(): WOM1_PCPU_PSTATE (set_pcpu_pstate) and the
+ * default-on DRAMCFG follow (apply_dramcfg), both before hv_init(). */
+static bool apply_cpu_operating_point(const struct hv_autonomous_profile *profile)
+{
+    u32 pstate = profile->pcpu_pstate;
+    u32 threshold = 0;
+    bool fast = false;
+    int pmgr = adt_path_offset(adt, "/arm-io/pmgr");
+
+    if (pstate) {
+        if (chip_id != T8103 ||
+            cpufreq_set_cluster_pstate(HV_AUTONOMOUS_T8103_PCPU_CLUSTER, pstate) ||
+            cpufreq_get_cluster_pstate(HV_AUTONOMOUS_T8103_PCPU_CLUSTER) != (int)pstate) {
+            printf("PREFLIGHT FAIL checkpoint=PLATFORM reason=pcpu-pstate want=%u\n", pstate);
+            iodev_console_kick();
+            return false;
+        }
+        printf("Standalone: P-cluster P-state %u (%u MHz)\n", pstate,
+               hv_autonomous_t8103_pcpu_mhz(pstate));
+    }
+    if (chip_id != T8103)
+        return true;
+    if (pmgr < 0 || ADT_GETPROP(adt, pmgr, "mcx-fast-pcpu-frequency", &threshold) < 0)
+        threshold = 0;
+    if (!hv_autonomous_dramcfg_fast_wanted(pstate, threshold, &fast))
+        return false;
+    if (fast && mcc_dramcfg_set_fast(true)) {
+        printf("PREFLIGHT FAIL checkpoint=PLATFORM reason=dramcfg\n");
+        iodev_console_kick();
+        return false;
+    }
+    printf("Standalone: DRAMCFG P-cluster %u MHz, fast threshold %u MHz -> %s\n",
+           hv_autonomous_t8103_pcpu_mhz(pstate ? pstate : HV_AUTONOMOUS_T8103_PCPU_DEFAULT),
+           threshold, fast ? "FAST" : "boot values");
+    iodev_console_kick();
+    return true;
+}
+
 static bool runtime_stage(enum hv_autonomous_stage stage,
                           const struct hv_autonomous_payload *payload,
                           struct hv_autonomous_status *status, void *opaque)
@@ -537,7 +577,7 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
             }
             printf("PREFLIGHT PASS checkpoint=PLATFORM component=cpufreq\n");
             iodev_console_kick();
-            return true;
+            return apply_cpu_operating_point(&runtime->profile);
         }
         case HV_AUTONOMOUS_STAGE_DECOMPRESS: {
             u32 source_size = payload->compressed_size;
