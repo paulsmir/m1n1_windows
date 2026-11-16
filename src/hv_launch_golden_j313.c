@@ -17,7 +17,12 @@ static const struct hv_agx_g2_interrupt_route j313_agx_routes[] =
 _Static_assert(sizeof(j313_agx_routes) / sizeof(j313_agx_routes[0]) ==
                    HV_AGX_G2_INTERRUPT_ROUTE_COUNT,
                "generated AGX G2 route count");
-_Static_assert(1u + HV_AGX_G2_INTERRUPT_ROUTE_COUNT + 1u <=
+/* EXP2481 contract.bin POST_HV_INIT route 11 (hv_ans_broker_abi.h
+ * ANS_EXPECTED_PHYSICAL_IRQ -> ANS_GUEST_GSIV, level). */
+#define GOLDEN_J313_ANS_PHYSICAL_IRQ 590u
+#define GOLDEN_J313_ANS_GUEST_GSIV   960u
+
+_Static_assert(1u + HV_AGX_G2_INTERRUPT_ROUTE_COUNT + 1u + 1u <=
                    HV_CONTRACT_MAX_IRQ_ROUTES,
                "J313 launch route capacity");
 
@@ -109,6 +114,13 @@ static void fill_common(struct hv_contract_snapshot *snapshot, uint32_t checkpoi
         snapshot->irq_routes[snapshot->irq_route_count++] = (struct hv_contract_irq_route){
             .physical_irq = HV_APPLE_INPUT_PHYSICAL_PARENT_IRQ,
             .vintid = HV_APPLE_INPUT_GUEST_VINTID,
+            .flags = HV_CONTRACT_IRQ_LEVEL,
+        };
+    }
+    if (options->ans_direct && checkpoint != HV_CONTRACT_PRE_HV_INIT) {
+        snapshot->irq_routes[snapshot->irq_route_count++] = (struct hv_contract_irq_route){
+            .physical_irq = GOLDEN_J313_ANS_PHYSICAL_IRQ,
+            .vintid = GOLDEN_J313_ANS_GUEST_GSIV,
             .flags = HV_CONTRACT_IRQ_LEVEL,
         };
     }

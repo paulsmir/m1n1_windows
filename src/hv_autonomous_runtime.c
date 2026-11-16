@@ -9,6 +9,8 @@
 #include "heapblock.h"
 #include "hv.h"
 #include "hv_agx_power_broker.h"
+#include "hv_ans_broker_abi.h"
+#include "hv_ans_platform.h"
 #include "hv_assisted_layout.h"
 #include "hv_launch_golden_j313.h"
 #include "hv_launch_j313.h"
@@ -538,6 +540,7 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
             const struct hv_launch_golden_j313_options golden_options = {
                 .apple_input_declared = adt_path_offset(adt, "/arm-io/spi3/ipd") >= 0,
                 .expanded_ram = runtime->profile.expanded_ram,
+                .ans_direct = runtime->profile.ans_direct,
             };
             if (!hv_launch_golden_j313_init(runtime->golden, &golden_options)) {
                 printf("PREFLIGHT FAIL checkpoint=PRE_HV_INIT reason=golden\n");
@@ -607,8 +610,26 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
         case HV_AUTONOMOUS_STAGE_VGIC:
             return true; // hv_init() owns vGIC/PSCI initialization.
         case HV_AUTONOMOUS_STAGE_PCI_NVME:
-            return hv_pci_init(layout->pci_ecam, layout->pci_bar_window,
-                               layout->nvme_vintid);
+            if (!hv_pci_init(layout->pci_ecam, layout->pci_bar_window, layout->nvme_vintid))
+                return false;
+            /* HV.init() map_ans_native_broker() with WOM1_STORAGE_MODE=ANS_NATIVE
+             * and WOM1_ANS_DIRECT=1: broker page, private ANS hooks, IRQ route
+             * 590->960, then direct mode (controller released to the guest at
+             * the EBS hand-off). Arguments are the ABI constants that
+             * config/j313-ans.json carries; the C side rejects any other. */
+            if (!runtime->profile.ans_direct)
+                return true;
+            if (!hv_map_ans_broker(ANS_BROKER_BASE, ANS_BROKER_SIZE, ANS_GUEST_GSIV,
+                                   ANS_ABI_MAJOR) ||
+                !hv_ans_direct(ANS_ABI_MAJOR)) {
+                printf("PREFLIGHT FAIL checkpoint=PCI_NVME reason=ans-direct\n");
+                iodev_console_kick();
+                return false;
+            }
+            printf("Standalone: ANS-DIRECT armed broker=0x%lx IRQ %u->%u\n",
+                   (u64)ANS_BROKER_BASE, (u32)ANS_EXPECTED_PHYSICAL_IRQ, (u32)ANS_GUEST_GSIV);
+            iodev_console_kick();
+            return true;
         case HV_AUTONOMOUS_STAGE_XHCI:
             // Broad /arm-io pass-through is installed after hv_init(); restore
             // the diagnostic/DART hook over the physical xHCI page last.
