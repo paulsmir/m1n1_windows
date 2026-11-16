@@ -22,6 +22,9 @@ void hv_agx_scanout_service_run_once(void);
 #ifdef HV_SMC_IRQ_ROUTE
 #include "hv_smc_irq.h"
 #endif
+#if defined(HV_CAMERA_ISP) || defined(HV_CAMERA_ISP_DAPF)
+#include "hv_camera_isp.h"
+#endif
 #include "hv_nvme_queue.h"
 #include "hv_vgic.h"
 #include "memory.h"
@@ -223,6 +226,16 @@ bool hv_init(void)
         printf("HV: AGX G2 interrupt route registration failed\n");
         return false;
     }
+#ifdef HV_CAMERA_ISP
+    /* Built-in camera: route the ISP and ISP-DART lines (contract
+     * config/<machine>-isp.json); a missing or mismatching ADT node only
+     * leaves the camera without interrupts. */
+    (void)hv_camera_isp_prepare();
+#endif
+#ifdef HV_CAMERA_ISP_DAPF
+    /* Same DAPF programming as kboot_boot does for Linux. */
+    (void)hv_camera_isp_dapf();
+#endif
 #ifdef HV_DISABLE_APPLE_INPUT
     /* Narrow hardware A/B profile: preserve every other launch contract while
      * proving whether the optional SPI-HID mapping/route affects guest timing. */

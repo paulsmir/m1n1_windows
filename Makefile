@@ -138,6 +138,20 @@ CFG += AGX_GUEST_VMID1
 CFLAGS += -DAGX_GUEST_VMID1=1
 endif
 
+# HV_CAMERA_ISP: route the built-in camera's ISP and ISP-DART interrupts to
+# the guest (hv_camera_isp.c).  HV_CAMERA_ISP_DAPF: also program the ISP DART
+# address filter from the ADT, as kboot does for Linux.  Off by default.
+ifeq ($(HV_CAMERA_ISP),1)
+CFG += HV_CAMERA_ISP
+CFLAGS += -DHV_CAMERA_ISP=1
+OBJECTS_CAMERA_ISP := hv_camera_isp.o
+endif
+ifeq ($(HV_CAMERA_ISP_DAPF),1)
+CFG += HV_CAMERA_ISP_DAPF
+CFLAGS += -DHV_CAMERA_ISP_DAPF=1
+OBJECTS_CAMERA_ISP := hv_camera_isp.o
+endif
+
 # CPPC_CAPACITY_SCALE: _CPC performance on a per-core capacity scale instead
 # of MHz (src/cppc_scale.h).  Must be paired with the matching Mu DSDT
 # (handoff cppc-scale); off by default so the default image is unchanged.
@@ -478,7 +492,7 @@ OBJECTS := \
 	hv_launch_contract.o \
 	hv_launch_j313.o hv_launch_transport.o hv_pci_state.o hv_stage2_state.o hv_stage_role.o \
 	hv_launch_snapshot.o hv_launch_preflight.o hv_watchdog_snapshot.o \
-	$(DCP_OBJECTS) $(OBJECTS_PSCI_OFF_HOLD) \
+	$(DCP_OBJECTS) $(OBJECTS_PSCI_OFF_HOLD) $(OBJECTS_CAMERA_ISP) \
 	$(MINILZLIB_OBJECTS) $(TINF_OBJECTS) $(DLMALLOC_OBJECTS) $(LIBFDT_OBJECTS) $(RUST_LIB)
 
 FP_OBJECTS := \
