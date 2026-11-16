@@ -22,6 +22,7 @@ static struct hv_apple_audio_observed good(void)
     o.mmio_base[2] = HV_APPLE_AUDIO_ADMAC_BASE; o.mmio_size[2] = HV_APPLE_AUDIO_ADMAC_SIZE;
     o.mmio_base[3] = HV_APPLE_AUDIO_NCO_BASE; o.mmio_size[3] = HV_APPLE_AUDIO_NCO_SIZE;
     o.mmio_base[4] = HV_APPLE_AUDIO_CODEC_I2C_BASE; o.mmio_size[4] = HV_APPLE_AUDIO_CODEC_I2C_SIZE;
+    o.mmio_base[5] = HV_APPLE_AUDIO_DART_BASE; o.mmio_size[5] = HV_APPLE_AUDIO_DART_SIZE;
     return o;
 }
 
@@ -40,7 +41,7 @@ int main(void)
           p.act[0].b == 181 && p.act[0].c == 0);
 
     /* A1 (platform): SDZ low first, power before muxes, codec reset after,
-     * exactly five contract maps and two routes 626->889, 630->890. */
+     * exactly six contract maps (incl. the audio DART MMIO the driver owns) and two routes 626->889, 630->890. */
     CHECK(hv_apple_audio_plan(&o, HV_AUDIO_FLAG_SDZ_GUARD | HV_AUDIO_FLAG_PLATFORM, &p) == HV_AUDIO_OK);
     CHECK(p.act[0].kind == HV_AUDIO_ACT_GPIO_OUT && p.act[0].b == 181 && p.act[0].c == 0);
     for (i = 0; i < p.count; i++) {
@@ -56,7 +57,7 @@ int main(void)
         }
     }
     CHECK(powers == hv_apple_audio_power_path_count && muxes_at > last_power && reset_at > muxes_at);
-    CHECK(maps == 5 && routes == 2);
+    CHECK(maps == 6 && routes == 2 && p.count == 15);
     CHECK(p.act[p.count - 2].a == 626 && p.act[p.count - 2].b == 889);
     CHECK(p.act[p.count - 1].a == 630 && p.act[p.count - 1].b == 890);
     for (i = 0; i < p.count; i++)

@@ -27,16 +27,17 @@ const u32 hv_apple_audio_power_path_count =
 
 const char *const hv_apple_audio_mmio_paths[HV_AUDIO_MMIO_COUNT] = {
     "/arm-io/mca-switch", "/arm-io/mca-switch", "/arm-io/admac-sio", "/arm-io/nco", "/arm-io/i2c3",
+    "/arm-io/dart-sio",
 };
-const u32 hv_apple_audio_mmio_reg_index[HV_AUDIO_MMIO_COUNT] = {0, 1, 0, 0, 0};
+const u32 hv_apple_audio_mmio_reg_index[HV_AUDIO_MMIO_COUNT] = {0, 1, 0, 0, 0, 0};
 
 static const u64 expected_base[HV_AUDIO_MMIO_COUNT] = {
     HV_APPLE_AUDIO_MCA_CLUSTER_BASE, HV_APPLE_AUDIO_MCA_SWITCH_BASE, HV_APPLE_AUDIO_ADMAC_BASE,
-    HV_APPLE_AUDIO_NCO_BASE, HV_APPLE_AUDIO_CODEC_I2C_BASE,
+    HV_APPLE_AUDIO_NCO_BASE, HV_APPLE_AUDIO_CODEC_I2C_BASE, HV_APPLE_AUDIO_DART_BASE,
 };
 static const u64 expected_size[HV_AUDIO_MMIO_COUNT] = {
     HV_APPLE_AUDIO_MCA_CLUSTER_SIZE, HV_APPLE_AUDIO_MCA_SWITCH_SIZE, HV_APPLE_AUDIO_ADMAC_SIZE,
-    HV_APPLE_AUDIO_NCO_SIZE, HV_APPLE_AUDIO_CODEC_I2C_SIZE,
+    HV_APPLE_AUDIO_NCO_SIZE, HV_APPLE_AUDIO_CODEC_I2C_SIZE, HV_APPLE_AUDIO_DART_SIZE,
 };
 
 u32 hv_apple_audio_gpio_out(u32 current, bool high)

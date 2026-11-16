@@ -42,7 +42,7 @@ struct hv_apple_audio_action {
 };
 
 #define HV_AUDIO_MAX_ACTIONS 20u
-#define HV_AUDIO_MMIO_COUNT 5u
+#define HV_AUDIO_MMIO_COUNT 6u
 
 struct hv_apple_audio_plan {
     u32 count;
@@ -56,7 +56,7 @@ struct hv_apple_audio_observed {
     u64 ap_gpio_size;
     u64 nub_gpio_base;
     u64 nub_gpio_size;
-    u64 mmio_base[HV_AUDIO_MMIO_COUNT]; /* mca cluster, mca switch, admac, nco, codec i2c */
+    u64 mmio_base[HV_AUDIO_MMIO_COUNT]; /* mca cluster, mca switch, admac, nco, codec i2c, audio dart */
     u64 mmio_size[HV_AUDIO_MMIO_COUNT];
 };
 
