@@ -92,6 +92,7 @@ hv_usb_pc_test
 hv_i2c_async_test
 hv_usb_mailbox_test
 hv_mmio_seq_test
+hv_usb_dwc3_seq_test
 tps6598x_cmd_test
 iodev_console_backpressure_test
 ringbuffer_test
@@ -411,6 +412,10 @@ for name in "$@"; do
         hv_usb_observe_test)
             definitions="-DHV_USB_OBSERVE_HOST_TEST -DHV_USB_TYPEC_HOST_TEST -DHV_USB_PC_HOST_TEST -DHV_I2C_ASYNC_HOST_TEST"
             sources="$sources src/hv_usb_observe.c src/hv_usb_typec.c src/hv_usb_pc.c src/hv_i2c_async.c"
+            ;;
+        hv_usb_dwc3_seq_test)
+            definitions="-DHV_MMIO_SEQ_HOST_TEST"
+            sources="$sources src/hv_usb_dwc3_seq.c src/hv_mmio_seq.c"
             ;;
         hv_mmio_seq_test)
             definitions="-DHV_MMIO_SEQ_HOST_TEST"
