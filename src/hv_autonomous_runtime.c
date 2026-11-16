@@ -16,6 +16,7 @@
 #include "hv_launch_j313.h"
 #include "hv_launch_preflight.h"
 #include "hv_autonomous_layout.generated.h"
+#include "hv_cppc.h"
 #include "hv_autonomous_memory.h"
 #include "hv_autonomous_platform.h"
 #include "hv_autonomous_profile.h"
@@ -669,6 +670,14 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
         case HV_AUTONOMOUS_STAGE_ENTERED: {
             if (!check_launch_checkpoint(runtime, HV_CONTRACT_PRE_GUEST))
                 return false;
+            /* run_uefi.py configure_display_consumers(): WOM1_CPPC=1 maps the
+             * _CPC register page (P_HV_MAP_CPPC) after the PRE_GUEST capture,
+             * immediately before guest entry. */
+            if (runtime->profile.cppc && !hv_cppc_map()) {
+                printf("PREFLIGHT FAIL checkpoint=PRE_GUEST reason=cppc\n");
+                iodev_console_kick();
+                return false;
+            }
             return hv_launch_preflight_enter(&runtime->preflight, enter_validated_guest,
                                              runtime);
         }
