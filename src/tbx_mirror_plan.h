@@ -32,6 +32,7 @@
 #include <stdint.h>
 typedef uint32_t u32;
 typedef uint64_t u64;
+typedef int64_t s64;
 #else
 #include "types.h"
 #endif
@@ -80,6 +81,17 @@ bool tbx_mirror_fit(u32 panel_w, u32 panel_h, u32 ext_w, u32 ext_h, struct tbx_m
  * rectangle is empty or leaves the panel. */
 bool tbx_mirror_scale(const struct tbx_mirror_rect *panel_dst, u32 panel_w, u32 panel_h,
                       const struct tbx_mirror_rect *fit, struct tbx_mirror_rect *out);
+
+/*
+ * R3 fallback (TBX_MIRROR_NOSCALE): the panel placed 1:1, centred on the
+ * external mode (cropped where it is larger, black around it where it is
+ * smaller).  <src>/<panel_dst> of a frame become <src_out>/<dst_out> in
+ * external coordinates; false when the source is scaled by the guest
+ * (src size != panel_dst size) or nothing remains after clipping.
+ */
+bool tbx_mirror_place_1to1(const struct tbx_mirror_rect *src, const struct tbx_mirror_rect *panel_dst,
+                           u32 panel_w, u32 panel_h, u32 ext_w, u32 ext_h,
+                           struct tbx_mirror_rect *src_out, struct tbx_mirror_rect *dst_out);
 
 /* The source rule above; fills <out> for GOP and POOL. */
 u32 tbx_mirror_pick(const struct tbx_mirror_inputs *in, struct tbx_mirror_frame *out);

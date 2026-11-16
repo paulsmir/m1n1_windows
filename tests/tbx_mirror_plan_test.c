@@ -181,6 +181,29 @@ static void test_pick(void)
            g.panel_dst.w == 1280);
 }
 
+static void test_place_1to1(void)
+{
+    struct tbx_mirror_rect src = {0, 0, 2560, 1600}, d = {0, 0, 2560, 1600}, so, dout;
+
+    /* 3440x1440: 440 px bars left/right, 80 lines cropped top and bottom */
+    assert(tbx_mirror_place_1to1(&src, &d, 2560, 1600, 3440, 1440, &so, &dout));
+    assert(dout.x == 440 && dout.y == 0 && dout.w == 2560 && dout.h == 1440);
+    assert(so.x == 0 && so.y == 80 && so.w == 2560 && so.h == 1440);
+    /* 1920x1200: centre 1920x1200 of the panel */
+    assert(tbx_mirror_place_1to1(&src, &d, 2560, 1600, 1920, 1200, &so, &dout));
+    assert(dout.x == 0 && dout.y == 0 && dout.w == 1920 && dout.h == 1200);
+    assert(so.x == 320 && so.y == 200);
+    /* a sub-rectangle of the panel follows the same placement */
+    struct tbx_mirror_rect s2 = {0, 0, 100, 100}, d2 = {0, 0, 100, 100};
+    assert(!tbx_mirror_place_1to1(&s2, &d2, 2560, 1600, 1920, 1200, &so, &dout)); /* cropped away */
+    d2 = (struct tbx_mirror_rect){400, 300, 100, 100};
+    assert(tbx_mirror_place_1to1(&s2, &d2, 2560, 1600, 1920, 1200, &so, &dout));
+    assert(dout.x == 80 && dout.y == 100 && dout.w == 100 && so.x == 0);
+    /* a guest-scaled layer is not placed 1:1 */
+    struct tbx_mirror_rect s3 = {0, 0, 1280, 800};
+    assert(!tbx_mirror_place_1to1(&s3, &d, 2560, 1600, 3440, 1440, &so, &dout));
+}
+
 static void test_chunk(void)
 {
     assert(tbx_mirror_chunk(0, 0x3b800000, 0x800000) == 0x800000);
@@ -194,6 +217,7 @@ int main(void)
     test_fit();
     test_scale();
     test_pick();
+    test_place_1to1();
     test_chunk();
     printf("tbx_mirror_plan_test: ok\n");
     return 0;

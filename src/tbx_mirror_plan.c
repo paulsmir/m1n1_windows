@@ -156,3 +156,28 @@ u64 tbx_mirror_chunk(u64 done, u64 total, u64 chunk)
         return 0;
     return total - done < chunk ? total - done : chunk;
 }
+
+bool tbx_mirror_place_1to1(const struct tbx_mirror_rect *src, const struct tbx_mirror_rect *d,
+                           u32 panel_w, u32 panel_h, u32 ext_w, u32 ext_h,
+                           struct tbx_mirror_rect *so, struct tbx_mirror_rect *dout)
+{
+    if (!src || !d || !so || !dout || !d->w || !d->h || src->w != d->w || src->h != d->h ||
+        !panel_w || !panel_h || !ext_w || !ext_h)
+        return false;
+    /* panel origin on the external mode (may be negative) */
+    s64 ox = ((s64)ext_w - (s64)panel_w) / 2, oy = ((s64)ext_h - (s64)panel_h) / 2;
+    s64 x0 = ox + d->x, y0 = oy + d->y, x1 = x0 + d->w, y1 = y0 + d->h;
+    s64 cx0 = x0 < 0 ? 0 : x0, cy0 = y0 < 0 ? 0 : y0;
+    s64 cx1 = x1 > (s64)ext_w ? (s64)ext_w : x1, cy1 = y1 > (s64)ext_h ? (s64)ext_h : y1;
+    if (cx1 <= cx0 || cy1 <= cy0)
+        return false;
+    dout->x = (u32)cx0;
+    dout->y = (u32)cy0;
+    dout->w = (u32)(cx1 - cx0);
+    dout->h = (u32)(cy1 - cy0);
+    so->x = src->x + (u32)(cx0 - x0);
+    so->y = src->y + (u32)(cy0 - y0);
+    so->w = dout->w;
+    so->h = dout->h;
+    return true;
+}

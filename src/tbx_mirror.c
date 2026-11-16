@@ -120,6 +120,9 @@ static bool start(void)
     rtkit_set_deadline(m.x->dcp->rtkit, 0);
     dcp_ib_swap_async_init(&m.swap);
     m.running = true;
+#ifdef TBX_MIRROR_NOSCALE
+    printf("TBX mirror: NOSCALE (1:1, centred, cropped)\n");
+#endif
     printf("TBX mirror: on, external %ux%u, panel %ux%u fitted at %u,%u %ux%u\n", m.ext_w,
            m.ext_h, HV_AGX_SCANOUT_J313_WIDTH, HV_AGX_SCANOUT_J313_HEIGHT, m.fit.x, m.fit.y,
            m.fit.w, m.fit.h);
@@ -279,13 +282,21 @@ static void swap_start(const struct tbx_mirror_frame *f)
         .transform = XFRM_NONE,
     };
 
-    if (!tbx_mirror_scale(&f->panel_dst, HV_AGX_SCANOUT_J313_WIDTH, HV_AGX_SCANOUT_J313_HEIGHT,
-                          &m.fit, &dst)) {
+    struct tbx_mirror_rect src = f->src;
+#ifdef TBX_MIRROR_NOSCALE
+    /* R3 fallback: 1:1, centred, cropped (no scaler use) */
+    bool placed = tbx_mirror_place_1to1(&f->src, &f->panel_dst, HV_AGX_SCANOUT_J313_WIDTH,
+                                        HV_AGX_SCANOUT_J313_HEIGHT, m.ext_w, m.ext_h, &src, &dst);
+#else
+    bool placed = tbx_mirror_scale(&f->panel_dst, HV_AGX_SCANOUT_J313_WIDTH,
+                                   HV_AGX_SCANOUT_J313_HEIGHT, &m.fit, &dst);
+#endif
+    if (!placed) {
         m.shown = *f; /* nothing to show for this rectangle; wait for a change */
         m.have_shown = true;
         return;
     }
-    dcp_rect_t source = {f->src.w, f->src.h, f->src.x, f->src.y};
+    dcp_rect_t source = {src.w, src.h, src.x, src.y};
     dcp_rect_t target = {dst.w, dst.h, dst.x, dst.y};
 
     dcp_ib_swap_async_init(&m.swap);

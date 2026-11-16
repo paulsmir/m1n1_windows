@@ -450,6 +450,10 @@ $(error TBX_MIRROR=1 needs TBX_COLDPLUG=1)
 endif
 CFLAGS += -DTBX_MIRROR=1
 OBJECTS += tbx_mirror.o tbx_mirror_plan.o
+# R3 fallback: no scaler, the panel placed 1:1 and centred
+ifeq ($(TBX_MIRROR_NOSCALE),1)
+CFLAGS += -DTBX_MIRROR_NOSCALE=1
+endif
 endif
 
 FP_OBJECTS := \
