@@ -16,6 +16,7 @@
  * License: SPDX-License-Identifier: MIT OR BSD-3-Clause
 */
 
+#include "hv_apple_audio.h"
 #include "hv.h"
 #include "hv_psci.h"
 #include "assert.h"
@@ -1601,6 +1602,7 @@ int hv_psci_suspend_cpu(uint64_t power_state, uint64_t cpu_reentry_addr, uint64_
 // N/A
 //
 void hv_psci_reset_system(void) {
+   hv_apple_audio_speaker_guard(); /* speakers to hardware shutdown before reset */
    //
    // RST-2B: bounded, so a host that stops draining USB cannot keep us from the reset.
    //
@@ -1620,6 +1622,7 @@ void hv_psci_reset_system(void) {
 // N/A
 //
 void hv_psci_turn_off_system(void) {
+   hv_apple_audio_speaker_guard();
    //
    // Same as flush_and_reboot(), with the reset-path flush bound (RST-2B).
    //
