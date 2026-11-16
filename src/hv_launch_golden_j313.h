@@ -8,8 +8,14 @@
 /* Blocking subset captured from the clean eight-core assisted launch on J313.
  * This is intentionally structured data rather than a copied runtime blob so
  * reviewers can see every launch invariant that gates autonomous entry. */
+struct hv_launch_golden_j313_options {
+    bool apple_input_declared;
+    /* --guest-ram-profile expanded: guest RAM from 0x818000000 (EXP2481). */
+    bool expanded_ram;
+};
+
 bool hv_launch_golden_j313_init(
     struct hv_contract_snapshot out[HV_LAUNCH_PREFLIGHT_BLOCKING_CHECKPOINTS],
-    bool apple_input_declared);
+    const struct hv_launch_golden_j313_options *options);
 
 #endif

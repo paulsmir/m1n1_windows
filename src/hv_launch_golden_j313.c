@@ -43,16 +43,28 @@ static void fill_cpu(struct hv_contract_cpu *cpu, uint64_t mpidr, bool initializ
     };
 }
 
+/* Guest RAM of the two measured assisted profiles: legacy (EXP2423-era golden)
+ * and expanded (EXP2481 contract.bin, bench standard since 2026-11-15). Both
+ * end at the J313 platform RAM end 0x9df708000. */
+#define GOLDEN_J313_RAM_BASE          0x850000000ULL
+#define GOLDEN_J313_EXPANDED_RAM_BASE 0x818000000ULL
+#define GOLDEN_J313_RAM_END           0x9df708000ULL
+
 static void fill_common(struct hv_contract_snapshot *snapshot, uint32_t checkpoint,
-                        bool apple_input_declared)
+                        const struct hv_launch_golden_j313_options *options)
 {
+    const bool apple_input_declared = options->apple_input_declared;
+    const uint64_t ram_base =
+        options->expanded_ram ? GOLDEN_J313_EXPANDED_RAM_BASE : GOLDEN_J313_RAM_BASE;
+    const uint64_t ram_size = GOLDEN_J313_RAM_END - ram_base;
+
     snapshot->identity = (struct hv_contract_identity){
         .target = GOLDEN_J313_TARGET,
         .schema_revision = GOLDEN_J313_SCHEMA_REVISION,
     };
     snapshot->boot = (struct hv_contract_boot){
-        .ram_base = 0x850000000ULL,
-        .ram_size = 0x18f708000ULL,
+        .ram_base = ram_base,
+        .ram_size = ram_size,
         .guest_entry = 0x8510b4000ULL,
         .args = {0x8533e8000ULL, 0, 0, 0},
     };
@@ -60,7 +72,7 @@ static void fill_common(struct hv_contract_snapshot *snapshot, uint32_t checkpoi
     for (uint32_t i = 0; i < HV_CONTRACT_DIGEST_SIZE; i++)
         snapshot->adt_digest[i] = j313_adt_digest[i];
     snapshot->regions[0] = (struct hv_contract_region){
-        .kind = HV_CONTRACT_REGION_GUEST_RAM, .base = 0x850000000ULL, .size = 0x18f708000ULL};
+        .kind = HV_CONTRACT_REGION_GUEST_RAM, .base = ram_base, .size = ram_size};
     snapshot->regions[1] = (struct hv_contract_region){
         .kind = HV_CONTRACT_REGION_HEAP, .base = 0x850000000ULL, .size = 0x1000000ULL};
     snapshot->regions[2] = (struct hv_contract_region){
@@ -114,9 +126,9 @@ static void fill_common(struct hv_contract_snapshot *snapshot, uint32_t checkpoi
 
 bool hv_launch_golden_j313_init(
     struct hv_contract_snapshot out[HV_LAUNCH_PREFLIGHT_BLOCKING_CHECKPOINTS],
-    bool apple_input_declared)
+    const struct hv_launch_golden_j313_options *options)
 {
-    if (!out)
+    if (!out || !options)
         return false;
     for (uint32_t i = 0; i < HV_LAUNCH_PREFLIGHT_BLOCKING_CHECKPOINTS; i++)
         out[i] = (struct hv_contract_snapshot){0};
@@ -125,7 +137,7 @@ bool hv_launch_golden_j313_init(
         out[i].header.version = HV_CONTRACT_VERSION;
         out[i].header.checkpoint = i;
         out[i].header.sequence = i + 1;
-        fill_common(&out[i], i, apple_input_declared);
+        fill_common(&out[i], i, options);
         if (!hv_contract_finalize(&out[i]))
             return false;
     }

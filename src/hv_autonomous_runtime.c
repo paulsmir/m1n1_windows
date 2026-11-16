@@ -31,6 +31,9 @@ struct hv_autonomous_runtime {
     void *firmware;
     u32 firmware_size;
     u64 ram_end;
+    /* Guest RAM base: layout phys_base, or 0x818000000 for expanded RAM. The
+     * Mu image, ADT and boot args stay anchored at the layout phys_base. */
+    u64 ram_base;
     struct hv_autonomous_profile profile;
     struct hv_assisted_layout guest_layout;
     struct hv_contract_snapshot golden[HV_LAUNCH_PREFLIGHT_BLOCKING_CHECKPOINTS];
@@ -51,15 +54,15 @@ static bool publish_runtime_launch_state(struct hv_autonomous_runtime *runtime,
 
     state->identity = reference->identity;
     state->boot = reference->boot;
-    state->boot.ram_base = layout->phys_base;
-    state->boot.ram_size = runtime->ram_end - layout->phys_base;
+    state->boot.ram_base = runtime->ram_base;
+    state->boot.ram_size = runtime->ram_end - runtime->ram_base;
     state->boot.guest_entry = layout->firmware_base;
     state->boot.args[0] = layout->boot_args_base;
     state->adt_size = cur_boot_args.devtree_size;
     state->region_count = reference->region_count;
     for (u32 i = 0; i < state->region_count; i++)
         state->regions[i] = reference->regions[i];
-    state->regions[HV_CONTRACT_REGION_GUEST_RAM].base = layout->phys_base;
+    state->regions[HV_CONTRACT_REGION_GUEST_RAM].base = runtime->ram_base;
     state->regions[HV_CONTRACT_REGION_GUEST_RAM].size = state->boot.ram_size;
     state->regions[HV_CONTRACT_REGION_HEAP].base = layout->phys_base;
     state->regions[HV_CONTRACT_REGION_FIRMWARE].base = layout->firmware_base;
@@ -262,11 +265,13 @@ static bool prepare_boot_data(struct hv_autonomous_runtime *runtime,
                     sizeof(guest_kernel)) < 0)
         return false;
 
-    guest_args.phys_base = layout->phys_base;
-    guest_args.mem_size = runtime->ram_end - layout->phys_base;
-    guest_args.virt_base = 0xfffffe0010000000ULL + (layout->phys_base & (SZ_32M - 1));
+    /* HV.load_raw(): phys_base/mem_size/virt_base/devtree follow the guest RAM
+     * base (expanded: 0x818000000) while the image stays at the layout base. */
+    guest_args.phys_base = runtime->ram_base;
+    guest_args.mem_size = runtime->ram_end - runtime->ram_base;
+    guest_args.virt_base = 0xfffffe0010000000ULL + (runtime->ram_base & (SZ_32M - 1));
     guest_args.devtree = (void *)(guest_args.virt_base + runtime->guest_layout.adt_base -
-                                  layout->phys_base);
+                                  runtime->ram_base);
     guest_args.devtree_size = cur_boot_args.devtree_size;
     guest_args.top_of_kernel_data = runtime->guest_layout.top_of_kernel_data;
     guest_args.video.base = layout->virtual_fb_base;
@@ -320,8 +325,8 @@ static bool map_stage2(const struct hv_autonomous_runtime *runtime)
      * bring-up observe host defaults and caused the standalone-only CPU1
      * failure caught by the POST_HV_INIT contract. */
     hv_prepare_guest_cpu_state();
-    if (hv_map_hw(layout->phys_base, layout->phys_base,
-                  runtime->ram_end - layout->phys_base))
+    if (hv_map_hw(runtime->ram_base, runtime->ram_base,
+                  runtime->ram_end - runtime->ram_base))
         return false;
     if (hv_map_hw(layout->low_mem_ipa, layout->low_mem_pa, layout->low_mem_size))
         return false;
@@ -344,6 +349,72 @@ static bool map_vuart_from_adt(void)
     return hv_map_vuart(base, interrupts[0], IODEV_UART);
 }
 
+#define ADT_CARVEOUT_IDS 256u
+static struct hv_autonomous_range adt_carveouts[ADT_CARVEOUT_IDS];
+
+/* /chosen/carveout-memory-map region-id-N pairs, as read by guest_memory.py. */
+static bool read_adt_carveouts(size_t *count)
+{
+    int node = adt_path_offset(adt, "/chosen/carveout-memory-map");
+    size_t n = 0;
+
+    if (node < 0)
+        return false;
+    for (u32 id = 0; id < ADT_CARVEOUT_IDS; id++) {
+        char name[24];
+        u32 len = 0;
+        snprintf(name, sizeof(name), "region-id-%u", id);
+        const u64 *value = adt_getprop(adt, node, name, &len);
+        if (!value)
+            continue;
+        if (len != 16)
+            return false;
+        adt_carveouts[n++] = (struct hv_autonomous_range){value[0], value[1]};
+    }
+    *count = n;
+    return true;
+}
+
+/* Expanded RAM admission, before any guest write (run_uefi.py expanded_ram_base). */
+static bool select_ram_base(struct hv_autonomous_runtime *runtime)
+{
+    const struct hv_autonomous_layout *layout = &J313_AUTONOMOUS_LAYOUT;
+    size_t count = 0;
+
+    runtime->ram_base = layout->phys_base;
+    if (!runtime->profile.expanded_ram)
+        return true;
+    if (!read_adt_carveouts(&count) ||
+        !hv_autonomous_expanded_ram_valid(
+            (u64)heapblock_alloc(0), HV_AUTONOMOUS_EXPANDED_RAM_BASE, layout->phys_base,
+            cur_boot_args.phys_base, cur_boot_args.mem_size, adt_carveouts, count)) {
+        printf("Standalone: expanded RAM refused base=0x%lx heap=0x%lx carveouts=%lu\n",
+               (u64)HV_AUTONOMOUS_EXPANDED_RAM_BASE, (u64)heapblock_alloc(0), (u64)count);
+        return false;
+    }
+    runtime->ram_base = HV_AUTONOMOUS_EXPANDED_RAM_BASE;
+    printf("Standalone: expanded guest RAM base=0x%lx (layout base 0x%lx)\n",
+           runtime->ram_base, layout->phys_base);
+    return true;
+}
+
+/* P_HV_LAUNCH_PUBLISH seal_heap_below_guest(): from here on every m1n1
+ * heapblock allocation (incl. DART tables after guest entry) stays below the
+ * guest RAM window that ANS DMA admission treats as guest-owned. */
+static bool seal_heap_below_guest(const struct hv_autonomous_runtime *runtime)
+{
+    u64 top = (u64)heapblock_alloc(0);
+
+    if (top > runtime->ram_base || !heapblock_set_ceiling((void *)runtime->ram_base)) {
+        printf("Standalone: heap seal refused top=0x%lx guest RAM base=0x%lx\n", top,
+               runtime->ram_base);
+        return false;
+    }
+    printf("Standalone: heap sealed below guest RAM 0x%lx (top 0x%lx)\n", runtime->ram_base,
+           top);
+    return true;
+}
+
 static bool runtime_stage(enum hv_autonomous_stage stage,
                           const struct hv_autonomous_payload *payload,
                           struct hv_autonomous_status *status, void *opaque)
@@ -360,12 +431,14 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
                 payload->uncompressed_size > UINT32_MAX)
                 return false;
 
+            if (!select_ram_base(runtime))
+                return false;
             if (!hv_autonomous_resolve_ram_end(
-                    layout->phys_base, layout->ram_end, cur_boot_args.phys_base,
+                    runtime->ram_base, layout->ram_end, cur_boot_args.phys_base,
                     cur_boot_args.mem_size, &runtime->ram_end)) {
                 printf("Standalone: invalid RAM bounds guest=0x%lx configured=0x%lx "
                        "platform=0x%lx+0x%lx\n",
-                       layout->phys_base, layout->ram_end, cur_boot_args.phys_base,
+                       runtime->ram_base, layout->ram_end, cur_boot_args.phys_base,
                        cur_boot_args.mem_size);
                 return false;
             }
@@ -373,7 +446,7 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
             printf("Standalone: RAM configured=0x%lx platform=0x%lx effective=0x%lx "
                    "size=0x%lx\n",
                    layout->ram_end, cur_boot_args.phys_base + cur_boot_args.mem_size,
-                   runtime->ram_end, runtime->ram_end - layout->phys_base);
+                   runtime->ram_end, runtime->ram_end - runtime->ram_base);
             iodev_console_kick();
             printf("PREFLIGHT INIT step=golden begin\n");
             iodev_console_kick();
@@ -381,10 +454,11 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
              * its dynamic IRQ route when the device is actually declared.
              * A declared but malformed device remains fail-closed: hv_init()
              * will omit the route and POST_HV_INIT will reject the mismatch. */
-            bool apple_input_declared =
-                adt_path_offset(adt, "/arm-io/spi3/ipd") >= 0;
-            if (!hv_launch_golden_j313_init(runtime->golden,
-                                            apple_input_declared)) {
+            const struct hv_launch_golden_j313_options golden_options = {
+                .apple_input_declared = adt_path_offset(adt, "/arm-io/spi3/ipd") >= 0,
+                .expanded_ram = runtime->profile.expanded_ram,
+            };
+            if (!hv_launch_golden_j313_init(runtime->golden, &golden_options)) {
                 printf("PREFLIGHT FAIL checkpoint=PRE_HV_INIT reason=golden\n");
                 iodev_console_kick();
                 return false;
@@ -440,6 +514,9 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
             return true;
         }
         case HV_AUTONOMOUS_STAGE_BOOT_DATA:
+            /* After the firmware decompression, before hv_init() allocates. */
+            if (!seal_heap_below_guest(runtime))
+                return false;
             if (!prepare_boot_data(runtime, status))
                 return false;
             runtime->firmware_entry = status->firmware_entry;
