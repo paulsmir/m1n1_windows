@@ -19,6 +19,7 @@
 #include "hv_vgic.h"
 #include "iodev.h"
 #include "display.h"
+#include "mcc.h"
 #include "memory.h"
 #include "minilzlib/minlzma.h"
 #include "string.h"
@@ -314,6 +315,37 @@ static bool prepare_boot_data(struct hv_autonomous_runtime *runtime,
     return prepare_secondary_rvbars(runtime->guest_layout.firmware_base);
 }
 
+/* HV.load_raw() + HV.unmap_carveouts(): RAM-HIGH is identity mapped from the
+ * guest RAM base to the platform DRAM end (4 GiB-aligned RAM base +
+ * mem_size_actual), minus every MCC TZ carveout. EXP2481 mapped
+ * 0x818000000..0xa00000000 minus 3 carveouts; the AGX retained root
+ * (0x9fff78000) lies in the tail above the boot-args RAM end. Boot args
+ * still report RAM only up to runtime->ram_end. */
+#define RAM_SEGMENTS_MAX 16
+static bool map_guest_ram(const struct hv_autonomous_runtime *runtime)
+{
+    struct hv_autonomous_range carveouts[RAM_SEGMENTS_MAX];
+    struct hv_autonomous_range segments[RAM_SEGMENTS_MAX];
+    u64 end = ALIGN_DOWN(cur_boot_args.phys_base, BIT(32)) + mem_size_actual;
+    size_t count = 0;
+
+    if (mcc_carveout_count > RAM_SEGMENTS_MAX || end < runtime->ram_end)
+        return false;
+    for (size_t i = 0; i < mcc_carveout_count; i++)
+        carveouts[i] = (struct hv_autonomous_range){mcc_carveouts[i].base, mcc_carveouts[i].size};
+    if (!hv_autonomous_ram_segments(runtime->ram_base, end, carveouts, mcc_carveout_count,
+                                    segments, RAM_SEGMENTS_MAX, &count))
+        return false;
+    for (size_t i = 0; i < count; i++) {
+        printf("Standalone: guest RAM stage-2 0x%lx..0x%lx\n", segments[i].base,
+               segments[i].base + segments[i].size);
+        if (hv_map_hw(segments[i].base, segments[i].base, segments[i].size))
+            return false;
+    }
+    iodev_console_kick();
+    return true;
+}
+
 static bool map_stage2(const struct hv_autonomous_runtime *runtime)
 {
     const struct hv_autonomous_layout *layout = &J313_AUTONOMOUS_LAYOUT;
@@ -325,8 +357,7 @@ static bool map_stage2(const struct hv_autonomous_runtime *runtime)
      * bring-up observe host defaults and caused the standalone-only CPU1
      * failure caught by the POST_HV_INIT contract. */
     hv_prepare_guest_cpu_state();
-    if (hv_map_hw(runtime->ram_base, runtime->ram_base,
-                  runtime->ram_end - runtime->ram_base))
+    if (!map_guest_ram(runtime))
         return false;
     if (hv_map_hw(layout->low_mem_ipa, layout->low_mem_pa, layout->low_mem_size))
         return false;
