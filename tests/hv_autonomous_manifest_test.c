@@ -52,6 +52,18 @@ int main(void)
     assert(payload.flags ==
            (HV_AUTONOMOUS_DISPLAY_PHYSICAL | HV_AUTONOMOUS_DEBUG_MONITOR));
 
+    /* Working profile (ANS-DIRECT, AGX G2 broker, CPPC, expanded RAM, P12). */
+    manifest = valid_manifest();
+    manifest.flags = 0xc1e1u;
+    assert(hv_autonomous_manifest_parse(&manifest, available, &payload, &error));
+    assert(payload.flags == 0xc1e1u);
+    manifest = valid_manifest();
+    manifest.flags = HV_AUTONOMOUS_DISPLAY_PHYSICAL | (13u << HV_AUTONOMOUS_PCPU_PSTATE_SHIFT);
+    expect_error(&manifest, available, HV_AUTONOMOUS_ERROR_FLAGS);
+    manifest = valid_manifest();
+    manifest.flags = HV_AUTONOMOUS_DISPLAY_PHYSICAL | 0x200u;
+    expect_error(&manifest, available, HV_AUTONOMOUS_ERROR_FLAGS);
+
     manifest = valid_manifest();
     manifest.magic[0] ^= 1;
     expect_error(&manifest, available, HV_AUTONOMOUS_ERROR_MAGIC);

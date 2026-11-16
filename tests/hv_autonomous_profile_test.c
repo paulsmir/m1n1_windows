@@ -12,7 +12,10 @@ int main(void)
     assert(hv_autonomous_flags_valid(HV_AUTONOMOUS_DISPLAY_PHYSICAL |
                                      HV_AUTONOMOUS_DEBUG_MONITOR));
     assert(!hv_autonomous_flags_valid(HV_AUTONOMOUS_DEBUG_MASK));
-    assert(!hv_autonomous_flags_valid(0x20));
+    assert(!hv_autonomous_flags_valid(0x200));
+    assert(!hv_autonomous_flags_valid(0x10000));
+    assert(!hv_autonomous_flags_valid(13u << HV_AUTONOMOUS_PCPU_PSTATE_SHIFT));
+    assert(!hv_autonomous_flags_valid(15u << HV_AUTONOMOUS_PCPU_PSTATE_SHIFT));
 
     assert(hv_autonomous_profile_decode(HV_AUTONOMOUS_DISPLAY_PHYSICAL, &profile));
     assert(profile.physical_display);
@@ -77,6 +80,29 @@ int main(void)
     assert(!hv_autonomous_profile_decode(0x18, &profile));
     assert(!hv_autonomous_profile_decode(0x1c, &profile));
     assert(!hv_autonomous_profile_decode(0, NULL));
+
+    /* Release profile: every working-profile knob off. */
+    assert(hv_autonomous_profile_decode(HV_AUTONOMOUS_DISPLAY_PHYSICAL, &profile));
+    assert(!profile.ans_direct && !profile.agx_g2_broker && !profile.cppc &&
+           !profile.expanded_ram && profile.pcpu_pstate == 0);
+
+    /* Bench working profile (EXP2481 launcher): physical display, debug off,
+     * ANS-DIRECT, AGX G2 broker, CPPC, expanded RAM, P-cluster P-state 12. */
+    const uint32_t working = HV_AUTONOMOUS_DISPLAY_PHYSICAL | HV_AUTONOMOUS_ANS_DIRECT |
+                             HV_AUTONOMOUS_AGX_G2_BROKER | HV_AUTONOMOUS_CPPC |
+                             HV_AUTONOMOUS_EXPANDED_RAM |
+                             (12u << HV_AUTONOMOUS_PCPU_PSTATE_SHIFT);
+    assert(working == 0xc1e1u);
+    assert(hv_autonomous_profile_decode(working, &profile));
+    assert(profile.physical_display && !profile.virtual_display && !profile.debug_host);
+    assert(profile.ans_direct && profile.agx_g2_broker && profile.cppc && profile.expanded_ram);
+    assert(profile.pcpu_pstate == 12);
+    hv_autonomous_profile_usb_plan(&profile, &usb);
+    assert(usb.power_platform && !usb.start_debug_transport);
+    assert(hv_autonomous_profile_decode(HV_AUTONOMOUS_DISPLAY_PHYSICAL |
+                                            (1u << HV_AUTONOMOUS_PCPU_PSTATE_SHIFT),
+                                        &profile) &&
+           profile.pcpu_pstate == 1 && !profile.cppc);
     assert(!hv_autonomous_profile_accept_proxy(NULL, true));
     assert(hv_autonomous_profile_usb_window_seconds(NULL) == 0);
 
