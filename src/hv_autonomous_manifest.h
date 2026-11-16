@@ -19,7 +19,21 @@
 #define HV_AUTONOMOUS_DEBUG_UART       0x4u
 #define HV_AUTONOMOUS_DEBUG_FULL       0x8u
 #define HV_AUTONOMOUS_DEBUG_MONITOR    0x10u
-#define HV_AUTONOMOUS_KNOWN_FLAGS      0x1fu
+/*
+ * Working-profile knobs (2026-11-17). Each bit is the standalone equivalent of
+ * one host-side knob of the assisted bench launch (run_uefi.py and
+ * proxyclient m1n1/hv/__init__.py); all clear = the historical release profile.
+ */
+#define HV_AUTONOMOUS_ANS_DIRECT       0x20u   /* --storage-mode ANS_NATIVE --ans-direct */
+#define HV_AUTONOMOUS_AGX_G2_BROKER    0x40u   /* WOM1_AGX_G2_POWER_BROKER=1 */
+#define HV_AUTONOMOUS_CPPC             0x80u   /* WOM1_CPPC=1 (P_HV_MAP_CPPC) */
+#define HV_AUTONOMOUS_EXPANDED_RAM     0x100u  /* --guest-ram-profile expanded */
+/* WOM1_PCPU_PSTATE: 0 keeps cpufreq_init's P-cluster default, 1..12 request
+ * that non-turbo P-state (13..15 are turbo and rejected, j313_cpufreq.py). */
+#define HV_AUTONOMOUS_PCPU_PSTATE_SHIFT 12u
+#define HV_AUTONOMOUS_PCPU_PSTATE_MASK  0xf000u
+#define HV_AUTONOMOUS_PCPU_PSTATE_MAX   12u
+#define HV_AUTONOMOUS_KNOWN_FLAGS      0xf1ffu
 
 /*
  * This header begins at m1n1's _payload_start. All multibyte fields are

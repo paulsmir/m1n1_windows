@@ -12,7 +12,16 @@ struct hv_autonomous_profile {
     bool monitor;
     bool telemetry;
     bool proxy_takeover;
+    bool ans_direct;
+    bool agx_g2_broker;
+    bool cppc;
+    bool expanded_ram;
+    uint32_t pcpu_pstate; /* 0 = keep the cpufreq_init default */
 };
+
+/* run_uefi.py: expanded_ram_base(u, 0x818000000) -- the RAM base exposed to the
+ * guest by --guest-ram-profile expanded; the Mu image stays at the layout base. */
+#define HV_AUTONOMOUS_EXPANDED_RAM_BASE 0x818000000ULL
 
 struct hv_autonomous_usb_plan {
     bool power_platform;
