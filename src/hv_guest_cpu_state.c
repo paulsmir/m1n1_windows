@@ -27,11 +27,12 @@ struct hv_guest_cpu_state hv_guest_cpu_state_prepare(uint64_t current_amx_config
         .hacr = HACR_TRAP_CTRR | HACR_TRAP_IPI | HACR_TRAP_SERROR_INFO |
                 HACR_TRAP_EHID | HACR_TRAP_HID | HACR_TRAP_ACC |
                 HACR_TRAP_PMUV3 | HACR_TRAP_PM,
-#ifndef HV_DEBUG_GUEST
-        .mdcr = 0,
-#else
+        /* Pre-entry boundary value, identical to the assisted launcher's
+         * HV.init() write (EXP2481 contract.bin: 0xf00 at POST_HV_INIT..
+         * PRE_GUEST). The guest-owns-debug policy (EXP2256) is applied by
+         * hv_start() at guest entry, for both launch contracts; returning 0
+         * here made the standalone POST_HV_INIT gate fail on MDCR. */
         .mdcr = MDCR_TDE | MDCR_TDA | MDCR_TDOSA | MDCR_TDRA,
-#endif
         .mdscr = MDSCR_MDE,
         .amx_config = current_amx_config | AMX_CONFIG_EL1,
         .apvmkeylo = 0x4e7672476f6e6147ULL,
