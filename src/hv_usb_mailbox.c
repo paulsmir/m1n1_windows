@@ -131,8 +131,9 @@ void hv_usb_mbox_write(struct hv_usb_mbox *mb, u64 offset, int width, u32 value,
                 hv_usb_mbox_set_result(mb, HV_USB_MBOX_RESULT_REFUSED_INVALID);
                 break;
             }
-            /* A valid plan binds the answer: same sequence, mode, host and orientation. */
-            if (mb->phy_plan & HV_USB_MBOX_PLAN_VALID) {
+            /* A plan waiting for its answer binds it: same sequence, mode, host and
+             * orientation.  A plan already done (e.g. the boot plan) binds nothing. */
+            if (mb->plan_open) {
                 bool host = (value & HV_USB_MBOX_REQ_HOST) != 0;
                 bool flipped = (value & HV_USB_MBOX_REQ_FLIPPED) != 0;
                 if (mb->request_seq != mb->plan_seq ||
@@ -144,6 +145,7 @@ void hv_usb_mbox_write(struct hv_usb_mbox *mb, u64 offset, int width, u32 value,
                 }
             }
             mb->phy_result = HV_USB_MBOX_RESULT_PENDING;
+            mb->plan_open = false; /* answered */
             a.phy_request = true;
             a.mode = plan_mode(value);
             a.host = (value & HV_USB_MBOX_REQ_HOST) != 0;
@@ -194,6 +196,7 @@ u32 hv_usb_mbox_post_plan(struct hv_usb_mbox *mb, u32 mode, bool host, bool flip
                    (superspeed ? HV_USB_MBOX_PLAN_SUPERSPEED : 0) |
                    ((u32)reason << HV_USB_MBOX_PLAN_REASON_SHIFT) | HV_USB_MBOX_PLAN_VALID;
     mb->plan_seq++;
+    mb->plan_open = !done;
     mb->phy_result = done ? HV_USB_MBOX_RESULT_DONE : HV_USB_MBOX_RESULT_PENDING;
     bump(mb);
     return mb->plan_seq;
@@ -215,6 +218,7 @@ void hv_usb_mbox_guest_reset(struct hv_usb_mbox *mb)
     mb->guest_role = 0;
     mb->phy_request = 0;
     mb->request_seq = 0;
+    mb->plan_open = false;
     /* New epoch: a stale ACK from before the reset can never match.  The line stays
      * low (ACK = EVENT) until something changes; a new driver reads the state anyway. */
     mb->event_seq = (mb->event_seq & 0xff000000U) + 0x01000000U;

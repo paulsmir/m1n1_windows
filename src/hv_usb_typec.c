@@ -220,23 +220,33 @@ void hv_typec_set_guest_managed(struct hv_typec_port *port, bool managed)
         port->guest_managed = managed;
 }
 
-bool hv_typec_on_guest_request(struct hv_typec_port *port, enum hv_typec_phy_mode mode, bool host,
-                               u64 now_ms, struct hv_typec_plan *plan)
+enum hv_typec_refusal hv_typec_check_guest_request(const struct hv_typec_port *port,
+                                                   enum hv_typec_phy_mode mode, bool host)
 {
     enum hv_typec_role role;
 
-    (void)now_ms;
-    plan_reset(plan);
     if (!port || !port->guest_owned || !port->guest_managed || mode >= HV_TYPEC_PHY_MODE_COUNT)
-        return false;
+        return HV_TYPEC_REFUSAL_INVALID;
     /* Never change the PHY under a running xHCI or an unfinished teardown. */
-    if (port->state == HV_TYPEC_HOST_UP || port->state == HV_TYPEC_TEARDOWN ||
-        port->state == HV_TYPEC_DEBOUNCE || port->state == HV_TYPEC_FAULT)
-        return false;
+    if (port->state == HV_TYPEC_HOST_UP)
+        return HV_TYPEC_REFUSAL_XHCI_MAPPED;
+    if (port->state == HV_TYPEC_TEARDOWN || port->state == HV_TYPEC_DEBOUNCE ||
+        port->state == HV_TYPEC_FAULT)
+        return HV_TYPEC_REFUSAL_BUSY;
     role = hv_typec_desired_role(port->have_snapshot ? &port->snapshot : 0);
     if (mode != HV_TYPEC_PHY_OFF && role == HV_TYPEC_ROLE_NONE)
-        return false;
+        return HV_TYPEC_REFUSAL_NO_PARTNER;
     if (host && (role != HV_TYPEC_ROLE_HOST || mode == HV_TYPEC_PHY_OFF))
+        return HV_TYPEC_REFUSAL_NO_USB_PATH;
+    return HV_TYPEC_REFUSAL_NONE;
+}
+
+bool hv_typec_on_guest_request(struct hv_typec_port *port, enum hv_typec_phy_mode mode, bool host,
+                               u64 now_ms, struct hv_typec_plan *plan)
+{
+    (void)now_ms;
+    plan_reset(plan);
+    if (hv_typec_check_guest_request(port, mode, host) != HV_TYPEC_REFUSAL_NONE)
         return false;
 
     if (port->phy_mode != HV_TYPEC_PHY_OFF)

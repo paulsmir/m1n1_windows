@@ -105,6 +105,7 @@ struct hv_usb_mbox {
     u32 phy_plan;
     u32 plan_seq;
     u32 request_seq;
+    bool plan_open; /* posted, not executed and not yet answered by a matching request */
     u32 refused_accesses; /* misaligned/size/unknown/RO writes */
 };
 

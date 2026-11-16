@@ -201,6 +201,17 @@ void hv_typec_set_guest_managed(struct hv_typec_port *port, bool managed);
 /* Guest-managed PHY request.  Returns false (empty plan) when refused: proxy port,
  * EL2-managed port, xHCI still mapped, teardown pending, fault, no partner for a
  * non-OFF mode, host without a USB data path, or an invalid mode. */
+enum hv_typec_refusal {
+    HV_TYPEC_REFUSAL_NONE = 0,
+    HV_TYPEC_REFUSAL_XHCI_MAPPED,  /* guest still runs xHCI on this port */
+    HV_TYPEC_REFUSAL_BUSY,         /* teardown/debounce/fault in progress */
+    HV_TYPEC_REFUSAL_NO_PARTNER,
+    HV_TYPEC_REFUSAL_NO_USB_PATH,  /* host requested without a USB data path */
+    HV_TYPEC_REFUSAL_INVALID,      /* proxy port, EL2-managed port, bad mode */
+};
+/* Pure check with the same rules as hv_typec_on_guest_request(). */
+enum hv_typec_refusal hv_typec_check_guest_request(const struct hv_typec_port *port,
+                                                   enum hv_typec_phy_mode mode, bool host);
 bool hv_typec_on_guest_request(struct hv_typec_port *port, enum hv_typec_phy_mode mode, bool host,
                                u64 now_ms, struct hv_typec_plan *plan);
 bool hv_typec_xhci_guest_visible(const struct hv_typec_port *port);
