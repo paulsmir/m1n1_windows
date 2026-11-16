@@ -3,6 +3,7 @@
 #define TBX_COLDPLUG_PLAN_H
 
 #ifdef TBX_COLDPLUG_HOST_TEST
+#include <stdbool.h>
 #include <stdint.h>
 typedef uint32_t u32;
 typedef uint64_t u64;
@@ -45,6 +46,17 @@ struct tbx_cp_port_plan {
  * the same iodev usage, so the usage cannot tell them apart).
  */
 u32 tbx_cp_plan_port(u32 status, u32 data_status, struct tbx_cp_port_plan *out);
+
+/*
+ * EXP2484: at m1n1 start the port controller reported a sink attached with
+ * us as host but DATA_STATUS 0x71 (no DP connection, no pin); EXP2477 read
+ * 0x8571 seconds later.  The controller enters DP alternate mode by itself,
+ * so the cold plug re-reads it: true while <reason> may still turn into DP
+ * (attached, DP or pin not yet reported) and <waited_ms> < <limit_ms>.
+ * Nothing attached, or us not being host (the proxy cable's port), never
+ * waits.
+ */
+bool tbx_cp_should_wait(u32 reason, u32 waited_ms, u32 limit_ms);
 
 struct tbx_cp_timing {
     u32 valid;

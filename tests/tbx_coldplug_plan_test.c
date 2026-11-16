@@ -114,9 +114,30 @@ static void test_pick(void)
     assert(tbx_cp_pick_timing(bad, 2, 24, link, 0, 0) == -1);
 }
 
+/* EXP2484: first boot-time read, sink attached, we are host, power paths
+ * still settling (PP_5V0 0, PP_CABLE 1 vs 2/2 in EXP2477), no DP yet. */
+static void test_altmode_wait(void)
+{
+    struct tbx_cp_port_plan p;
+    u32 r = tbx_cp_plan_port(0x108240ef, 0x00000071, &p);
+
+    assert(r == TBX_CP_PORT_NO_DP);
+    assert(tbx_cp_should_wait(r, 0, 10000));
+    assert(tbx_cp_should_wait(r, 9999, 10000));
+    assert(!tbx_cp_should_wait(r, 10000, 10000));
+    /* DP entered (EXP2477 values): stop waiting */
+    assert(!tbx_cp_should_wait(tbx_cp_plan_port(0x108282ef, 0x00008571, &p), 0, 10000));
+    /* unsupported pin may still change while the controller negotiates */
+    assert(tbx_cp_should_wait(TBX_CP_PORT_PIN, 0, 10000));
+    /* never wait without a sink, or on the proxy cable's port (we are device) */
+    assert(!tbx_cp_should_wait(tbx_cp_plan_port(0x108282ee, 0, &p), 0, 10000));
+    assert(!tbx_cp_should_wait(tbx_cp_plan_port(0x108282af, 0x00008571, &p), 0, 10000));
+}
+
 int main(void)
 {
     test_port_plan();
+    test_altmode_wait();
     test_budget();
     test_pick();
     printf("tbx_coldplug_plan_test: ok\n");

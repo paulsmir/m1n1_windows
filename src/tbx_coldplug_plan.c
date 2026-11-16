@@ -67,3 +67,10 @@ int tbx_cp_pick_timing(const struct tbx_cp_timing *t, int n, u32 wire_bpp, u64 l
     }
     return best;
 }
+
+bool tbx_cp_should_wait(u32 reason, u32 waited_ms, u32 limit_ms)
+{
+    if (waited_ms >= limit_ms)
+        return false;
+    return reason == TBX_CP_PORT_NO_DP || reason == TBX_CP_PORT_PIN;
+}

@@ -21,6 +21,8 @@
 #define TBX_CP_HPD_MS      3000
 #define TBX_CP_MODE_MS     8500 /* Asahi's modeset wait (firmware ~8 s) */
 #define TBX_CP_BOOT_MS     7000 /* boot + endpoints + connect + link config */
+#define TBX_CP_ALTMODE_MS  10000 /* EXP2484: wait for DP alternate-mode entry */
+#define TBX_CP_ALTMODE_POLL_MS 50
 
 #define TPS_REG_STATUS      0x1a
 #define TPS_REG_DATA_STATUS 0x5f
@@ -87,11 +89,18 @@ int tbx_coldplug_run(void)
     cp.timing_index = -1;
 
     cp.stage = TBX_CP_ST_HPM;
-    if ((ret = hpm_read(cp.port, &cp.hpm_status, &cp.hpm_data_status)) < 0)
-        CP_FAIL(TBX_CP_ST_HPM, ret);
+    for (;;) {
+        cp.hpm_reads++;
+        if ((ret = hpm_read(cp.port, &cp.hpm_status, &cp.hpm_data_status)) < 0)
+            CP_FAIL(TBX_CP_ST_HPM, ret);
+        cp.plan_reason = tbx_cp_plan_port(cp.hpm_status, cp.hpm_data_status, &plan);
+        cp.hpm_wait_us = since();
+        if (!tbx_cp_should_wait(cp.plan_reason, cp.hpm_wait_us / 1000, TBX_CP_ALTMODE_MS))
+            break;
+        mdelay(TBX_CP_ALTMODE_POLL_MS);
+    }
 
     cp.stage = TBX_CP_ST_PLAN;
-    cp.plan_reason = tbx_cp_plan_port(cp.hpm_status, cp.hpm_data_status, &plan);
     cp.phy_mode = plan.mode;
     cp.flipped = plan.flipped;
     cp.pin = (u32)plan.pin;
@@ -220,9 +229,10 @@ out:
     if (cp_ext.dcp && cp_ext.dcp->rtkit)
         rtkit_set_deadline(cp_ext.dcp->rtkit, 0);
     cp.t_done_us = since();
-    printf("TBX coldplug: port %u stage %u error %d hpm %08x/%08x reason %u pin %c mode %u "
-           "flip %u phy %d route %u ext %u/%d\n",
-           cp.port, cp.stage, cp.error, cp.hpm_status, cp.hpm_data_status, cp.plan_reason,
+    printf("TBX coldplug: port %u stage %u error %d hpm %08x/%08x (%u reads, %u us) reason %u "
+           "pin %c mode %u flip %u phy %d route %u ext %u/%d\n",
+           cp.port, cp.stage, cp.error, cp.hpm_status, cp.hpm_data_status, cp.hpm_reads,
+           cp.hpm_wait_us, cp.plan_reason,
            cp.pin ? (char)cp.pin : '?', cp.phy_mode, cp.flipped, cp.phy_ret, cp.route_stage,
            cp.ext_stage, cp.ext_error);
     printf("TBX coldplug: hpd %d modes %d/%d link %ux%u %u kbps -> #%d %ux%u fps 0x%x bpp %u "
@@ -243,4 +253,15 @@ s64 tbx_coldplug_result(u64 out_addr)
         return -2;
     memcpy((void *)out_addr, &cp, sizeof(cp));
     return 0;
+}
+
+struct dcp_ext *tbx_coldplug_ext(u32 *width, u32 *height)
+{
+    if (!cp_ran || cp.stage != TBX_CP_ST_DONE)
+        return NULL;
+    if (width)
+        *width = cp.width;
+    if (height)
+        *height = cp.height;
+    return &cp_ext;
 }

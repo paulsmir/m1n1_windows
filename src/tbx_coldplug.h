@@ -19,7 +19,7 @@
  * starts; USB on that port runs at USB2 in the first guest step.
  */
 
-#define TBX_COLDPLUG_RESULT_VERSION 1
+#define TBX_COLDPLUG_RESULT_VERSION 2
 
 enum tbx_coldplug_stage {
     TBX_CP_ST_NONE = 0,
@@ -74,11 +74,20 @@ struct tbx_coldplug_result {
     u32 fb_size;
     s32 surface_ret;
     u32 t_phy_us, t_boot_us, t_connect_us, t_hpd_us, t_mode_us, t_done_us; /* from start */
+    /* v2 (EXP2484): port controller reads until DP alternate mode or the
+     * limit (tbx_cp_should_wait), and the time spent waiting. */
+    u32 hpm_reads;
+    u32 hpm_wait_us;
 };
-_Static_assert(sizeof(struct tbx_coldplug_result) == 41 * 4, "tbx_coldplug_result");
+_Static_assert(sizeof(struct tbx_coldplug_result) == 43 * 4, "tbx_coldplug_result");
 
 /* Run once at m1n1 start (main.c, flag only).  0 shown or skipped, < 0 failed. */
 int tbx_coldplug_run(void);
+
+/* TBX-S1m: the external pipe left running by a successful cold plug, and
+ * its scanned-out size; NULL when the cold plug did not reach DONE. */
+struct dcp_ext;
+struct dcp_ext *tbx_coldplug_ext(u32 *width, u32 *height);
 
 /* Proxy op P_TBX_COLDPLUG_RESULT: copy the record to <out_addr> (read only). */
 s64 tbx_coldplug_result(u64 out_addr);
