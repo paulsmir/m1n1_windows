@@ -361,7 +361,17 @@ static bool map_stage2(const struct hv_autonomous_runtime *runtime)
         return false;
     if (hv_map_hw(layout->low_mem_ipa, layout->low_mem_pa, layout->low_mem_size))
         return false;
-    return map_arm_io_ranges() && hv_agx_g2_resources_map();
+    if (!map_arm_io_ranges())
+        return false;
+    /* HV.init() map_agx_power_broker(): only with WOM1_AGX_G2_POWER_BROKER=1. */
+    if (!runtime->profile.agx_g2_broker)
+        return true;
+    if (!hv_agx_g2_resources_map()) {
+        printf("PREFLIGHT FAIL checkpoint=STAGE2 reason=agx-g2-broker\n");
+        iodev_console_kick();
+        return false;
+    }
+    return true;
 }
 
 static bool map_vuart_from_adt(void)
@@ -567,6 +577,14 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
             return map_vuart_from_adt() &&
                    check_launch_checkpoint(runtime, HV_CONTRACT_POST_HV_INIT);
         case HV_AUTONOMOUS_STAGE_READY:
+            /* HV.start(): retry the AGX local-memory receipt after the final
+             * stage-2 update and before the display hand-off; the broker
+             * page itself is not remapped. */
+            if (runtime->profile.agx_g2_broker && !hv_agx_g2_resources_map()) {
+                printf("PREFLIGHT FAIL checkpoint=READY reason=agx-local-reserve\n");
+                iodev_console_kick();
+                return false;
+            }
             memset((void *)layout->virtual_fb_base, 0,
                    (u64)layout->virtual_fb_stride * layout->virtual_fb_height);
             if (runtime->profile.physical_display &&
