@@ -833,11 +833,7 @@ static const struct atcphy_dp_link_rate_configuration dp_lr_config[] = {
 
 static inline void mask32(void __iomem *reg, u32 mask, u32 set)
 {
-	u32 value = readl(reg);
-
-	value &= ~mask;
-	value |= set;
-	writel(value, reg);
+	atcphy_rmw32(reg, mask, set);
 }
 
 static inline void core_mask32(struct apple_atcphy *atcphy, u32 reg, u32 mask, u32 set)
@@ -920,7 +916,6 @@ static void atcphy_apply_tunables(struct apple_atcphy *atcphy, enum atcphy_mode 
 static int atcphy_pipehandler_lock(struct apple_atcphy *atcphy)
 {
 	int ret;
-	u32 reg;
 
 	if (readl(atcphy->regs.pipehandler + PIPEHANDLER_LOCK_REQ) & PIPEHANDLER_LOCK_EN) {
 		dev_warn(atcphy->dev, "Pipehandler already locked\n");
@@ -929,8 +924,7 @@ static int atcphy_pipehandler_lock(struct apple_atcphy *atcphy)
 
 	set32(atcphy->regs.pipehandler + PIPEHANDLER_LOCK_REQ, PIPEHANDLER_LOCK_EN);
 
-	ret = readl_poll_timeout(atcphy->regs.pipehandler + PIPEHANDLER_LOCK_ACK, reg,
-				 reg & PIPEHANDLER_LOCK_EN, 10, PIPEHANDLER_LOCK_ACK_TIMEOUT_US);
+	ret = atcphy_poll_bits(atcphy->regs.pipehandler + PIPEHANDLER_LOCK_ACK, PIPEHANDLER_LOCK_EN, true, 10, PIPEHANDLER_LOCK_ACK_TIMEOUT_US);
 	if (ret) {
 		clear32(atcphy->regs.pipehandler + PIPEHANDLER_LOCK_REQ, 1);
 		dev_warn(atcphy->dev, "Pipehandler lock not acked.\n");
@@ -942,11 +936,9 @@ static int atcphy_pipehandler_lock(struct apple_atcphy *atcphy)
 static int atcphy_pipehandler_unlock(struct apple_atcphy *atcphy)
 {
 	int ret;
-	u32 reg;
 
 	clear32(atcphy->regs.pipehandler + PIPEHANDLER_LOCK_REQ, PIPEHANDLER_LOCK_EN);
-	ret = readl_poll_timeout(atcphy->regs.pipehandler + PIPEHANDLER_LOCK_ACK, reg,
-				 !(reg & PIPEHANDLER_LOCK_EN), 10, PIPEHANDLER_LOCK_ACK_TIMEOUT_US);
+	ret = atcphy_poll_bits(atcphy->regs.pipehandler + PIPEHANDLER_LOCK_ACK, PIPEHANDLER_LOCK_EN, false, 10, PIPEHANDLER_LOCK_ACK_TIMEOUT_US);
 	if (ret)
 		dev_warn(atcphy->dev, "Pipehandler lock release not acked.\n");
 
@@ -984,7 +976,6 @@ static void atcphy_clear_nonselected_phy_reset(struct apple_atcphy *atcphy)
 static void atcphy_configure_pipehandler_usb3_host_t8122(struct apple_atcphy *atcphy)
 {
 	int ret;
-	u32 reg;
 
 	core_set32(atcphy, ACIOPHY_BIST_CFG1, ACIOPHY_BIST_CFG1_CLOCK_EN);
 	/* This should be a mask, but unsure what bits should be cleared */
@@ -994,14 +985,12 @@ static void atcphy_configure_pipehandler_usb3_host_t8122(struct apple_atcphy *at
 	writel(ACIOPHY_BIST_MAC_USBPHY_CFG_OV2_LN0_RESET_N_OV | ACIOPHY_BIST_MAC_USBPHY_CFG_OV2_LN0_PWR_DOWN_OV,
 	       atcphy->regs.core + ACIOPHY_BIST_MAC_USBPHY_CFG_OV2);
 	core_set32(atcphy, ACIOPHY_BIST_CFG1, ACIOPHY_BIST_CFG1_USB_EN);
-	ret = readl_poll_timeout(atcphy->regs.core + ACIOPHY_BIST_CFG1, reg,
-				 (reg & ACIOPHY_BIST_CFG1_USB_EN), 10, 10000);
+	ret = atcphy_poll_bits(atcphy->regs.core + ACIOPHY_BIST_CFG1, ACIOPHY_BIST_CFG1_USB_EN, true, 10, 10000);
 	if (ret)
 		dev_warn(atcphy->dev,
 			 "Timed out waiting for ACIOPHY_BIST_CFG1_USB_EN\n");
 	core_clear32(atcphy, ACIOPHY_BIST_CFG1, ACIOPHY_BIST_CFG1_USB_EN);
-	ret = readl_poll_timeout(atcphy->regs.core + ACIOPHY_BIST_MAC_USBPHY_STATUS2, reg,
-				 !(reg & ACIOPHY_BIST_MAC_USBPHY_STATUS2_LN0_PHY_STATUS2), 10, 10000);
+	ret = atcphy_poll_bits(atcphy->regs.core + ACIOPHY_BIST_MAC_USBPHY_STATUS2, ACIOPHY_BIST_MAC_USBPHY_STATUS2_LN0_PHY_STATUS2, false, 10, 10000);
 	if (ret)
 		dev_warn(atcphy->dev,
 			 "Timed out waiting for ACIOPHY_BIST_MAC_USBPHY_STATUS2_LN0_PHY_STATUS2\n");
@@ -1015,14 +1004,12 @@ static void atcphy_configure_pipehandler_usb3_host_t8122(struct apple_atcphy *at
 	/* there is a read and write of ACIOPHY_BIST_MAC_USBPHY_CFG_OV2 here with same values */
 	udelay(10);
 	core_set32(atcphy, ACIOPHY_BIST_CFG1, ACIOPHY_BIST_CFG1_USB_EN);
-	ret = readl_poll_timeout(atcphy->regs.core + ACIOPHY_BIST_CFG1, reg,
-				 (reg & ACIOPHY_BIST_CFG1_USB_EN), 10, 10000);
+	ret = atcphy_poll_bits(atcphy->regs.core + ACIOPHY_BIST_CFG1, ACIOPHY_BIST_CFG1_USB_EN, true, 10, 10000);
 	if (ret)
 		dev_warn(atcphy->dev,
 			 "Timed out waiting for ACIOPHY_BIST_CFG1_USB_EN 2nd toggle\n");
 	core_clear32(atcphy, ACIOPHY_BIST_CFG1, ACIOPHY_BIST_CFG1_USB_EN);
-	ret = readl_poll_timeout(atcphy->regs.core + ACIOPHY_BIST_MAC_USBPHY_STATUS2, reg,
-				 !(reg & ACIOPHY_BIST_MAC_USBPHY_STATUS2_LN0_PHY_STATUS2), 10, 10000);
+	ret = atcphy_poll_bits(atcphy->regs.core + ACIOPHY_BIST_MAC_USBPHY_STATUS2, ACIOPHY_BIST_MAC_USBPHY_STATUS2_LN0_PHY_STATUS2, false, 10, 10000);
 	if (ret)
 		dev_warn(atcphy->dev,
 			 "Timed out waiting for ACIOPHY_BIST_MAC_USBPHY_STATUS2_LN0_PHY_STATUS2 2nd time\n");
@@ -1035,8 +1022,7 @@ static void atcphy_configure_pipehandler_usb3_host_t8122(struct apple_atcphy *at
 	core_clear32(atcphy, ACIOPHY_BIST_MAC_USBPHY_CFG_OV2,
 		     ACIOPHY_BIST_MAC_USBPHY_CFG_OV2_LN0_RESET_N_OV | ACIOPHY_BIST_MAC_USBPHY_CFG_OV2_LN0_PWR_DOWN_OV);
 	core_set32(atcphy, ACIOPHY_BIST_CFG1, ACIOPHY_BIST_CFG1_USB_EN);
-	ret = readl_poll_timeout(atcphy->regs.core + ACIOPHY_BIST_CFG1, reg,
-				 (reg & ACIOPHY_BIST_CFG1_USB_EN), 10, 10000);
+	ret = atcphy_poll_bits(atcphy->regs.core + ACIOPHY_BIST_CFG1, ACIOPHY_BIST_CFG1_USB_EN, true, 10, 10000);
 	if (ret)
 		dev_warn(atcphy->dev,
 			 "Timed out waiting for ACIOPHY_BIST_CFG1_USB_EN 3rd toggle\n");
@@ -1047,13 +1033,11 @@ static void atcphy_configure_pipehandler_usb3_host_t8122(struct apple_atcphy *at
 static void atcphy_configure_pipehandler_usb3_host_t8103(struct apple_atcphy *atcphy)
 {
 	int ret;
-	u32 reg;
 
 	core_set32(atcphy, ACIOPHY_TOP_BIST_PHY_CFG0,
 		   ACIOPHY_TOP_BIST_PHY_CFG0_LN0_RESET_N);
 	core_set32(atcphy, ACIOPHY_TOP_BIST_OV_CFG, ACIOPHY_TOP_BIST_OV_CFG_LN0_RESET_N_OV);
-	ret = readl_poll_timeout(atcphy->regs.core + ACIOPHY_TOP_PHY_STAT, reg,
-				 !(reg & ACIOPHY_TOP_PHY_STAT_LN0_UNK23), 10, 10000);
+	ret = atcphy_poll_bits(atcphy->regs.core + ACIOPHY_TOP_PHY_STAT, ACIOPHY_TOP_PHY_STAT_LN0_UNK23, false, 10, 10000);
 	if (ret)
 		dev_warn(atcphy->dev,
 			 "Timed out waiting for ACIOPHY_TOP_PHY_STAT_LN0_UNK23\n");
@@ -1075,14 +1059,12 @@ static void atcphy_configure_pipehandler_usb3_host_t8103(struct apple_atcphy *at
 		   ACIOPHY_TOP_BIST_CIOPHY_CFG1_BIST_EN);
 	writel(0, atcphy->regs.core + ACIOPHY_TOP_BIST_CIOPHY_CFG1);
 
-	ret = readl_poll_timeout(atcphy->regs.core + ACIOPHY_TOP_PHY_STAT, reg,
-				 (reg & ACIOPHY_TOP_PHY_STAT_LN0_UNK0), 10, 10000);
+	ret = atcphy_poll_bits(atcphy->regs.core + ACIOPHY_TOP_PHY_STAT, ACIOPHY_TOP_PHY_STAT_LN0_UNK0, true, 10, 10000);
 	if (ret)
 		dev_warn(atcphy->dev,
 			 "timed out waiting for ACIOPHY_TOP_PHY_STAT_LN0_UNK0\n");
 
-	ret = readl_poll_timeout(atcphy->regs.core + ACIOPHY_TOP_PHY_STAT, reg,
-				 !(reg & ACIOPHY_TOP_PHY_STAT_LN0_UNK23), 10, 10000);
+	ret = atcphy_poll_bits(atcphy->regs.core + ACIOPHY_TOP_PHY_STAT, ACIOPHY_TOP_PHY_STAT_LN0_UNK23, false, 10, 10000);
 	if (ret)
 		dev_warn(atcphy->dev,
 			 "timed out waiting for ACIOPHY_TOP_PHY_STAT_LN0_UNK23\n");
@@ -1584,17 +1566,14 @@ static int atcphy_dp_configure_lane(struct apple_atcphy *atcphy, enum atcphy_lan
 static int atcphy_auspll_apb_command(struct apple_atcphy *atcphy, u32 command)
 {
 	int ret;
-	u32 reg;
 
-	reg = readl(atcphy->regs.core + AUSPLL_APB_CMD_OVERRIDE);
-	reg &= ~AUSPLL_APB_CMD_OVERRIDE_CMD;
-	reg |= FIELD_PREP(AUSPLL_APB_CMD_OVERRIDE_CMD, command);
-	reg |= AUSPLL_APB_CMD_OVERRIDE_REQ;
-	reg |= AUSPLL_APB_CMD_OVERRIDE_UNK28;
-	writel(reg, atcphy->regs.core + AUSPLL_APB_CMD_OVERRIDE);
+	/* m1n1: one read-modify-write op (same value as Asahi's open-coded
+	 * readl/writel), so a recorded sequence can carry it (atcphy_compat.h) */
+	atcphy_rmw32(atcphy->regs.core + AUSPLL_APB_CMD_OVERRIDE, AUSPLL_APB_CMD_OVERRIDE_CMD,
+		     FIELD_PREP(AUSPLL_APB_CMD_OVERRIDE_CMD, command) | AUSPLL_APB_CMD_OVERRIDE_REQ |
+			     AUSPLL_APB_CMD_OVERRIDE_UNK28);
 
-	ret = readl_poll_timeout(atcphy->regs.core + AUSPLL_APB_CMD_OVERRIDE, reg,
-				 (reg & AUSPLL_APB_CMD_OVERRIDE_ACK), 10, 10000);
+	ret = atcphy_poll_bits(atcphy->regs.core + AUSPLL_APB_CMD_OVERRIDE, AUSPLL_APB_CMD_OVERRIDE_ACK, true, 10, 10000);
 	if (ret)
 		dev_warn(atcphy->dev, "AUSPLL APB command was not acked\n");
 
@@ -1608,7 +1587,6 @@ static int atcphy_dp_configure(struct apple_atcphy *atcphy, enum atcphy_dp_link_
 	const struct atcphy_dp_link_rate_configuration *cfg;
 	const struct atcphy_mode_configuration *mode_cfg;
 	int ret;
-	u32 reg;
 
 	guard(mutex)(&atcphy->lock);
 	mode_cfg = atcphy_get_mode_config(atcphy, atcphy->mode);
@@ -1617,8 +1595,7 @@ static int atcphy_dp_configure(struct apple_atcphy *atcphy, enum atcphy_dp_link_
 	if (atcphy->dp_link_rate == (int)lr) /* m1n1 port: -Wsign-compare */
 		return 0;
 
-	ret = readl_poll_timeout(atcphy->regs.core + ACIOPHY_CMN_SHM_STS_REG0, reg,
-				 (reg & ACIOPHY_CMN_SHM_STS_REG0_CMD_READY), 10, 10000);
+	ret = atcphy_poll_bits(atcphy->regs.core + ACIOPHY_CMN_SHM_STS_REG0, ACIOPHY_CMN_SHM_STS_REG0_CMD_READY, true, 10, 10000);
 	if (ret) {
 		dev_err(atcphy->dev, "ACIOPHY_CMN_SHM_STS_REG0_CMD_READY not set.\n");
 		return ret;
@@ -1671,8 +1648,7 @@ static int atcphy_dp_configure(struct apple_atcphy *atcphy, enum atcphy_dp_link_
 	if (ret)
 		return ret;
 
-	ret = readl_poll_timeout(atcphy->regs.core + ACIOPHY_DP_PCLK_STAT, reg,
-				 (reg & ACIOPHY_AUSPLL_LOCK), 10, 10000);
+	ret = atcphy_poll_bits(atcphy->regs.core + ACIOPHY_DP_PCLK_STAT, ACIOPHY_AUSPLL_LOCK, true, 10, 10000);
 	if (ret) {
 		dev_err(atcphy->dev, "ACIOPHY_DP_PCLK did not lock.\n");
 		return ret;
@@ -1724,7 +1700,6 @@ static void atcphy_usb2_power_off(struct apple_atcphy *atcphy)
 
 static int atcphy_power_off(struct apple_atcphy *atcphy)
 {
-	u32 reg;
 	int ret;
 
 	atcphy_disable_dp_aux(atcphy);
@@ -1736,16 +1711,14 @@ static int atcphy_power_off(struct apple_atcphy *atcphy)
 	core_clear32(atcphy, ATCPHY_POWER_CTRL, ATCPHY_POWER_APB_RESET_N);
 
 	core_clear32(atcphy, ATCPHY_POWER_CTRL, ATCPHY_POWER_SLEEP_BIG);
-	ret = readl_poll_timeout(atcphy->regs.core + ATCPHY_POWER_STAT, reg,
-				 !(reg & ATCPHY_POWER_SLEEP_BIG), 10, 1000);
+	ret = atcphy_poll_bits(atcphy->regs.core + ATCPHY_POWER_STAT, ATCPHY_POWER_SLEEP_BIG, false, 10, 1000);
 	if (ret) {
 		dev_err(atcphy->dev, "Failed to sleep atcphy \"big\"\n");
 		return ret;
 	}
 
 	core_clear32(atcphy, ATCPHY_POWER_CTRL, ATCPHY_POWER_SLEEP_SMALL);
-	ret = readl_poll_timeout(atcphy->regs.core + ATCPHY_POWER_STAT, reg,
-				 !(reg & ATCPHY_POWER_SLEEP_SMALL), 10, 1000);
+	ret = atcphy_poll_bits(atcphy->regs.core + ATCPHY_POWER_STAT, ATCPHY_POWER_SLEEP_SMALL, false, 10, 1000);
 	if (ret) {
 		dev_err(atcphy->dev, "Failed to sleep atcphy \"small\"\n");
 		return ret;
@@ -1788,7 +1761,6 @@ static void atcphy_usb2_power_on(struct apple_atcphy *atcphy)
 
 static int atcphy_power_on(struct apple_atcphy *atcphy)
 {
-	u32 reg;
 	int ret;
 
 	atcphy_usb2_power_on(atcphy);
@@ -1796,16 +1768,14 @@ static int atcphy_power_on(struct apple_atcphy *atcphy)
 	core_set32(atcphy, ATCPHY_MISC, ATCPHY_MISC_RESET_N);
 
 	core_set32(atcphy, ATCPHY_POWER_CTRL, ATCPHY_POWER_SLEEP_SMALL);
-	ret = readl_poll_timeout(atcphy->regs.core + ATCPHY_POWER_STAT, reg,
-				 reg & ATCPHY_POWER_SLEEP_SMALL, 100, 100000);
+	ret = atcphy_poll_bits(atcphy->regs.core + ATCPHY_POWER_STAT, ATCPHY_POWER_SLEEP_SMALL, true, 100, 100000);
 	if (ret) {
 		dev_err(atcphy->dev, "failed to wakeup atcphy \"small\"\n");
 		return ret;
 	}
 
 	core_set32(atcphy, ATCPHY_POWER_CTRL, ATCPHY_POWER_SLEEP_BIG);
-	ret = readl_poll_timeout(atcphy->regs.core + ATCPHY_POWER_STAT, reg,
-				 reg & ATCPHY_POWER_SLEEP_BIG, 100, 100000);
+	ret = atcphy_poll_bits(atcphy->regs.core + ATCPHY_POWER_STAT, ATCPHY_POWER_SLEEP_BIG, true, 100, 100000);
 	if (ret) {
 		dev_err(atcphy->dev, "failed to wakeup atcphy \"big\"\n");
 		return ret;
@@ -1820,7 +1790,6 @@ static int atcphy_power_on(struct apple_atcphy *atcphy)
 static int atcphy_configure(struct apple_atcphy *atcphy, enum atcphy_mode mode)
 {
 	int ret = 0;
-	u32 reg;
 
 	lockdep_assert_held(&atcphy->lock);
 
@@ -1902,8 +1871,7 @@ static int atcphy_configure(struct apple_atcphy *atcphy, enum atcphy_mode mode)
 	 * write. Does not seem to matter, but if something does not work, consider re-ordering things to macos order.
 	 */
 	if (atcphy->hw->gen == ATCPHY_GENERATION_T8122) {
-		ret = readl_poll_timeout(atcphy->regs.core + AUS_COMMON_DIG_RCAL1, reg,
-					 (reg & AUS_COMMON_DIG_RCAL1_ALL_CODES_DONE), 10, 100000);
+		ret = atcphy_poll_bits(atcphy->regs.core + AUS_COMMON_DIG_RCAL1, AUS_COMMON_DIG_RCAL1_ALL_CODES_DONE, true, 10, 100000);
 		if (ret) {
 			dev_err(atcphy->dev, "Failed to wait for RCAL1 done\n");
 			return ret;

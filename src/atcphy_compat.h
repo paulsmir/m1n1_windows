@@ -29,6 +29,38 @@ void atcphy_test_udelay(u32 us);
 #define writel(v, a) write32((u64)(uintptr_t)(a), (u32)(v))
 #endif
 
+/*
+ * Record mode (ATCPHY_SEQ_RECORD, off by default; USB line request,
+ * night 2026-11-17).  A PHY sequence called from a non-blocking runtime
+ * tick must not spin in udelay/poll loops, so the USB executor records it
+ * (hv_mmio_seq: WRITE / MASK / DELAY / POLL) and replays a few accesses per
+ * tick.  In record mode every write, read-modify-write, delay and bit poll
+ * of atcphy.c goes to the recorder; readl stays a live read.  A live read
+ * taken after the recorder holds queued operations sees the PHY before
+ * those operations ran: tests/atcphy_seq_test.c lists exactly where that
+ * happens for each mode transition (the recorder's contract).  The
+ * recorder provides these five functions.
+ */
+#ifdef ATCPHY_SEQ_RECORD
+u32 atcphy_seq_read32(u64 addr);
+void atcphy_seq_write32(u64 addr, u32 value);
+void atcphy_seq_rmw32(u64 addr, u32 clear, u32 set);
+void atcphy_seq_udelay(u32 us);
+/* Records the poll and returns 0; a timeout surfaces at replay. */
+int atcphy_seq_poll_bits(u64 addr, u32 mask, int set, u32 sleep_us, u32 timeout_us);
+#undef readl
+#undef writel
+#undef udelay
+#define readl(a) atcphy_seq_read32((u64)(uintptr_t)(a))
+#define writel(v, a) atcphy_seq_write32((u64)(uintptr_t)(a), (u32)(v))
+#define udelay(us) atcphy_seq_udelay((u32)(us))
+#define atcphy_rmw32(a, clear, set)                                            \
+    atcphy_seq_rmw32((u64)(uintptr_t)(a), (u32)(clear), (u32)(set))
+#define atcphy_poll_bits(addr, mask, set, sleep_us, timeout_us)               \
+    atcphy_seq_poll_bits((u64)(uintptr_t)(addr), (u32)(mask), (set) ? 1 : 0,    \
+                         (u32)(sleep_us), (u32)(timeout_us))
+#endif
+
 #define __iomem
 /* atc.c defines its own void*-based mask32/set32/clear32; m1n1's utils.h
  * has u64-based ones with the same names. */
@@ -85,6 +117,27 @@ void atcphy_test_udelay(u32 us);
         __ret;                                                                 \
     })
 
+#ifndef ATCPHY_SEQ_RECORD
+/* (reg & ~clear) | set, as one operation (a MASK when recorded). */
+#define atcphy_rmw32(a, clear, set)                                            \
+    do {                                                                       \
+        u32 __v = readl(a);                                                    \
+        __v &= ~(u32)(clear);                                                  \
+        __v |= (u32)(set);                                                     \
+        writel(__v, (a));                                                      \
+    } while (0)
+
+/* Poll until (reg & mask) != 0 (set) or == 0 (!set); 0 or -ETIMEDOUT.
+ * Every poll of atcphy.c has this form, so a recorder can carry it. */
+#define atcphy_poll_bits(addr, mask, set, sleep_us, timeout_us)               \
+    ({                                                                         \
+        u32 __pv;                                                              \
+        readl_poll_timeout((addr), __pv,                                       \
+                           (set) ? !!(__pv & (mask)) : !(__pv & (mask)),       \
+                           (sleep_us), (timeout_us));                          \
+    })
+#endif
+
 /* Linux apple_tunable: (reg & ~mask) | value for every entry. */
 struct apple_tunable {
     struct atcphy_tunable_set set;
@@ -98,9 +151,7 @@ static inline void apple_tunable_apply(void __iomem *base, const struct apple_tu
         return;
     for (i = 0; i < t->set.count; i++) {
         void __iomem *reg = (u8 *)base + t->set.entries[i].offset;
-        u32 v = readl(reg);
-        v = (v & ~t->set.entries[i].mask) | t->set.entries[i].value;
-        writel(v, reg);
+        atcphy_rmw32(reg, t->set.entries[i].mask, t->set.entries[i].value);
     }
 }
 

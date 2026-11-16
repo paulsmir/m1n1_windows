@@ -88,6 +88,7 @@ hv_vgic_diag_test
 hv_vgic_redist_test
 hv_xhci_handoff_test
 atcphy_test
+atcphy_seq_test
 dptx_phy_test
 tbx_dpxbar_plan_test
 tbx_coldplug_plan_test
@@ -409,6 +410,10 @@ for name in "$@"; do
             # atcphy.c keeps the GNU C of its Asahi origin (statement
             # expressions, void * arithmetic).
             definitions="-std=gnu11 -DATCPHY_HOST_TEST -Isrc"
+            sources="$sources src/atcphy.c"
+            ;;
+        atcphy_seq_test)
+            definitions="-std=gnu11 -DATCPHY_HOST_TEST -DATCPHY_SEQ_RECORD -Isrc"
             sources="$sources src/atcphy.c"
             ;;
         tbx_dpxbar_plan_test)
