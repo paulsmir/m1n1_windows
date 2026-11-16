@@ -442,6 +442,16 @@ CFLAGS += -DTBX_COLDPLUG=1
 OBJECTS += tbx_coldplug.o tbx_coldplug_plan.o
 endif
 
+# TBX-S1m: mirror the internal panel onto the cold-plugged external display
+# from the hypervisor's scanout tick (src/tbx_mirror.c).  Needs TBX_COLDPLUG.
+ifeq ($(TBX_MIRROR),1)
+ifneq ($(TBX_COLDPLUG),1)
+$(error TBX_MIRROR=1 needs TBX_COLDPLUG=1)
+endif
+CFLAGS += -DTBX_MIRROR=1
+OBJECTS += tbx_mirror.o tbx_mirror_plan.o
+endif
+
 FP_OBJECTS := \
 	kboot_gpu.o \
 	math/expf.o \
