@@ -50,6 +50,8 @@ hv_fb_stream_test
 hv_fb_stream_usb_limit_test
 hv_guest_cpu_state_test
 hv_irq_routes_test
+hv_smc_irq_test
+hv_smc_irq_route_test
 hv_pci_state_test
 hv_stage2_state_test
 hv_stage_role_test
@@ -269,6 +271,14 @@ for name in "$@"; do
         hv_irq_routes_test)
             definitions="-DHV_IRQ_ROUTES_HOST_TEST"
             sources="$sources src/hv_irq_routes.c"
+            ;;
+        hv_smc_irq_test)
+            definitions="-DHV_IRQ_ROUTES_HOST_TEST -DHV_SMC_IRQ_HOST_TEST"
+            sources="$sources src/hv_irq_routes.c src/hv_smc_irq.c"
+            ;;
+        hv_smc_irq_route_test)
+            definitions="-DHV_IRQ_ROUTES_HOST_TEST -DHV_SMC_IRQ_HOST_TEST -DHV_SMC_IRQ_ROUTE=1"
+            sources="$sources src/hv_irq_routes.c src/hv_smc_irq.c"
             ;;
         hv_pci_state_test)
             sources="$sources src/hv_pci_state.c"

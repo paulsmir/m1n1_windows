@@ -20,7 +20,12 @@ struct hv_irq_route {
     bool level;
 };
 
+#ifdef HV_SMC_IRQ_ROUTE
+/* + Apple input, ANS and the SMC mailbox (hv_smc_irq.c). */
+#define HV_IRQ_DYNAMIC_ROUTE_CAPACITY (HV_AGX_G2_INTERRUPT_ROUTE_COUNT + 3u)
+#else
 #define HV_IRQ_DYNAMIC_ROUTE_CAPACITY (HV_AGX_G2_INTERRUPT_ROUTE_COUNT + 2u)
+#endif
 #define HV_IRQ_SYNTHETIC_NVME_VINTID 64u
 
 const struct hv_irq_route *hv_irq_route_from_hw(u32 hw_irq);
