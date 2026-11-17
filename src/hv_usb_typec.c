@@ -46,6 +46,10 @@ static void plan_bringup_host(struct hv_typec_port *port, enum hv_typec_phy_mode
     plan_add(plan, HV_TYPEC_STEP_USB2_PHY_HOST_MODE);
     plan_add(plan, HV_TYPEC_STEP_DWC3_RESET_DEASSERT);
     plan_add(plan, HV_TYPEC_STEP_DWC3_CORE_INIT_HOST);
+#ifdef USB_TYPEC_PORT
+    if (mode == HV_TYPEC_PHY_USB3 || mode == HV_TYPEC_PHY_USB3_DP)
+        plan_add(plan, HV_TYPEC_STEP_USB3_PIPE_ON);
+#endif
     plan_add(plan, HV_TYPEC_STEP_XHCI_MAP);
     plan_add(plan, HV_TYPEC_STEP_GUEST_ATTACH_NOTIFY);
 }
@@ -191,12 +195,67 @@ void hv_typec_on_guest_released(struct hv_typec_port *port, u64 now_ms,
     }
 }
 
+#ifdef USB_TYPEC_PORT
+bool hv_typec_port_adopt(struct hv_typec_port *port, const struct hv_tipd_snapshot *snapshot,
+                         enum hv_typec_phy_mode mode, bool host)
+{
+    enum hv_typec_role role;
+
+    if (!port || !port->guest_owned || !snapshot || mode == HV_TYPEC_PHY_OFF ||
+        mode >= HV_TYPEC_PHY_MODE_COUNT)
+        return false;
+    role = hv_typec_desired_role(snapshot);
+    if (role == HV_TYPEC_ROLE_NONE || (host && role != HV_TYPEC_ROLE_HOST))
+        return false;
+    port->snapshot = *snapshot;
+    port->have_snapshot = true;
+    port->flipped = (snapshot->status & HV_TIPD_STATUS_PLUG_UPSIDE_DOWN) != 0;
+    port->phy_mode = mode;
+    port->state = host ? HV_TYPEC_HOST_UP : HV_TYPEC_PHY_ONLY;
+    if (host)
+        port->attaches++;
+    return true;
+}
+
+#endif
+
 void hv_typec_set_guest_managed(struct hv_typec_port *port, bool managed)
 {
     if (port && port->guest_owned)
         port->guest_managed = managed;
 }
 
+#ifdef USB_TYPEC_PORT
+enum hv_typec_refusal hv_typec_check_guest_request(const struct hv_typec_port *port,
+                                                   enum hv_typec_phy_mode mode, bool host)
+{
+    enum hv_typec_role role;
+
+    if (!port || !port->guest_owned || !port->guest_managed || mode >= HV_TYPEC_PHY_MODE_COUNT)
+        return HV_TYPEC_REFUSAL_INVALID;
+    /* Never change the PHY under a running xHCI or an unfinished teardown. */
+    if (port->state == HV_TYPEC_HOST_UP)
+        return HV_TYPEC_REFUSAL_XHCI_MAPPED;
+    if (port->state == HV_TYPEC_TEARDOWN || port->state == HV_TYPEC_DEBOUNCE ||
+        port->state == HV_TYPEC_FAULT)
+        return HV_TYPEC_REFUSAL_BUSY;
+    role = hv_typec_desired_role(port->have_snapshot ? &port->snapshot : 0);
+    if (mode != HV_TYPEC_PHY_OFF && role == HV_TYPEC_ROLE_NONE)
+        return HV_TYPEC_REFUSAL_NO_PARTNER;
+    if (host && (role != HV_TYPEC_ROLE_HOST || mode == HV_TYPEC_PHY_OFF))
+        return HV_TYPEC_REFUSAL_NO_USB_PATH;
+    return HV_TYPEC_REFUSAL_NONE;
+}
+
+bool hv_typec_on_guest_request(struct hv_typec_port *port, enum hv_typec_phy_mode mode, bool host,
+                               u64 now_ms, struct hv_typec_plan *plan)
+{
+    (void)now_ms;
+    plan_reset(plan);
+    if (hv_typec_check_guest_request(port, mode, host) != HV_TYPEC_REFUSAL_NONE)
+        return false;
+
+#else
 bool hv_typec_on_guest_request(struct hv_typec_port *port, enum hv_typec_phy_mode mode, bool host,
                                u64 now_ms, struct hv_typec_plan *plan)
 {
@@ -216,6 +275,7 @@ bool hv_typec_on_guest_request(struct hv_typec_port *port, enum hv_typec_phy_mod
     if (host && (role != HV_TYPEC_ROLE_HOST || mode == HV_TYPEC_PHY_OFF))
         return false;
 
+#endif
     if (port->phy_mode != HV_TYPEC_PHY_OFF)
         plan_add(plan, HV_TYPEC_STEP_PHY_OFF);
     if (mode == HV_TYPEC_PHY_OFF) {
@@ -249,6 +309,19 @@ void hv_typec_on_step_failed(struct hv_typec_port *port, struct hv_typec_plan *p
     port->phy_mode = HV_TYPEC_PHY_OFF;
 }
 
+#ifdef USB_TYPEC_PORT
+char hv_tipd_dp_pin(u32 data_status)
+{
+    static const char pins[8] = {'E', 'F', 'C', 'D', 'A', '?', 'B', '?'};
+
+    if (!(data_status & HV_TIPD_DATA_DP))
+        return '?';
+    return pins[(((data_status & HV_TIPD_DATA_DP_PIN_MASK) >> HV_TIPD_DATA_DP_PIN_SHIFT) << 1) |
+                ((data_status & HV_TIPD_DATA_USB3) ? 1 : 0)];
+}
+
+#endif
+
 bool hv_typec_xhci_guest_visible(const struct hv_typec_port *port)
 {
     return port && port->guest_owned && port->state == HV_TYPEC_HOST_UP;
@@ -260,7 +333,12 @@ const char *hv_typec_step_name(enum hv_typec_step step)
         "guest-release-request", "xhci-unmap",        "xhci-halt",
         "dwc3-exit",             "dwc3-reset-assert", "phy-off",
         "phy-on",                "usb2-phy-host",     "dwc3-reset-deassert",
+#ifdef USB_TYPEC_PORT
+        "dwc3-core-init-host",   "usb3-pipe-on",      "xhci-map",
+        "guest-attach-notify",
+#else
         "dwc3-core-init-host",   "xhci-map",          "guest-attach-notify",
+#endif
         "guest-status-notify",
     };
     return step < HV_TYPEC_STEP_COUNT ? names[step] : "invalid";

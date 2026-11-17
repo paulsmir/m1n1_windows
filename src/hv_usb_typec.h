@@ -78,6 +78,15 @@ typedef uint64_t u64;
 #define HV_TIPD_DATA_USB_DATA_ROLE (1U << 7) /* set: we are the USB device (UFP) */
 #define HV_TIPD_DATA_DP            (1U << 8)
 #define HV_TIPD_DATA_TBT           (1U << 16)
+/* DP alternate mode (tipd register model, CD321x variant; the external-display line's
+ * cold-plug rule reads exactly these): pin assignment letter index =
+ * (bits 11:10 << 1) | USB3 bit 5 -> E F C D A ? B ?; HPD as reflected by the HPM from the
+ * partner's DP Status/Attention messages. */
+#define HV_TIPD_DATA_DP_PIN_SHIFT  10
+#define HV_TIPD_DATA_DP_PIN_MASK   (3U << HV_TIPD_DATA_DP_PIN_SHIFT)
+#define HV_TIPD_DATA_DP_IRQ_HPD    (1U << 14)
+#define HV_TIPD_DATA_DP_HPD_LEVEL  (1U << 15)
+
 
 /* Asahi tipd uses a 500 ms debounce before acting on CD321x status changes. */
 #define HV_TYPEC_DEBOUNCE_MS 500
@@ -123,6 +132,9 @@ enum hv_typec_step {
     HV_TYPEC_STEP_USB2_PHY_HOST_MODE,    /* while DWC3 is still in reset */
     HV_TYPEC_STEP_DWC3_RESET_DEASSERT,
     HV_TYPEC_STEP_DWC3_CORE_INIT_HOST,   /* soft reset, CIO regs, PRTCAP host, SUSPHY */
+#ifdef USB_TYPEC_PORT
+    HV_TYPEC_STEP_USB3_PIPE_ON,          /* USB3/USB3+DP only: PIPE dummy -> USB3 PHY */
+#endif
     HV_TYPEC_STEP_XHCI_MAP,              /* guest xHCI window becomes pass-through */
     HV_TYPEC_STEP_GUEST_ATTACH_NOTIFY,   /* tell the guest the host role exists */
     HV_TYPEC_STEP_GUEST_STATUS_NOTIFY,   /* guest-managed: new port-controller state to report */
@@ -130,6 +142,21 @@ enum hv_typec_step {
 };
 
 #define HV_TYPEC_MAX_STEPS 16
+
+/*
+ * Executor mapping onto the ATC PHY API (m1n1 src/atcphy.h, BSD-2 import of Asahi
+ * atc.c, TBX 1a501976); the executor serializes all calls:
+ *   PHY_ON              -> atcphy_set_mode(dev, plan->phy_mode, plan->flipped)
+ *   USB2_PHY_HOST_MODE  -> atcphy_usb2_set_mode(dev, true)
+ *   DWC3_RESET_DEASSERT -> atcphy_dwc3_reset_deassert(dev)
+ *   DWC3_CORE_INIT_HOST -> DWC3 core (usb_dwc3 / Mu-equivalent init), not the PHY
+ *   USB3_PIPE_ON        -> atcphy_usb3_set_mode(dev, true)
+ *   DWC3_EXIT           -> DWC3 core exit with SUSPHY
+ *   DWC3_RESET_ASSERT   -> atcphy_dwc3_reset_assert(dev)  (PIPE -> dummy, USB2 PHY off)
+ *   PHY_OFF             -> atcphy_set_mode(dev, OFF, false)
+ * atcphy_set_mode() refuses (-EBUSY) while the USB3 PIPE is up, which the order above
+ * never violates.
+ */
 
 struct hv_typec_plan {
     u32 count;
@@ -169,14 +196,45 @@ void hv_typec_on_guest_released(struct hv_typec_port *port, u64 now_ms,
                                 struct hv_typec_plan *plan);
 void hv_typec_on_step_failed(struct hv_typec_port *port, struct hv_typec_plan *plan);
 /* True only while the guest may touch the xHCI window. */
+#ifdef USB_TYPEC_PORT
+/*
+ * Adopt a PHY mode that m1n1 already set before the guest handoff (cold-plug DP, TBX
+ * 2026-11-14): the port starts in HOST_UP (host = true) or PHY_ONLY with that mode and
+ * that controller snapshot, so an unchanged first reading plans nothing and the boot
+ * mode is never overwritten by the default USB2 bring-up.  Later changes follow the
+ * normal teardown/bring-up rules.  Refused (false) for the proxy port, an invalid
+ * mode, host without a USB data path, or a snapshot without a partner.
+ */
+bool hv_typec_port_adopt(struct hv_typec_port *port, const struct hv_tipd_snapshot *snapshot,
+                         enum hv_typec_phy_mode mode, bool host);
+
+#endif
 /* Windows port driver registered (true) or went away (false, back to EL2 policy). */
 void hv_typec_set_guest_managed(struct hv_typec_port *port, bool managed);
 /* Guest-managed PHY request.  Returns false (empty plan) when refused: proxy port,
  * EL2-managed port, xHCI still mapped, teardown pending, fault, no partner for a
  * non-OFF mode, host without a USB data path, or an invalid mode. */
+#ifdef USB_TYPEC_PORT
+enum hv_typec_refusal {
+    HV_TYPEC_REFUSAL_NONE = 0,
+    HV_TYPEC_REFUSAL_XHCI_MAPPED,  /* guest still runs xHCI on this port */
+    HV_TYPEC_REFUSAL_BUSY,         /* teardown/debounce/fault in progress */
+    HV_TYPEC_REFUSAL_NO_PARTNER,
+    HV_TYPEC_REFUSAL_NO_USB_PATH,  /* host requested without a USB data path */
+    HV_TYPEC_REFUSAL_INVALID,      /* proxy port, EL2-managed port, bad mode */
+};
+/* Pure check with the same rules as hv_typec_on_guest_request(). */
+enum hv_typec_refusal hv_typec_check_guest_request(const struct hv_typec_port *port,
+                                                   enum hv_typec_phy_mode mode, bool host);
+#endif
 bool hv_typec_on_guest_request(struct hv_typec_port *port, enum hv_typec_phy_mode mode, bool host,
                                u64 now_ms, struct hv_typec_plan *plan);
 bool hv_typec_xhci_guest_visible(const struct hv_typec_port *port);
+#ifdef USB_TYPEC_PORT
+/* DP pin assignment letter 'A'..'F' from DATA_STATUS; '?' without DP or for a reserved
+ * code.  Pins C and E: four DP lanes, USB 2.0 only; D: two DP lanes + USB SuperSpeed. */
+char hv_tipd_dp_pin(u32 data_status);
+#endif
 const char *hv_typec_step_name(enum hv_typec_step step);
 const char *hv_typec_state_name(enum hv_typec_state state);
 

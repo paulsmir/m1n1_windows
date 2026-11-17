@@ -89,6 +89,15 @@ endif
 ifeq ($(USB_TYPEC_OBSERVE),1)
 CFG += HV_USB_TYPEC_OBSERVE
 endif
+# USB_TYPEC_PORT: USB-C port executor building blocks (versioned port mailbox, non-blocking
+# MMIO sequences, DWC3 host init/exit and xHCI halt sequences, per-port glue), the
+# guest-managed/boot-adoption policy and the tps6598x "!CMD" fix.  Default off: nothing
+# below is compiled and the build is unchanged.
+ifeq ($(USB_TYPEC_PORT),1)
+CFLAGS += -DUSB_TYPEC_PORT=1
+USB_TYPEC_PORT_OBJECTS := hv_usb_mailbox.o hv_mmio_seq.o hv_usb_dwc3_seq.o hv_usb_port.o \
+	tps6598x_cmd.o
+endif
 ifeq ($(AGX_BROKER_LOCK_SPLIT),1)
 CFG += AGX_BROKER_LOCK_SPLIT
 CFLAGS += -DAGX_BROKER_LOCK_SPLIT=
@@ -495,7 +504,7 @@ OBJECTS := \
 	string.o \
 	tunables.o tunables_static.o \
 	tps6598x.o \
-	hv_usb_typec.o hv_usb_observe.o hv_usb_pc.o hv_i2c_async.o \
+	hv_usb_typec.o hv_usb_observe.o hv_usb_pc.o hv_i2c_async.o $(USB_TYPEC_PORT_OBJECTS) \
 	uart.o \
 	uartproxy.o uartproxy_event.o \
 	usb.o usb_dwc3.o usb_dwc3_bulk_state.o \

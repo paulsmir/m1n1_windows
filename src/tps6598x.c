@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "tps6598x.h"
+#ifdef USB_TYPEC_PORT
+#include "tps6598x_cmd.h"
+#endif
 #include "adt.h"
 #include "i2c.h"
 #include "iodev.h"
@@ -14,7 +17,9 @@
 #define TPS_REG_INT_MASK1   0x16
 #define TPS_REG_INT_CLEAR1  0x18
 #define TPS_REG_POWER_STATE 0x20
+#ifndef USB_TYPEC_PORT
 #define TPS_CMD_INVALID     0x21434d44 // !CMD
+#endif
 
 struct tps6598x_dev {
     i2c_dev_t *i2c;
@@ -62,6 +67,25 @@ int tps6598x_command(tps6598x_dev_t *dev, const char *cmd, const u8 *data_in, si
         return -1;
 
     u32 cmd_status;
+#ifdef USB_TYPEC_PORT
+    u32 elapsed_us = 0;
+    for (;;) {
+        if (i2c_smbus_read32(dev->i2c, dev->addr, TPS_REG_CMD1, &cmd_status))
+            return -1;
+
+        enum tps6598x_cmd_poll poll = tps6598x_cmd_poll_classify(cmd_status, elapsed_us);
+        if (poll == TPS6598X_CMD_POLL_DONE)
+            break;
+        if (poll != TPS6598X_CMD_POLL_BUSY) {
+            printf("tps6598x: command %.4s %s (CMD1=0x%08x)\n", cmd,
+                   poll == TPS6598X_CMD_POLL_INVALID ? "rejected" : "timed out", cmd_status);
+            return -1;
+        }
+
+        udelay(TPS6598X_CMD_POLL_US);
+        elapsed_us += TPS6598X_CMD_POLL_US;
+    }
+#else
     do {
         if (i2c_smbus_read32(dev->i2c, dev->addr, TPS_REG_CMD1, &cmd_status))
             return -1;
@@ -69,6 +93,7 @@ int tps6598x_command(tps6598x_dev_t *dev, const char *cmd, const u8 *data_in, si
             return -1;
         udelay(100);
     } while (cmd_status != 0);
+#endif
 
     if (len_out) {
         if (i2c_smbus_read(dev->i2c, dev->addr, TPS_REG_DATA1, data_out, len_out) !=
