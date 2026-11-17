@@ -257,7 +257,6 @@ static u64 audio_wdt_base(void)
 static u64 sdz_gpio_base;
 static bool sdz_guard_armed;
 static u32 sdz_word_before, sdz_word_after;
-static bool dart_guard_armed;
 
 /* First-generation DART registers (m1n1 dart.c DART_T8020_*). */
 #define AUDIO_DART_CONFIG 0x60
@@ -485,9 +484,7 @@ void hv_apple_audio_prepare_runtime(void)
             break;
         case HV_AUDIO_ACT_DART_STREAM_OFF: {
             int r = dart_stream_off(a->a, (u32)a->b);
-            if (r == 0)
-                dart_guard_armed = true;
-            else
+            if (r != 0)
                 failed |= 1u << i; /* locked (left as found, the plan continues; AppleAudio's dart.c
                                     * refuses the device on CONFIG.LOCK) or invalidate timeout */
             break;
@@ -514,12 +511,14 @@ void hv_apple_audio_prepare_runtime(void)
            sdz_word_before, sdz_word_after);
 }
 
+/* Reset/off hook: SDZ only, one write of the always-on AP GPIO pin word.  It runs under RST-1's
+ * SoC watchdog arm (hv_handle_smc arms 3 s for SYSTEM_OFF/RESET before dispatching); the reset
+ * that follows is a SoC watchdog reset, which resets the audio DART as well, so no DART access
+ * here (bench review of 6c19e6be). */
 void hv_apple_audio_speaker_guard(void)
 {
     if (sdz_guard_armed)
         gpio_out(sdz_gpio_base, HV_APPLE_AUDIO_SPEAKER_SDZ_AP_GPIO, false);
-    if (dart_guard_armed)
-        (void)dart_stream_off(HV_APPLE_AUDIO_DART_BASE, HV_APPLE_AUDIO_DMA_DART_STREAM);
 }
 
 #endif

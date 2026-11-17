@@ -134,8 +134,7 @@ bool hv_apple_audio_decode_gpio_function(const void *value, u32 length, u32 *pha
 #ifndef HV_APPLE_AUDIO_HOST_TEST
 /* Launch: read ADT, plan, execute.  Logs one line; never fails the launch. */
 void hv_apple_audio_prepare_runtime(void);
-/* Reset/off paths: drive SDZ low again and turn the audio DART stream off
- * (no-op unless armed at launch). */
+/* Reset/off paths: drive SDZ low again (no-op unless armed at launch); SDZ only. */
 void hv_apple_audio_speaker_guard(void);
 #endif
 
