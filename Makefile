@@ -105,10 +105,21 @@ ifeq ($(APCIE_BAR_DIAG),1)
 CFLAGS += -DAPCIE_BAR_DIAG=1
 OBJECTS_WLAN += apcie_bar_diag.o
 endif
+# Bounded forwarding on top of the diagnosis: root-port Completion Timeout programmed,
+# faulted accesses completed + virtual SError, window poisoned after a 50 ms stall.
+ifeq ($(APCIE_BAR_BOUND),1)
+CFLAGS += -DAPCIE_BAR_BOUND=1
+OBJECTS_WLAN += apcie_bar_bound.o
+endif
 endif
 ifeq ($(APCIE_BAR_DIAG),1)
 ifneq ($(WIFI_PCIE_LINK),1)
 $(error APCIE_BAR_DIAG requires WIFI_PCIE_LINK=1)
+endif
+endif
+ifeq ($(APCIE_BAR_BOUND),1)
+ifneq ($(APCIE_BAR_DIAG),1)
+$(error APCIE_BAR_BOUND requires APCIE_BAR_DIAG=1)
 endif
 endif
 ifeq ($(HV_HIDE_PMU),1)

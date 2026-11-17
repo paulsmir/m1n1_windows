@@ -258,6 +258,59 @@ extern spinlock_t bhl;
 static struct apcie_bar_diag bar_diag;
 static u64 bar_diag_unlocked, bar_diag_locked; /* updated under bhl */
 
+#ifdef APCIE_BAR_BOUND
+/*
+ * APCIE_BAR_BOUND (BD-2): the bound for a forwarded access (apcie_bar_bound.h):
+ *  - the root port's Completion Timeout is programmed at trap init (16-55 ms when the
+ *    port supports range B), so the RC ends a request the device never completes;
+ *  - an access that ends with an EL2 exception completes for the guest (read all-ones,
+ *    write dropped) with a virtual SError pending (HCR_EL2.VSE, as hv_exc_serr's inject
+ *    policy) instead of returning unhandled (proxy round trip);
+ *  - any CPU's EL2 tick trips a sticky breaker when an access is 50 ms old; afterwards
+ *    accesses on every vCPU complete the same way without touching the device, so no
+ *    second vCPU stalls behind the first.
+ */
+#include "apcie_bar_bound.h"
+
+static struct apcie_bar_bound bar_bound;
+
+static void bar_bound_inject(bool write, u64 *val, enum apcie_bar_bound_reason why, u64 ipa,
+                             u64 elr)
+{
+    apcie_bar_bound_complete(&bar_bound, write, val, why);
+    /* HCR_EL2.VSE (bit 8): this vCPU takes a virtual SError when it unmasks A. */
+    hv_write_hcr(mrs(HCR_EL2) | BIT(8));
+    u64 n = bar_bound.injected[why];
+    if (n <= 4 || !(n & (n - 1)))
+        printf("HV: APCIE BAR bound %s #%lu cpu=%u ipa=0x%lx %s pc=0x%lx -> %s, virtual SError\n",
+               why == APCIE_BAR_BOUND_FAULT ? "fault" : "refused", n, smp_id(), ipa,
+               write ? "W" : "R", elr, write ? "write dropped" : "read all-ones");
+}
+
+static u32 bar_diag_rp_read(void *ctx, u32 offset);
+
+/* Program the root port's Completion Timeout before the guest uses the device.  Guest
+ * writes to root-port config space at 0x40 and above are dropped by the ECAM policy, so
+ * the value stays for the boot. */
+static void bar_bound_program_cto(void)
+{
+    struct apcie_ecam_map *m = &maps[0];
+    u64 rp = m->phys_ecam + ((u64)m->policy.root_dev << 15);
+    u32 cap = apcie_bar_diag_find_cap(bar_diag_rp_read, (void *)rp, 0x10);
+    if (!cap) {
+        printf("HV: APCIE BAR bound: no root-port Express capability, CTO not programmed\n");
+        return;
+    }
+    u32 devcap2 = read32(rp + cap + 0x24);
+    u16 old = read16(rp + cap + 0x28);
+    u16 want = apcie_bar_bound_devctl2(devcap2, old);
+    if (want != old)
+        write16(rp + cap + 0x28, want);
+    printf("HV: APCIE BAR bound: root port devcap2=0x%x devctl2 0x%x -> 0x%x (readback 0x%x)\n",
+           devcap2, old, want, read16(rp + cap + 0x28));
+}
+#endif
+
 bool hv_apcie_bar_diag_guard(void)
 {
     return apcie_bar_diag_exception(&bar_diag, smp_id());
@@ -338,6 +391,13 @@ void hv_apcie_bar_diag_watch(void)
     if (!bar_trap.active)
         return;
     u64 now = mrs(CNTPCT_EL0), freq = mrs(CNTFRQ_EL0), age;
+#ifdef APCIE_BAR_BOUND
+    if (apcie_bar_bound_check(&bar_bound, &bar_diag, now) >= 0)
+        printf("HV: APCIE BAR bound tripped: cpu=%u ipa=0x%lx pc=0x%lx age_us=%lu; later "
+               "accesses complete without the device + virtual SError\n",
+               bar_bound.trip_cpu, bar_bound.trip_ipa, bar_bound.trip_elr,
+               ticks_to_usecs(bar_bound.trip_age));
+#endif
     for (u32 cpu = 0; cpu < APCIE_BAR_DIAG_CPUS; cpu++) {
         if (!apcie_bar_diag_report_due(&bar_diag, cpu, now, freq, &age))
             continue;
@@ -354,6 +414,12 @@ static bool bar_diag_forward(struct exc_info *ctx, u64 ipa, u64 pa, u64 *val, bo
 
     if (!write)
         *val = ~0ULL; /* value of a read that faults (PCIe all-ones) */
+#ifdef APCIE_BAR_BOUND
+    if (!apcie_bar_bound_admit(&bar_bound, write)) {
+        bar_bound_inject(write, val, APCIE_BAR_BOUND_REFUSED, ipa, ctx->elr);
+        return true;
+    }
+#endif
     if (!apcie_bar_diag_begin(&bar_diag, cpu, mrs(CNTPCT_EL0), ipa, pa, ctx->elr, width, write))
         return hv_pa_rw(ctx, pa, val, write, width); /* no slot: old path, under bhl */
     /* bhl is recursive: release it only at depth 1 (hv_exc_sync -> hv_handle_dabort ->
@@ -375,6 +441,12 @@ static bool bar_diag_forward(struct exc_info *ctx, u64 ipa, u64 pa, u64 *val, bo
         bar_diag_print_port();
     }
     if (faulted) {
+#ifdef APCIE_BAR_BOUND
+        ctx->esr = hv_get_esr();
+        ctx->far = hv_get_far();
+        bar_bound_inject(write, val, APCIE_BAR_BOUND_FAULT, ipa, ctx->elr);
+        return true;
+#endif
         /* Same contract as hv_pa_rw: an access that raised an exception is not handled. */
         ctx->esr = hv_get_esr();
         ctx->far = hv_get_far();
@@ -418,6 +490,12 @@ bool hv_apcie_bar_trap_init(u64 guest_ipa, u64 phys, u64 size)
     apcie_bar_diag_init(&bar_diag, mrs(CNTFRQ_EL0));
     printf("HV: APCIE BAR diag on: in-flight slots, counters, bhl released around the device "
            "access, stuck reports at 50 ms/1 s/5 s/30 s\n");
+#ifdef APCIE_BAR_BOUND
+    apcie_bar_bound_init(&bar_bound, mrs(CNTFRQ_EL0));
+    printf("HV: APCIE BAR bound on: faults and post-trip accesses complete + virtual SError, "
+           "trip at 50 ms\n");
+    bar_bound_program_cto();
+#endif
 #endif
     int r = hv_map_hook(guest_ipa, hv_apcie_bar_hook, size);
     printf("HV: APCIE BAR window trap-forwarded guest 0x%lx -> phys 0x%lx size 0x%lx (EL2 posted "
@@ -474,6 +552,12 @@ u64 hv_apcie_ecam_stats(void)
         }
         bar_diag_print_port();
         bar_diag_print_rp();
+#ifdef APCIE_BAR_BOUND
+        printf("HV: APCIE BAR bound tripped=%u refused R=%lu W=%lu injected fault=%lu "
+               "refused=%lu\n", bar_bound.tripped, bar_bound.refused[APCIE_BAR_READ],
+               bar_bound.refused[APCIE_BAR_WRITE], bar_bound.injected[APCIE_BAR_BOUND_FAULT],
+               bar_bound.injected[APCIE_BAR_BOUND_REFUSED]);
+#endif
     }
 #endif
     hv_apcie_dma_stats();
