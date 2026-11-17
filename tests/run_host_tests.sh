@@ -127,6 +127,7 @@ hv_smc_irq_route_test
 hv_camera_isp_test
 hv_irq_routes_camera_test
 hv_apple_audio_test
+hv_apple_audio_wdt_contract_test
 "
 
 if [ "$#" -eq 0 ]; then
@@ -153,6 +154,11 @@ for name in "$@"; do
     if [ "$name" = apcie_bar_bound_contract_test ]; then
         echo "  PYTEST  $name"
         python3 tests/apcie_bar_bound_contract_test.py
+        continue
+    fi
+    if [ "$name" = hv_apple_audio_wdt_contract_test ]; then
+        echo "  PYTEST  $name"
+        python3 tests/hv_apple_audio_wdt_contract_test.py
         continue
     fi
     if [ "$name" = hv_psci_off_hold_contract_test ]; then
