@@ -18,6 +18,7 @@ boot_options_test
 apcie_ecam_policy_test
 apcie_bar_diag_test
 apcie_bar_bound_test
+apcie_bar_bound_contract_test
 apcie_dma_window_test
 hv_serror_policy_test
 pcie_shutdown_policy_test
@@ -109,6 +110,11 @@ if [ "$#" -eq 0 ]; then
 fi
 
 for name in "$@"; do
+    if [ "$name" = apcie_bar_bound_contract_test ]; then
+        echo "  PYTEST  $name"
+        python3 tests/apcie_bar_bound_contract_test.py
+        continue
+    fi
     if [ "$name" = dcp_iomfb_clock_anchor_contract_test ]; then
         echo "  PYTEST  $name"
         python3 tests/dcp_iomfb_clock_anchor_contract_test.py
