@@ -8,6 +8,13 @@
 
 static struct apcie_bar_diag d;
 
+static uint32_t cfg[64];
+static uint32_t rd(void *ctx, uint32_t off)
+{
+    (void)ctx;
+    return off < sizeof(cfg) ? cfg[off / 4] : ~0u;
+}
+
 int main(void)
 {
     bool faulted, late;
@@ -64,6 +71,28 @@ int main(void)
     assert(apcie_bar_diag_begin(&d, 0, 500, 1, 2, 3, 0, false));
     assert(apcie_bar_diag_end(&d, 0, 400, &faulted, &late) == 0);
     assert(d.slot[0].seq == 1 && d.slot[4].seq == 1);
+
+    /* Root-port capability walk: PM at 0x40 -> MSI at 0x50 -> Express at 0x70. */
+    struct apcie_cpl_timeout t;
+    cfg[0x04 / 4] = 1u << 20;
+    cfg[0x34 / 4] = 0x40;
+    cfg[0x40 / 4] = 0x5001;
+    cfg[0x50 / 4] = 0x7005;
+    cfg[0x70 / 4] = 0x0010;
+    cfg[(0x70 + 0x24) / 4] = 0x1f;        /* ranges ABCD, disable supported */
+    cfg[(0x70 + 0x28) / 4] = 0xffff0016; /* value 6 (range B), disabled; status ignored */
+    assert(apcie_bar_diag_find_cap(rd, NULL, 0x10) == 0x70);
+    assert(apcie_bar_diag_find_cap(rd, NULL, 0x05) == 0x50);
+    assert(apcie_bar_diag_find_cap(rd, NULL, 0x11) == 0);
+    assert(apcie_bar_diag_cpl_timeout(rd, NULL, 0x70, &t));
+    assert(t.ranges_supported == 0xf && t.disable_supported && t.value == 6 && t.disabled);
+    /* A capability loop terminates; no capability list -> 0; bad offset refused. */
+    cfg[0x50 / 4] = 0x4005;
+    assert(apcie_bar_diag_find_cap(rd, NULL, 0x10) == 0);
+    cfg[0x04 / 4] = 0;
+    assert(apcie_bar_diag_find_cap(rd, NULL, 0x01) == 0);
+    assert(!apcie_bar_diag_cpl_timeout(rd, NULL, 0, &t));
+    assert(!apcie_bar_diag_cpl_timeout(rd, NULL, 0xf0, &t));
 
     puts("apcie_bar_diag_test: ok");
     return 0;

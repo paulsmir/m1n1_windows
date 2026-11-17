@@ -112,3 +112,31 @@ uint64_t apcie_bar_diag_outstanding(const struct apcie_bar_diag *d)
              __atomic_load_n(&d->dir[i].finished, __ATOMIC_RELAXED);
     return n;
 }
+
+uint32_t apcie_bar_diag_find_cap(apcie_cfg_read_fn rd, void *ctx, uint8_t id)
+{
+    if (!rd || !(rd(ctx, 0x04) & (1u << 20)))  /* Status.CapabilitiesList */
+        return 0;
+    uint32_t off = rd(ctx, 0x34) & 0xfc;
+    for (unsigned step = 0; off >= 0x40 && off < 0x100 && step < 48; step++) {
+        uint32_t hdr = rd(ctx, off);
+        if ((hdr & 0xff) == id)
+            return off;
+        off = (hdr >> 8) & 0xfc;
+    }
+    return 0;
+}
+
+bool apcie_bar_diag_cpl_timeout(apcie_cfg_read_fn rd, void *ctx, uint32_t cap,
+                                struct apcie_cpl_timeout *out)
+{
+    if (!rd || !out || !cap || cap > 0x100 - 0x2c)
+        return false;
+    uint32_t devcap2 = rd(ctx, cap + 0x24);
+    uint32_t devctl2 = rd(ctx, cap + 0x28) & 0xffff;
+    out->ranges_supported = devcap2 & 0xf;
+    out->disable_supported = devcap2 & 0x10;
+    out->value = devctl2 & 0xf;
+    out->disabled = devctl2 & 0x10;
+    return true;
+}

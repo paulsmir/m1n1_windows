@@ -308,6 +308,30 @@ static void bar_diag_print_port(void)
            read32(bar_diag_port_base + DIAG_PORT_OUTS_CPLS));
 }
 
+static u32 bar_diag_rp_read(void *ctx, u32 offset)
+{
+    return read32((u64)ctx + offset);
+}
+
+/* Root-port Completion Timeout control (read only): the measurement that decides whether
+ * a stalled request can be bounded by the RC at all. */
+static void bar_diag_print_rp(void)
+{
+    struct apcie_ecam_map *m = &maps[0];
+    if (!m->active)
+        return;
+    void *rp = (void *)(m->phys_ecam + ((u64)m->policy.root_dev << 15));
+    u32 cap = apcie_bar_diag_find_cap(bar_diag_rp_read, rp, 0x10);
+    struct apcie_cpl_timeout t;
+    if (!apcie_bar_diag_cpl_timeout(bar_diag_rp_read, rp, cap, &t)) {
+        printf("HV: APCIE root port: no Express capability found\n");
+        return;
+    }
+    printf("HV: APCIE root port cap=0x%x cpl_timeout ranges=0x%x disable_supported=%u "
+           "value=0x%x disabled=%u\n",
+           cap, t.ranges_supported, t.disable_supported, t.value, t.disabled);
+}
+
 /* Called under bhl from every CPU's EL2 tick (hv_percpu_diag_tick). */
 void hv_apcie_bar_diag_watch(void)
 {
@@ -449,6 +473,7 @@ u64 hv_apcie_ecam_stats(void)
                 bar_diag_print_slot(cpu, s, now - s->start, "access outstanding");
         }
         bar_diag_print_port();
+        bar_diag_print_rp();
     }
 #endif
     hv_apcie_dma_stats();

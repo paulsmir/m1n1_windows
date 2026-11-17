@@ -69,4 +69,23 @@ bool apcie_bar_diag_report_due(struct apcie_bar_diag *d, uint32_t cpu, uint64_t 
 /* Number of accesses still outstanding (started - finished over both directions). */
 uint64_t apcie_bar_diag_outstanding(const struct apcie_bar_diag *d);
 
+/*
+ * Root-port Completion Timeout (PCIe Express capability, Device Capabilities 2 / Device
+ * Control 2) - the only standard mechanism that could end a stalled non-posted request.
+ * Walks the capability list through `rd` (config dword reads), bounded to 48 steps.
+ * Returns the capability offset or 0.
+ */
+typedef uint32_t (*apcie_cfg_read_fn)(void *ctx, uint32_t offset);
+uint32_t apcie_bar_diag_find_cap(apcie_cfg_read_fn rd, void *ctx, uint8_t id);
+
+struct apcie_cpl_timeout {
+    uint32_t ranges_supported; /* DevCap2[3:0]: A=1 B=2 C=4 D=8 */
+    bool disable_supported;    /* DevCap2[4] */
+    uint32_t value;            /* DevCtl2[3:0]: 0 = default 50 us..50 ms */
+    bool disabled;             /* DevCtl2[4] */
+};
+/* Decode from the Express capability at `cap` (DevCap2 at +0x24, DevCtl2 at +0x28). */
+bool apcie_bar_diag_cpl_timeout(apcie_cfg_read_fn rd, void *ctx, uint32_t cap,
+                                struct apcie_cpl_timeout *out);
+
 #endif
