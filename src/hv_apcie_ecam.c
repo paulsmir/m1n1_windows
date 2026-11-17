@@ -497,9 +497,9 @@ static bool bar_diag_forward(struct exc_info *ctx, u64 ipa, u64 pa, u64 *val, bo
 #include "smp.h"
 
 #ifdef APCIE_BAR_FAULT_SERROR
-#define BAR_FAULT_MODE APCIE_BAR_FAULT_SERROR
+#define BAR_FAULT_MODE APCIE_BAR_FAULT_MODE_SERROR
 #else
-#define BAR_FAULT_MODE APCIE_BAR_FAULT_SILENT
+#define BAR_FAULT_MODE APCIE_BAR_FAULT_MODE_SILENT
 #endif
 
 static struct apcie_bar_fault bar_fault;

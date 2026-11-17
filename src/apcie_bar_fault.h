@@ -21,7 +21,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-enum apcie_bar_fault_mode { APCIE_BAR_FAULT_SILENT = 0, APCIE_BAR_FAULT_SERROR = 1 };
+enum apcie_bar_fault_mode { APCIE_BAR_FAULT_MODE_SILENT = 0, APCIE_BAR_FAULT_MODE_SERROR = 1 };
 
 struct apcie_bar_fault {
     uint64_t reads, writes;

@@ -24,5 +24,5 @@ bool apcie_bar_fault_complete(struct apcie_bar_fault *f, bool write, uint64_t *v
 
 bool apcie_bar_fault_inject_serror(enum apcie_bar_fault_mode mode)
 {
-    return mode == APCIE_BAR_FAULT_SERROR;
+    return mode == APCIE_BAR_FAULT_MODE_SERROR;
 }

@@ -30,8 +30,8 @@ int main(void)
     assert(logged == 4 + 8); /* 1,2,3,4 then 8,16,...,1024 */
 
     /* Mode: silent unless the build asks for the virtual SError. */
-    assert(!apcie_bar_fault_inject_serror(APCIE_BAR_FAULT_SILENT));
-    assert(apcie_bar_fault_inject_serror(APCIE_BAR_FAULT_SERROR));
+    assert(!apcie_bar_fault_inject_serror(APCIE_BAR_FAULT_MODE_SILENT));
+    assert(apcie_bar_fault_inject_serror(APCIE_BAR_FAULT_MODE_SERROR));
 
     printf("apcie_bar_fault_test: ok\n");
     return 0;
