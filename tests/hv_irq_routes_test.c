@@ -56,9 +56,12 @@ static void test_agx_g2_input_and_ans_capacity(void)
     assert(!hv_irq_route_level_eoi_target(ANS_GUEST_GSIV, false, &physical));
     assert(hv_irq_route_level_eoi_target(ANS_GUEST_GSIV, true, &physical));
     assert(physical == ANS_EXPECTED_PHYSICAL_IRQ);
-    /* The camera ISP and ISP-DART lines take the last two slots. */
+#ifdef HV_CAMERA_ISP
+    /* The camera ISP and ISP-DART lines take their two slots (HV_CAMERA_ISP builds;
+     * hv_irq_routes_camera_test compiles this file with the flag). */
     assert(hv_irq_route_register(246, 246, true));
     assert(hv_irq_route_register(251, 251, true));
+#endif
     assert(!hv_irq_route_register(700, 900, true));
 }
 

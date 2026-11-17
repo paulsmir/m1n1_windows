@@ -112,6 +112,7 @@ hv_psci_off_hold_contract_test
 hv_smc_irq_test
 hv_smc_irq_route_test
 hv_camera_isp_test
+hv_irq_routes_camera_test
 hv_apple_audio_test
 "
 
@@ -192,8 +193,12 @@ for name in "$@"; do
             definitions="-DHV_IRQ_ROUTES_HOST_TEST -DHV_SMC_IRQ_HOST_TEST -DHV_SMC_IRQ_ROUTE=1"
             sources="$sources src/hv_irq_routes.c src/hv_smc_irq.c"
             ;;
+        hv_irq_routes_camera_test)
+            definitions="-DHV_IRQ_ROUTES_HOST_TEST -DHV_CAMERA_ISP=1"
+            sources="$sources src/hv_irq_routes.c"
+            ;;
         hv_camera_isp_test)
-            definitions="-DHV_IRQ_ROUTES_HOST_TEST -DHV_CAMERA_ISP_HOST_TEST"
+            definitions="-DHV_IRQ_ROUTES_HOST_TEST -DHV_CAMERA_ISP_HOST_TEST -DHV_CAMERA_ISP=1"
             sources="$sources src/hv_irq_routes.c src/hv_camera_isp.c"
             ;;
         hv_apple_audio_test)
