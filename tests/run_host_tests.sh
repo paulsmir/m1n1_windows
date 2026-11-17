@@ -505,6 +505,7 @@ for name in "$@"; do
         hv_apgpio_filter_test)
             definitions="-DHV_APGPIO_FILTER_HOST_TEST"
             sources="$sources src/hv_apgpio_filter.c"
+            ;;
         atcphy_test)
             # atcphy.c keeps the GNU C of its Asahi origin (statement
             # expressions, void * arithmetic).
@@ -528,7 +529,7 @@ for name in "$@"; do
             sources="$sources src/tbx_mirror_plan.c"
             ;;
         dptx_phy_test)
-            definitions="-DDPTX_PHY_HOST_TEST -Itests"
+            definitions="-DDPTX_PHY_HOST_TEST -DTBX_DCPEXT=1 -Itests"
             sources="$sources src/dcp/dptx_phy.c src/dcp/dptx_phy_atc.c"
             ;;
         iodev_console_backpressure_test)
