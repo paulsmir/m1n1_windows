@@ -54,8 +54,12 @@ assert "aic_set_mask(" not in glue.replace("aic_set_mask(r->hw_irq, false)", "")
 # EXP2638: pacing is opt-in per route; the only caller of the opt-in is the PCIe INTx
 # registration, after a successful hv_irq_route_register, under the flag.
 import subprocess
-callers = subprocess.run(["git", "grep", "-l", "hv_irq_route_set_pace(", "--", "src"], cwd=ROOT,
-                         capture_output=True, text=True).stdout.split()
+# Code lines only: comments that name the function (hv_irq_pace.h, the rule in
+# hv_irq_routes.h) are not callers.
+hits = subprocess.run(["git", "grep", "-n", "hv_irq_route_set_pace(", "--", "src"], cwd=ROOT,
+                      capture_output=True, text=True).stdout.splitlines()
+callers = sorted({h.split(":", 1)[0] for h in hits
+                  if not h.split(":", 2)[2].lstrip().startswith(("*", "/*", "//"))})
 assert sorted(callers) == ["src/hv_apcie_ecam.c", "src/hv_irq_routes.c", "src/hv_irq_routes.h"], callers
 ecam = (ROOT / "src/hv_apcie_ecam.c").read_text()
 intx = ecam[ecam.index("bool hv_apcie_intx_init("):]
