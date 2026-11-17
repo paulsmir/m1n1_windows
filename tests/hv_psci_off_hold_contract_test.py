@@ -20,9 +20,17 @@ assert ("ifeq ($(PSCI_OFF_HOLD),1)\nCFLAGS += -DHV_PSCI_OFF_HOLD=1\n"
 assert "$(DCP_OBJECTS) $(OBJECTS_PSCI_OFF_HOLD)" in makefile
 
 body = hold[hold.index("void hv_psci_off_hold(void)"):]
-order = [body.index(s) for s in ("wdt_disable();", "spin_lock(&bhl);", "HV POWEROFF hold",
+# Review 2026-11-17 finding 4: suspend hv_wdt as _hv_exc_proxy does, so a running
+# --wdt-cpu watchdog never barks into a second proxy on the same channel.
+# Finding 5: a long SoC watchdog replaces RST-1's 3 s one, so a hold that no host ends
+# still returns to a fresh "Running proxy" (no operator needed).
+order = [body.index(s) for s in ("wdt_arm(HV_PSCI_OFF_HOLD_WDT_TICKS);", "spin_lock(&bhl);",
+                                 "hv_wdt_suspend();", "HV POWEROFF hold",
                                  "iodev_console_flush_deadline(", "uartproxy_run(NULL);")]
 assert order == sorted(order), order
+assert "wdt_disable" not in body
+m = re.search(r"#define HV_PSCI_OFF_HOLD_WDT_TICKS \((\d+)U \* 24000000U\)", hold)
+assert m and 60 <= int(m.group(1)) <= 178, "hold watchdog between 1 min and the 32-bit limit"
 assert "for (;;)" in body
 assert "reboot(" not in body.replace("p.reboot()", "")
 
