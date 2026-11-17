@@ -1,6 +1,7 @@
 /* TBX build-flag split: the integration version without TBX_DCPEXT,
  * the TBX version with it (flags-off image identical to the base). */
 #if !defined(TBX_DCPEXT)
+#line 1
 /* SPDX-License-Identifier: MIT */
 
 #ifndef RTKIT_H
@@ -79,6 +80,7 @@ bool rtkit_free_buffer(rtkit_dev_t *rtk, struct rtkit_buffer *bfr);
 
 #endif
 #else /* TBX_DCPEXT */
+#line 1
 /* SPDX-License-Identifier: MIT */
 
 #ifndef RTKIT_H

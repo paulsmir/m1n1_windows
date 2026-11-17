@@ -1,6 +1,7 @@
 /* TBX build-flag split: the integration version without TBX_DCPEXT,
  * the TBX version with it (flags-off image identical to the base). */
 #if !defined(TBX_DCPEXT)
+#line 1
 /* SPDX-License-Identifier: MIT */
 
 #ifndef DCP_AFK_H
@@ -66,6 +67,7 @@ int afk_epic_command(afk_epic_ep_t *epic, int channel, u16 sub_type, void *txbuf
 
 #endif
 #else /* TBX_DCPEXT */
+#line 1
 /* SPDX-License-Identifier: MIT */
 
 #ifndef DCP_AFK_H

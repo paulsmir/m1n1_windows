@@ -1,6 +1,7 @@
 /* TBX build-flag split: the integration version without TBX_ATCPHY,
  * the TBX version with it (flags-off image identical to the base). */
 #if !defined(TBX_ATCPHY)
+#line 1
 #include <assert.h>
 #include <string.h>
 
@@ -324,6 +325,7 @@ int kboot_setup_atc(void *dt)
     return 0;
 }
 #else /* TBX_ATCPHY */
+#line 1
 #include <assert.h>
 #include <string.h>
 

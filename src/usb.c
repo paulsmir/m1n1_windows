@@ -1,6 +1,7 @@
 /* TBX build-flag split: the integration version without TBX_ATCPHY,
  * the TBX version with it (flags-off image identical to the base). */
 #if !defined(TBX_ATCPHY)
+#line 1
 /* SPDX-License-Identifier: MIT */
 
 #include "usb.h"
@@ -466,6 +467,7 @@ void usb_iodev_vuart_setup(iodev_id_t iodev)
     iodev_usb_vuart.opaque = iodev_get_opaque(iodev);
 }
 #else /* TBX_ATCPHY */
+#line 1
 /* SPDX-License-Identifier: MIT */
 
 #include "usb.h"

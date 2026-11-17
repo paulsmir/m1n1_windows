@@ -1,6 +1,7 @@
 /* TBX build-flag split: the integration version without TBX_DCPEXT,
  * the TBX version with it (flags-off image identical to the base). */
 #if !defined(TBX_DCPEXT)
+#line 1
 /* SPDX-License-Identifier: MIT */
 
 #include "dcp_iboot.h"
@@ -440,6 +441,7 @@ enum dcp_ib_swap_async_result dcp_ib_swap_async_poll(dcp_ib_swap_async_t *swap)
     }
 }
 #else /* TBX_DCPEXT */
+#line 1
 /* SPDX-License-Identifier: MIT */
 
 #include "dcp_iboot.h"

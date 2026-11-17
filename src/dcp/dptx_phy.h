@@ -1,6 +1,7 @@
 /* TBX build-flag split: the integration version without TBX_DCPEXT,
  * the TBX version with it (flags-off image identical to the base). */
 #if !defined(TBX_DCPEXT)
+#line 1
 /* SPDX-License-Identifier: MIT */
 
 #ifndef DCP_DPTX_PHY_H
@@ -21,6 +22,7 @@ void dptx_phy_shutdown(dptx_phy_t *phy);
 
 #endif /* DCP_DPTX_PHY_H */
 #else /* TBX_DCPEXT */
+#line 1
 /* SPDX-License-Identifier: MIT */
 
 #ifndef DCP_DPTX_PHY_H

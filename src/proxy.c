@@ -1,6 +1,7 @@
 /* TBX build-flag split: the integration version without TBX_DCPEXT,
  * the TBX version with it (flags-off image identical to the base). */
 #if !defined(TBX_DCPEXT)
+#line 1
 /* SPDX-License-Identifier: MIT */
 
 #include "proxy.h"
@@ -783,6 +784,7 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
     return 0;
 }
 #else /* TBX_DCPEXT */
+#line 1
 /* SPDX-License-Identifier: MIT */
 
 #include "proxy.h"
