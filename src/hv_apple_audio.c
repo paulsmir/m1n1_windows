@@ -60,6 +60,19 @@ static bool push(struct hv_apple_audio_plan *plan, u32 kind, u64 a, u64 b, u64 c
     return true;
 }
 
+bool hv_apple_audio_decode_gpio_function(const void *value, u32 length, u32 *phandle, u32 *pin)
+{
+    const unsigned char *b = value;
+
+    if (!value || !phandle || !pin || length < 12)
+        return false;
+    if (b[4] != 'O' || b[5] != 'I' || b[6] != 'P' || b[7] != 'G')
+        return false;
+    *phandle = (u32)b[0] | ((u32)b[1] << 8) | ((u32)b[2] << 16) | ((u32)b[3] << 24);
+    *pin = (u32)b[8] | ((u32)b[9] << 8) | ((u32)b[10] << 16) | ((u32)b[11] << 24);
+    return true;
+}
+
 static bool pin_in_block(u64 size, u64 pin)
 {
     return size >= 4 && pin < size / 4;
@@ -79,6 +92,12 @@ enum hv_apple_audio_failure hv_apple_audio_plan(const struct hv_apple_audio_obse
         return HV_AUDIO_FAIL_TARGET;
     if (!obs->ap_gpio_base || !pin_in_block(obs->ap_gpio_size, HV_APPLE_AUDIO_SPEAKER_SDZ_AP_GPIO))
         return HV_AUDIO_FAIL_GPIO;
+    /* The pin about to be driven must be the one the live ADT names for the speaker amp's
+     * shutdown line, on the AP GPIO controller: otherwise a wrong constant would write
+     * some other pin.  Nothing is written on refusal. */
+    if (!obs->sdz_fn_valid || !obs->ap_gpio_phandle || obs->sdz_fn_phandle != obs->ap_gpio_phandle ||
+        obs->sdz_fn_pin != HV_APPLE_AUDIO_SPEAKER_SDZ_AP_GPIO)
+        return HV_AUDIO_FAIL_SDZ_ADT;
 
     if (flags & HV_AUDIO_FLAG_PLATFORM) {
         u32 i;
@@ -86,6 +105,9 @@ enum hv_apple_audio_failure hv_apple_audio_plan(const struct hv_apple_audio_obse
         /* Validate everything before emitting any action (all or nothing). */
         if (!obs->nub_gpio_base || !pin_in_block(obs->nub_gpio_size, HV_APPLE_AUDIO_CODEC_RESET_NUB_GPIO))
             return HV_AUDIO_FAIL_GPIO;
+        if (!obs->codec_fn_valid || !obs->nub_gpio_phandle || obs->codec_fn_phandle != obs->nub_gpio_phandle ||
+            obs->codec_fn_pin != HV_APPLE_AUDIO_CODEC_RESET_NUB_GPIO)
+            return HV_AUDIO_FAIL_CODEC_ADT;
         for (i = 0; i < HV_AUDIO_MMIO_COUNT; i++) {
             if (obs->mmio_base[i] != expected_base[i] || obs->mmio_size[i] != expected_size[i])
                 return HV_AUDIO_FAIL_MMIO;
@@ -158,6 +180,28 @@ static bool read_reg(const char *path, u32 index, u64 *base, u64 *size)
     return node >= 0 && adt_get_reg(adt, trace, "reg", index, base, size) == 0;
 }
 
+static u32 node_phandle(const char *path)
+{
+    int node = adt_path_offset(adt, path);
+    u32 ph = 0;
+
+    if (node < 0 || ADT_GETPROP(adt, node, "AAPL,phandle", &ph) != sizeof(ph))
+        return 0;
+    return ph;
+}
+
+static bool read_gpio_fn(const char *path, const char *prop, u32 *phandle, u32 *pin)
+{
+    int node = adt_path_offset(adt, path);
+    u32 length = 0;
+    const void *value;
+
+    if (node < 0)
+        return false;
+    value = adt_getprop(adt, node, prop, &length);
+    return hv_apple_audio_decode_gpio_function(value, length, phandle, pin);
+}
+
 static u32 enabled_flags(void)
 {
     u32 flags = 0;
@@ -191,13 +235,21 @@ void hv_apple_audio_prepare_runtime(void)
     obs.target_matches = target && !strcmp(target, HV_APPLE_AUDIO_TARGET_TYPE);
     (void)read_reg("/arm-io/gpio", 0, &obs.ap_gpio_base, &obs.ap_gpio_size);
     (void)read_reg("/arm-io/nub-gpio", 0, &obs.nub_gpio_base, &obs.nub_gpio_size);
+    obs.ap_gpio_phandle = node_phandle("/arm-io/gpio");
+    obs.nub_gpio_phandle = node_phandle("/arm-io/nub-gpio");
+    obs.sdz_fn_valid = read_gpio_fn(HV_APPLE_AUDIO_SDZ_ADT_NODE, HV_APPLE_AUDIO_SDZ_ADT_FUNCTION,
+                                    &obs.sdz_fn_phandle, &obs.sdz_fn_pin);
+    obs.codec_fn_valid = read_gpio_fn(HV_APPLE_AUDIO_CODEC_ADT_NODE, HV_APPLE_AUDIO_CODEC_RESET_ADT_FUNCTION,
+                                      &obs.codec_fn_phandle, &obs.codec_fn_pin);
     for (i = 0; i < HV_AUDIO_MMIO_COUNT; i++)
         (void)read_reg(hv_apple_audio_mmio_paths[i], hv_apple_audio_mmio_reg_index[i], &obs.mmio_base[i],
                        &obs.mmio_size[i]);
 
     failure = hv_apple_audio_plan(&obs, flags, &plan);
     if (failure != HV_AUDIO_OK) {
-        printf("HV: audio platform disabled (flags=%u failure=%u)\n", flags, failure);
+        printf("HV: audio platform disabled (flags=%u failure=%u sdz_fn=%u:%u/%u codec_fn=%u:%u/%u)\n", flags,
+               failure, obs.sdz_fn_valid, obs.sdz_fn_phandle, obs.sdz_fn_pin, obs.codec_fn_valid,
+               obs.codec_fn_phandle, obs.codec_fn_pin);
         return;
     }
     for (i = 0; i < plan.count; i++) {
