@@ -1442,6 +1442,7 @@ void hv_tick(struct exc_info *ctx)
      * slow guest exit (~77k/s idle steps, EXP2256 BROKERLOCK service class). */
     hv_agx_scanout_service_run_once();
 #endif
+    HV_IRQ_PACE_TICK();
     hv_exit_census_report();
     mcc_dsid_report();
 }

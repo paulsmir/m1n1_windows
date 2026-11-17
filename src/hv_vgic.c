@@ -2321,7 +2321,8 @@ void hv_vgic3_do_eoir1(u64 reg){
     hv_nvme_irq_eoi(intd);
     u32 hw_irq;
     bool enabled = distributor->gicd_interrupt_set_enable_regs[intd / 32] & BIT(intd % 32);
-    if (hv_irq_route_level_eoi_target(intd, enabled, &hw_irq))
+    if (hv_irq_route_level_eoi_target(intd, enabled, &hw_irq) &&
+        HV_IRQ_PACE_UNMASK_NOW(hv_irq_route_from_vintid(intd), intd))
         aic_set_mask(hw_irq, false);
     if (trace_lr >= 0)
         hv_diag_count_vgic_irq(HV_DIAG_IRQ_EOI, intd, hv_pci_intx_irq());

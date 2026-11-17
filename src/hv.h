@@ -187,4 +187,20 @@ void hv_irq_stat_report(u64 dt_ms);
 #define HV_IRQ_STAT_REPORT(dt) do { } while (0)
 #endif
 
+/* IRQ_PACE (make flag, EXP2633/EXP2636): storm pacing for routed LEVEL lines; see
+ * hv_irq_pace.h.  Off: injection, EOI unmask and tick are unchanged. */
+#ifdef HV_IRQ_PACE
+struct hv_irq_route;
+void hv_irq_pace_note_route(const struct hv_irq_route *route, u32 vintid);
+bool hv_irq_pace_unmask_now(const struct hv_irq_route *route, u32 vintid);
+void hv_irq_pace_hv_tick(void);
+#define HV_IRQ_PACE_NOTE(r, v)        hv_irq_pace_note_route(r, v)
+#define HV_IRQ_PACE_UNMASK_NOW(r, v)  hv_irq_pace_unmask_now(r, v)
+#define HV_IRQ_PACE_TICK()            hv_irq_pace_hv_tick()
+#else
+#define HV_IRQ_PACE_NOTE(r, v)        do { } while (0)
+#define HV_IRQ_PACE_UNMASK_NOW(r, v)  true
+#define HV_IRQ_PACE_TICK()            do { } while (0)
+#endif
+
 #endif

@@ -2260,7 +2260,7 @@ void hv_exc_irq(struct exc_info *ctx)
                     u64 intd = (lr_val >> ICH_LR_VIRTUAL_SHIFT) & ICH_LR_VIRTUAL_MASK;
                     hv_vgic3_write_lr(lr, 0);
                     const struct hv_irq_route *route = hv_irq_route_from_vintid(intd);
-                    if (route)
+                    if (route && HV_IRQ_PACE_UNMASK_NOW(route, intd))
                         aic_set_mask(route->hw_irq, false);
                 }
             }
@@ -2309,6 +2309,7 @@ void hv_exc_irq(struct exc_info *ctx)
     }
     if (route && route->level)
         aic_set_mask(route->hw_irq, true);
+    HV_IRQ_PACE_NOTE(route, vintid);
 
     if(hv_vgic3_get_free_lr() != -1){
         hv_vgic3_inject_irq(

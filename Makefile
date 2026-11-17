@@ -205,6 +205,12 @@ endif
 # an HV POWEROFF line instead of the watchdog reset.  Default off: build unchanged.
 # IRQ_STAT (EXP2633): per-vINTID count of forwarded hardware interrupts with the 10 s
 # exit census and an HV: IRQ STORM line.  Counting only; default off: build unchanged.
+# IRQ_PACE (EXP2636): a routed LEVEL line injected >1000 times in 100 ms gets its EOI
+# unmask deferred to the 5 kHz HV tick until a window shows <= 250.  Default off.
+ifeq ($(IRQ_PACE),1)
+CFLAGS += -DHV_IRQ_PACE=1
+OBJECTS_IRQ_PACE := hv_irq_pace.o hv_irq_pace_hv.o
+endif
 ifeq ($(IRQ_STAT),1)
 CFLAGS += -DHV_IRQ_STAT=1
 OBJECTS_IRQ_STAT := hv_irq_stat.o hv_irq_stat_hv.o
@@ -541,7 +547,7 @@ OBJECTS := \
 	hv_launch_contract.o \
 	hv_launch_j313.o hv_launch_transport.o hv_pci_state.o hv_stage2_state.o hv_stage_role.o \
 	hv_launch_snapshot.o hv_launch_preflight.o hv_watchdog_snapshot.o \
-	$(DCP_OBJECTS) $(OBJECTS_PSCI_OFF_HOLD) $(OBJECTS_CAMERA_ISP) $(OBJECTS_APPLE_AUDIO) $(OBJECTS_IRQ_STAT) \
+	$(DCP_OBJECTS) $(OBJECTS_PSCI_OFF_HOLD) $(OBJECTS_CAMERA_ISP) $(OBJECTS_APPLE_AUDIO) $(OBJECTS_IRQ_STAT) $(OBJECTS_IRQ_PACE) \
 	$(MINILZLIB_OBJECTS) $(TINF_OBJECTS) $(DLMALLOC_OBJECTS) $(LIBFDT_OBJECTS) $(RUST_LIB)
 
 FP_OBJECTS := \
