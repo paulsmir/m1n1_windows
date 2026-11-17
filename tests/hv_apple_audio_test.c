@@ -41,7 +41,7 @@ int main(void)
           p.act[0].b == 181 && p.act[0].c == 0);
 
     /* A1 (platform): SDZ low first, power before muxes, codec reset after,
-     * exactly six contract maps (incl. the audio DART MMIO the driver owns) and two routes 626->889, 630->890. */
+     * exactly six contract maps (incl. the audio DART MMIO the driver owns) and two routes 626->963, 630->964 (registry GSIVs). */
     CHECK(hv_apple_audio_plan(&o, HV_AUDIO_FLAG_SDZ_GUARD | HV_AUDIO_FLAG_PLATFORM, &p) == HV_AUDIO_OK);
     CHECK(p.act[0].kind == HV_AUDIO_ACT_GPIO_OUT && p.act[0].b == 181 && p.act[0].c == 0);
     for (i = 0; i < p.count; i++) {
@@ -63,8 +63,8 @@ int main(void)
     CHECK(powers == hv_apple_audio_power_path_count && muxes_at > last_power && reset_at > muxes_at);
     CHECK(maps == 6 && routes == 2 && p.count == 16);
     CHECK(dart_off_at > last_power && dart_off_at < p.count - 8); /* powered, before any map/route */
-    CHECK(p.act[p.count - 2].a == 626 && p.act[p.count - 2].b == 889);
-    CHECK(p.act[p.count - 1].a == 630 && p.act[p.count - 1].b == 890);
+    CHECK(p.act[p.count - 2].a == 626 && p.act[p.count - 2].b == 963);
+    CHECK(p.act[p.count - 1].a == 630 && p.act[p.count - 1].b == 964);
     for (i = 0; i < p.count; i++)
         if (p.act[i].kind == HV_AUDIO_ACT_GPIO_OUT && p.act[i].a == o.ap_gpio_base)
             CHECK(p.act[i].c == 0); /* nothing ever drives SDZ high */
