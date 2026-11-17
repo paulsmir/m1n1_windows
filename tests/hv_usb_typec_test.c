@@ -263,7 +263,8 @@ static void guest_managed_dp_entry_restarts_xhci(void)
     static const enum hv_typec_step host_after_dp[] = {
         HV_TYPEC_STEP_PHY_ON,              HV_TYPEC_STEP_USB2_PHY_HOST_MODE,
         HV_TYPEC_STEP_DWC3_RESET_DEASSERT, HV_TYPEC_STEP_DWC3_CORE_INIT_HOST,
-        HV_TYPEC_STEP_XHCI_MAP,            HV_TYPEC_STEP_GUEST_ATTACH_NOTIFY};
+        HV_TYPEC_STEP_USB3_PIPE_ON,        HV_TYPEC_STEP_XHCI_MAP,
+        HV_TYPEC_STEP_GUEST_ATTACH_NOTIFY};
     u64 now = 0;
 
     hv_typec_port_init(&port, true);
@@ -291,8 +292,13 @@ static void guest_managed_dp_entry_restarts_xhci(void)
     EXPECT(&plan, release_then_notify);
     assert(!hv_typec_xhci_guest_visible(&port) && port.phy_mode == HV_TYPEC_PHY_OFF);
     assert(hv_typec_on_guest_request(&port, HV_TYPEC_PHY_USB3, true, now + 710, &plan));
-    assert(plan.count == 6 && plan.steps[0] == HV_TYPEC_STEP_PHY_ON &&
-           plan.phy_mode == HV_TYPEC_PHY_USB3);
+    assert(plan.count == 7 && plan.steps[0] == HV_TYPEC_STEP_PHY_ON &&
+           plan.steps[4] == HV_TYPEC_STEP_USB3_PIPE_ON && plan.phy_mode == HV_TYPEC_PHY_USB3);
+    /* USB2-only and DP+USB2 (pin C/E) hosts keep the PIPE on the dummy PHY. */
+    hv_typec_on_guest_released(&port, now + 720, &plan);
+    assert(hv_typec_on_guest_request(&port, HV_TYPEC_PHY_DP, true, now + 730, &plan));
+    for (u32 i = 0; i < plan.count; i++)
+        assert(plan.steps[i] != HV_TYPEC_STEP_USB3_PIPE_ON);
 }
 
 static void guest_requests_are_validated(void)
@@ -333,6 +339,38 @@ static void guest_requests_are_validated(void)
     assert(!port.guest_managed);
 }
 
+static void boot_dp_mode_is_adopted_not_overwritten(void)
+{
+    /* TBX cold plug: m1n1 set USB3+DP (pin D, flipped) before handoff. */
+    struct hv_typec_port port;
+    struct hv_typec_plan plan;
+    static const enum hv_typec_step release[] = {HV_TYPEC_STEP_GUEST_RELEASE_REQUEST};
+
+    hv_typec_port_init(&port, true);
+    assert(hv_typec_port_adopt(&port, &DOCK_PIN_D, HV_TYPEC_PHY_USB3_DP, true));
+    assert(port.state == HV_TYPEC_HOST_UP && port.phy_mode == HV_TYPEC_PHY_USB3_DP && port.flipped);
+    assert(hv_typec_xhci_guest_visible(&port));
+    /* The first runtime reading equals the boot reading: no plan, no USB2 bring-up. */
+    hv_typec_on_snapshot(&port, &DOCK_PIN_D, 0, 0, &plan);
+    assert(plan.count == 0);
+    hv_typec_on_tick(&port, 10 * HV_TYPEC_DEBOUNCE_MS, &plan);
+    assert(plan.count == 0 && port.phy_mode == HV_TYPEC_PHY_USB3_DP);
+    /* Unplug later: the normal bracket starts with the guest release. */
+    hv_typec_on_snapshot(&port, &NOTHING, HV_TIPD_INT_PLUG_EVENT, 1, &plan);
+    EXPECT(&plan, release);
+
+    /* Refusals: proxy port, OFF, host without a USB path, no partner. */
+    hv_typec_port_init(&port, false);
+    assert(!hv_typec_port_adopt(&port, &DOCK_PIN_D, HV_TYPEC_PHY_USB3_DP, true));
+    hv_typec_port_init(&port, true);
+    assert(!hv_typec_port_adopt(&port, &DOCK_PIN_D, HV_TYPEC_PHY_OFF, true));
+    assert(!hv_typec_port_adopt(&port, &DP_ONLY, HV_TYPEC_PHY_DP, true));
+    assert(!hv_typec_port_adopt(&port, &NOTHING, HV_TYPEC_PHY_USB2, true));
+    /* DP-only monitor without USB: adopt as PHY_ONLY. */
+    assert(hv_typec_port_adopt(&port, &DP_ONLY, HV_TYPEC_PHY_DP, false));
+    assert(port.state == HV_TYPEC_PHY_ONLY && !hv_typec_xhci_guest_visible(&port));
+}
+
 static void names_cover_all_steps(void)
 {
     for (u32 i = 0; i < HV_TYPEC_STEP_COUNT; i++)
@@ -342,8 +380,21 @@ static void names_cover_all_steps(void)
     assert(!strcmp(hv_typec_state_name(HV_TYPEC_PHY_ONLY), "phy-only"));
 }
 
+static void dp_pin_decoding(void)
+{
+    /* EXP2477 dock 0x8571 (pin D, HPD high), EXP2484 first reading 0x71 (no DP yet). */
+    assert(hv_tipd_dp_pin(0x8571) == 'D' && (0x8571 & HV_TIPD_DATA_DP_HPD_LEVEL));
+    assert(hv_tipd_dp_pin(0x71) == '?');
+    assert(hv_tipd_dp_pin(0x0101) == 'E' && hv_tipd_dp_pin(0x0121) == 'F');
+    assert(hv_tipd_dp_pin(0x0501) == 'C' && hv_tipd_dp_pin(0x0521) == 'D');
+    assert(hv_tipd_dp_pin(0x0901) == 'A' && hv_tipd_dp_pin(0x0d01) == 'B');
+    assert(hv_tipd_dp_pin(0x0921) == '?' && hv_tipd_dp_pin(0x0d21) == '?');
+    assert(HV_TIPD_DATA_DP_IRQ_HPD == 0x4000 && HV_TIPD_DATA_DP_PIN_MASK == 0xc00);
+}
+
 int main(void)
 {
+    dp_pin_decoding();
     cold_boot_with_hub_attaches_once();
     unplug_waits_for_guest_then_resets();
     replug_cycles_the_controller();
@@ -355,6 +406,7 @@ int main(void)
     failed_step_holds_down_until_next_change();
     guest_managed_dp_entry_restarts_xhci();
     guest_requests_are_validated();
+    boot_dp_mode_is_adopted_not_overwritten();
     names_cover_all_steps();
     puts("hv_usb_typec_test: OK");
     return 0;
