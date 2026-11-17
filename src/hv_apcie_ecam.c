@@ -176,6 +176,11 @@ bool hv_apcie_intx_init(u64 port_base, u32 port_irq, u32 vintid, u32 intx_mask)
                hv_irq_route_from_vintid(vintid) != NULL);
         return false;
     }
+#ifdef HV_IRQ_PACE
+    /* Pacing opt-in (hv_irq_routes.h rule): legacy INTx of a hot-removable PCIe function;
+     * EXP2633/2636 storm 20 800-62 000/s, normal peak ~22/s (EXP2636). */
+    (void)hv_irq_route_set_pace(vintid);
+#endif
 #ifdef APCIE_BAR_DIAG
     bar_diag_port_base = port_base;
 #endif

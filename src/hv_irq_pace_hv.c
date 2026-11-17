@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 
-/* IRQ_PACE glue (make flag IRQ_PACE): see hv_irq_pace.h.  Only routed LEVEL lines are
- * paced; edge lines (AGX) and identity-forwarded lines are never touched. */
+/* IRQ_PACE glue (make flag IRQ_PACE): see hv_irq_pace.h.  Only routes that opted in
+ * (hv_irq_route_paced: a level row whose owner set it; today the PCIe INTx route) are
+ * counted and paced; every other row, edge lines and identity-forwarded lines are never
+ * touched. */
 
 #include "aic.h"
 #include "hv.h"
@@ -42,7 +44,7 @@ static void log_leave(const struct hv_irq_route *r, u32 vintid)
 
 void hv_irq_pace_note_route(const struct hv_irq_route *route, u32 vintid)
 {
-    if (!route || !route->level)
+    if (!hv_irq_route_paced(route))
         return;
     pace_init();
     enum hv_irq_pace_event ev = hv_irq_pace_note(&irq_pace, vintid, mrs(CNTPCT_EL0));
@@ -54,7 +56,7 @@ void hv_irq_pace_note_route(const struct hv_irq_route *route, u32 vintid)
 
 bool hv_irq_pace_unmask_now(const struct hv_irq_route *route, u32 vintid)
 {
-    if (!route || !route->level || !irq_pace_ready)
+    if (!hv_irq_route_paced(route) || !irq_pace_ready)
         return true;
     return hv_irq_pace_eoi(&irq_pace, vintid);
 }
@@ -69,7 +71,7 @@ void hv_irq_pace_hv_tick(void)
     size_t n = hv_irq_route_count();
     for (size_t i = 0; i < n; i++) {
         const struct hv_irq_route *r = hv_irq_route_at(i);
-        if (!r || !r->level || r->vintid >= HV_IRQ_PACE_VINTIDS)
+        if (!hv_irq_route_paced(r) || r->vintid >= HV_IRQ_PACE_VINTIDS)
             continue;
         int t = hv_irq_pace_tick(&irq_pace, r->vintid, now);
         if ((t & HV_IRQ_PACE_TICK_UNMASK) && hv_vgic3_irq_enabled(r->vintid))

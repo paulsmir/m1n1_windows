@@ -42,13 +42,26 @@ assert "HV_IRQ_PACE_TICK();" in tick
 # Glue: level lines only, deferred unmask only while enabled, never masks itself.
 note = glue[glue.index("void hv_irq_pace_note_route("):]
 note = note[:note.index("\n}\n")]
-assert "if (!route || !route->level)\n        return;" in note
+assert "if (!hv_irq_route_paced(route))\n        return;" in note
 now = glue[glue.index("bool hv_irq_pace_unmask_now("):]
 now = now[:now.index("\n}\n")]
-assert "if (!route || !route->level || !irq_pace_ready)\n        return true;" in now
+assert "if (!hv_irq_route_paced(route) || !irq_pace_ready)\n        return true;" in now
 t = glue[glue.index("void hv_irq_pace_hv_tick(void)"):]
 t = t[:t.index("\n}\n")]
-assert "if (!r || !r->level" in t
+assert "if (!hv_irq_route_paced(r)" in t
 assert "if ((t & HV_IRQ_PACE_TICK_UNMASK) && hv_vgic3_irq_enabled(r->vintid))\n            aic_set_mask(r->hw_irq, false);" in t
 assert "aic_set_mask(" not in glue.replace("aic_set_mask(r->hw_irq, false)", "")
+# EXP2638: pacing is opt-in per route; the only caller of the opt-in is the PCIe INTx
+# registration, after a successful hv_irq_route_register, under the flag.
+import subprocess
+callers = subprocess.run(["git", "grep", "-l", "hv_irq_route_set_pace(", "--", "src"], cwd=ROOT,
+                         capture_output=True, text=True).stdout.split()
+assert sorted(callers) == ["src/hv_apcie_ecam.c", "src/hv_irq_routes.c", "src/hv_irq_routes.h"], callers
+ecam = (ROOT / "src/hv_apcie_ecam.c").read_text()
+intx = ecam[ecam.index("bool hv_apcie_intx_init("):]
+intx = intx[:intx.index("\n}\n")]
+assert intx.index("if (!hv_irq_route_register(port_irq, vintid, true))") < \
+       intx.index("#ifdef HV_IRQ_PACE\n") < intx.index("(void)hv_irq_route_set_pace(vintid);")
+routes_h = (ROOT / "src/hv_irq_routes.h").read_text()
+assert "#ifdef HV_IRQ_PACE\n    bool pace;" in routes_h
 print("hv_irq_pace_contract_test: PASS")

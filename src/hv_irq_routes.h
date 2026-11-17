@@ -19,6 +19,9 @@ struct hv_irq_route {
     u32 hw_irq;
     u32 vintid;
     bool level;
+#ifdef HV_IRQ_PACE
+    bool pace; /* storm pacing opt-in (IRQ_PACE); false unless the owner sets it */
+#endif
 };
 
 /*
@@ -66,5 +69,20 @@ bool hv_irq_route_level_eoi_target(u32 vintid, bool enabled, u32 *hw_irq);
 bool hv_irq_route_register(u32 hw_irq, u32 vintid, bool level);
 bool hv_irq_routes_register_agx_g2(void);
 void hv_irq_routes_reset_dynamic(void);
+
+#ifdef HV_IRQ_PACE
+/*
+ * Storm pacing is a per-route opt-in (EXP2638: the SSD controller's legitimate boot
+ * bursts exceed any rate trigger that still catches the Wi-Fi INTx storm).  Rule for a
+ * row to opt in: a LEVEL line (1) whose device the guest can tear down, power off or
+ * hot-remove while the line stays enabled, so an unclaimed assertion is plausible (PCIe
+ * legacy INTx behind a link, a line shared by several functions), and (2) whose measured
+ * legitimate peak is far below the 10 000/s trigger.  Never storage, input, timers, the
+ * SMC mailbox or edge lines.  Each opt-in names its evidence at the call site.
+ * hv_irq_route_set_pace() accepts only a registered dynamic level row.
+ */
+bool hv_irq_route_set_pace(u32 vintid);
+bool hv_irq_route_paced(const struct hv_irq_route *route);
+#endif
 
 #endif

@@ -16,12 +16,17 @@
  *
  * No interrupt is lost: the line is level-triggered, so while masked the device keeps
  * it asserted until it is serviced; the deferred unmask lets it fire again then.  Only
- * the latency of the next delivery grows, by at most one tick (200 us).  Edge lines are
- * never passed to this module (the caller checks route->level).
+ * the latency of the next delivery grows, by at most one tick (200 us).
  *
- * Numbers (EXP2636): busiest legitimate level line v960 ~2 400/s at boot, Wi-Fi 695
- * ~22/s in normal operation, the storm 20 800/s.  Trigger 1000 per 100 ms (10 000/s),
- * leave at <= 250 per 100 ms (2 500/s), bound while paced 5 000/s (one per tick).
+ * Only routes that opted in are passed to this module (hv_irq_route_paced(): a level row
+ * whose owner called hv_irq_route_set_pace(); the rule is in hv_irq_routes.h).  EXP2638:
+ * a rate trigger alone paced the SSD controller (v960) at boot, whose legitimate bursts
+ * exceed 1000 per 100 ms; today only the PCIe INTx route (695) opts in.
+ *
+ * Numbers for the opted-in line (EXP2636/2638): Wi-Fi 695 ~22/s in normal operation,
+ * storm 20 800-62 000/s.  Trigger 1000 per 100 ms (10 000/s), leave at <= 250 per 100 ms
+ * (2 500/s), bound while paced 5 000/s (one per tick); EXP2638 showed 200 us spacing
+ * breaks the storm (the driver silences the source within 163 ms).
  */
 
 #include <stdbool.h>

@@ -117,3 +117,24 @@ void hv_irq_routes_reset_dynamic(void)
 {
     dynamic_route_count = 0;
 }
+
+#ifdef HV_IRQ_PACE
+bool hv_irq_route_set_pace(u32 vintid)
+{
+    for (size_t i = 0; i < dynamic_route_count; i++) {
+        struct hv_irq_route *r = &dynamic_routes[i];
+        if (r->vintid != vintid)
+            continue;
+        if (!r->level)
+            return false;
+        r->pace = true;
+        return true;
+    }
+    return false;
+}
+
+bool hv_irq_route_paced(const struct hv_irq_route *route)
+{
+    return route && route->level && route->pace;
+}
+#endif

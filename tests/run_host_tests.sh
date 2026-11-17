@@ -21,6 +21,7 @@ apcie_bar_bound_test
 apcie_bar_fault_test
 hv_irq_stat_test
 hv_irq_pace_test
+hv_irq_pace_route_test
 hv_irq_pace_contract_test
 hv_irq_stat_contract_test
 apcie_bar_fault_contract_test
@@ -208,6 +209,10 @@ for name in "$@"; do
             ;;
         apcie_bar_diag_test)
             sources="$sources src/apcie_bar_diag.c"
+            ;;
+        hv_irq_pace_route_test)
+            definitions="-DHV_IRQ_ROUTES_HOST_TEST -DHV_IRQ_PACE=1 -DPCIE_WLAN_LINK=1"
+            sources="$sources src/hv_irq_routes.c src/hv_irq_pace.c"
             ;;
         hv_irq_pace_test)
             sources="$sources src/hv_irq_pace.c"
