@@ -123,6 +123,16 @@ ifeq ($(APCIE_BAR_BOUND),1)
 CFLAGS += -DAPCIE_BAR_BOUND=1
 OBJECTS_WLAN += apcie_bar_bound.o
 endif
+# EXP2613: a forwarded BAR access that ends with an EL2 abort completes for the guest
+# (read all-ones, write dropped, counted + logged) instead of returning unhandled into
+# the proxy loop.  APCIE_BAR_FAULT_SERROR also makes a virtual SError pending.
+ifeq ($(APCIE_BAR_FAULT_FIXUP),1)
+CFLAGS += -DAPCIE_BAR_FAULT_FIXUP=1
+OBJECTS_WLAN += apcie_bar_fault.o
+endif
+ifeq ($(APCIE_BAR_FAULT_SERROR),1)
+CFLAGS += -DAPCIE_BAR_FAULT_SERROR=1
+endif
 endif
 ifeq ($(APCIE_BAR_DIAG),1)
 ifneq ($(WIFI_PCIE_LINK),1)
@@ -132,6 +142,16 @@ endif
 ifeq ($(APCIE_BAR_BOUND),1)
 ifneq ($(APCIE_BAR_DIAG),1)
 $(error APCIE_BAR_BOUND requires APCIE_BAR_DIAG=1)
+endif
+endif
+ifeq ($(APCIE_BAR_FAULT_FIXUP),1)
+ifneq ($(WIFI_PCIE_LINK),1)
+$(error APCIE_BAR_FAULT_FIXUP requires WIFI_PCIE_LINK=1)
+endif
+endif
+ifeq ($(APCIE_BAR_FAULT_SERROR),1)
+ifneq ($(APCIE_BAR_FAULT_FIXUP),1)
+$(error APCIE_BAR_FAULT_SERROR requires APCIE_BAR_FAULT_FIXUP=1)
 endif
 endif
 ifeq ($(HV_HIDE_PMU),1)

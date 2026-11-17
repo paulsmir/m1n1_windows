@@ -484,6 +484,53 @@ static bool bar_diag_forward(struct exc_info *ctx, u64 ipa, u64 pa, u64 *val, bo
 }
 #endif
 
+#ifdef APCIE_BAR_FAULT_FIXUP
+/*
+ * APCIE_BAR_FAULT_FIXUP (EXP2613): the forward itself is unchanged; only its failure
+ * (an EL2 abort taken during the device access, skipped by the access guard) changes
+ * meaning: the access completes for the guest, read all-ones and write dropped, with a
+ * bounded log line.  Before, the hook returned unhandled, hv_exc_sync entered the proxy
+ * ("HV UNHANDLED SYNC") and the host resumed the guest at the same instruction, which
+ * re-issued the access and faulted again.  APCIE_BAR_FAULT_SERROR also sets HCR_EL2.VSE.
+ */
+#include "apcie_bar_fault.h"
+#include "smp.h"
+
+#ifdef APCIE_BAR_FAULT_SERROR
+#define BAR_FAULT_MODE APCIE_BAR_FAULT_SERROR
+#else
+#define BAR_FAULT_MODE APCIE_BAR_FAULT_SILENT
+#endif
+
+static struct apcie_bar_fault bar_fault;
+
+static bool bar_fault_forward(struct exc_info *ctx, u64 ipa, u64 pa, u64 *val, bool write,
+                              int width)
+{
+    u64 guest_esr = ctx->esr, guest_far = ctx->far;
+#ifdef APCIE_BAR_DIAG
+    if (bar_diag_forward(ctx, ipa, pa, val, write, width))
+        return true;
+#else
+    if (hv_pa_rw(ctx, pa, val, write, width))
+        return true;
+#endif
+    u64 cause_esr = ctx->esr, cause_far = ctx->far;
+    ctx->esr = guest_esr;
+    ctx->far = guest_far;
+    bool log = apcie_bar_fault_complete(&bar_fault, write, val, ipa);
+    if (apcie_bar_fault_inject_serror(BAR_FAULT_MODE))
+        hv_write_hcr(mrs(HCR_EL2) | BIT(8));
+    if (log)
+        printf("HV: APCIE BAR fault %s #%lu cpu=%u ipa=0x%lx phys=0x%lx w=%u pc=0x%lx "
+               "el2_esr=0x%lx el2_far=0x%lx -> %s%s\n", write ? "W" : "R",
+               write ? bar_fault.writes : bar_fault.reads, smp_id(), ipa, pa, 1u << width,
+               ctx->elr, cause_esr, cause_far, write ? "dropped" : "all-ones",
+               apcie_bar_fault_inject_serror(BAR_FAULT_MODE) ? ", virtual SError" : "");
+    return true;
+}
+#endif
+
 static bool hv_apcie_bar_hook(struct exc_info *ctx, u64 addr, u64 *val, bool write, int width)
 {
     u64 off = addr - bar_trap.guest_ipa;
@@ -496,7 +543,9 @@ static bool hv_apcie_bar_hook(struct exc_info *ctx, u64 addr, u64 *val, bool wri
         bar_trap.writes++;
     else
         bar_trap.reads++;
-#ifdef APCIE_BAR_DIAG
+#if defined(APCIE_BAR_FAULT_FIXUP)
+    return bar_fault_forward(ctx, addr, bar_trap.phys + off, val, write, width);
+#elif defined(APCIE_BAR_DIAG)
     return bar_diag_forward(ctx, addr, bar_trap.phys + off, val, write, width);
 #else
     return hv_pa_rw(ctx, bar_trap.phys + off, val, write, width);
@@ -562,6 +611,12 @@ u64 hv_apcie_ecam_stats(void)
            drops_absent);
     if (bar_trap.active)
         printf("HV: APCIE BAR trap reads=%lu writes=%lu\n", bar_trap.reads, bar_trap.writes);
+#ifdef APCIE_BAR_FAULT_FIXUP
+    if (bar_trap.active)
+        printf("HV: APCIE BAR faults completed R=%lu W=%lu last_ipa=0x%lx mode=%s\n",
+               bar_fault.reads, bar_fault.writes, bar_fault.last_ipa,
+               apcie_bar_fault_inject_serror(BAR_FAULT_MODE) ? "serror" : "silent");
+#endif
 #ifdef APCIE_BAR_DIAG
     if (bar_trap.active) {
         const struct apcie_bar_dir_stats *r = &bar_diag.dir[APCIE_BAR_READ];
