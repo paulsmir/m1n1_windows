@@ -57,6 +57,17 @@ struct hv_apple_audio_observed {
     u64 ap_gpio_size;
     u64 nub_gpio_base;
     u64 nub_gpio_size;
+    u32 ap_gpio_phandle;  /* AAPL,phandle of /arm-io/gpio (0 = not found) */
+    u32 nub_gpio_phandle; /* AAPL,phandle of /arm-io/nub-gpio */
+    /* The live ADT's proof of the two pins the plan drives (bench review 2026-11-17): the
+     * GPIO function properties HV_APPLE_AUDIO_SDZ_ADT_FUNCTION / ..._CODEC_RESET_ADT_FUNCTION
+     * decoded by hv_apple_audio_decode_gpio_function().  Missing or different -> refuse. */
+    bool sdz_fn_valid;
+    u32 sdz_fn_phandle;
+    u32 sdz_fn_pin;
+    bool codec_fn_valid;
+    u32 codec_fn_phandle;
+    u32 codec_fn_pin;
     u64 mmio_base[HV_AUDIO_MMIO_COUNT]; /* mca cluster, mca switch, admac, nco, codec i2c, audio dart */
     u64 mmio_size[HV_AUDIO_MMIO_COUNT];
 };
@@ -67,6 +78,8 @@ enum hv_apple_audio_failure {
     HV_AUDIO_FAIL_GPIO = 2,
     HV_AUDIO_FAIL_MMIO = 3,
     HV_AUDIO_FAIL_PLAN = 4,
+    HV_AUDIO_FAIL_SDZ_ADT = 5,   /* SDZ function property missing, on another controller or another pin */
+    HV_AUDIO_FAIL_CODEC_ADT = 6, /* codec reset function property missing/different */
 };
 
 #define HV_AUDIO_FLAG_SDZ_GUARD 0x1u
@@ -84,6 +97,9 @@ enum hv_apple_audio_failure hv_apple_audio_plan(const struct hv_apple_audio_obse
 
 /* Pure: GPIO pin register value: output mode, given data, other bits kept. */
 u32 hv_apple_audio_gpio_out(u32 current, bool high);
+/* ADT GPIO function property: u32 phandle, fourcc "GPIO" (stored little-endian, "OIPG" in
+ * memory), u32 pin, ...  Returns false for anything else. */
+bool hv_apple_audio_decode_gpio_function(const void *value, u32 length, u32 *phandle, u32 *pin);
 
 #ifndef HV_APPLE_AUDIO_HOST_TEST
 /* Launch: read ADT, plan, execute.  Logs one line; never fails the launch. */

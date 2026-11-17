@@ -17,6 +17,12 @@ static struct hv_apple_audio_observed good(void)
     o.ap_gpio_size = 0x100000ull;
     o.nub_gpio_base = 0x23d1f0000ull;
     o.nub_gpio_size = 0x4000ull;
+    /* Live J313 ADT (EXP2417 dump): left amp function-reset = <&gpio(106) GPIO 181>,
+     * codec function-reset = <&nub-gpio(108) GPIO 11>. */
+    o.ap_gpio_phandle = 106;
+    o.nub_gpio_phandle = 108;
+    o.sdz_fn_valid = true; o.sdz_fn_phandle = 106; o.sdz_fn_pin = HV_APPLE_AUDIO_SPEAKER_SDZ_AP_GPIO;
+    o.codec_fn_valid = true; o.codec_fn_phandle = 108; o.codec_fn_pin = HV_APPLE_AUDIO_CODEC_RESET_NUB_GPIO;
     o.mmio_base[0] = HV_APPLE_AUDIO_MCA_CLUSTER_BASE; o.mmio_size[0] = HV_APPLE_AUDIO_MCA_CLUSTER_SIZE;
     o.mmio_base[1] = HV_APPLE_AUDIO_MCA_SWITCH_BASE; o.mmio_size[1] = HV_APPLE_AUDIO_MCA_SWITCH_SIZE;
     o.mmio_base[2] = HV_APPLE_AUDIO_ADMAC_BASE; o.mmio_size[2] = HV_APPLE_AUDIO_ADMAC_SIZE;
@@ -26,11 +32,50 @@ static struct hv_apple_audio_observed good(void)
     return o;
 }
 
+/* Bench review 2026-11-17: a wrong pin constant must not write at all. */
+static void test_pins_need_the_adt_proof(void)
+{
+    static const unsigned char sdz_raw[] = {106, 0, 0, 0, 'O', 'I', 'P', 'G', 181, 0, 0, 0, 1, 0, 1, 0};
+    static const unsigned char bad_fourcc[] = {106, 0, 0, 0, 'L', 'U', 'A', 'D', 181, 0, 0, 0};
+    struct hv_apple_audio_observed o;
+    struct hv_apple_audio_plan p;
+    u32 ph = 0, pin = 0;
+    u32 flags[2] = {HV_AUDIO_FLAG_SDZ_GUARD, HV_AUDIO_FLAG_SDZ_GUARD | HV_AUDIO_FLAG_PLATFORM};
+    u32 f;
+
+    /* Decoder: the live property bytes, little-endian fourcc. */
+    CHECK(hv_apple_audio_decode_gpio_function(sdz_raw, sizeof(sdz_raw), &ph, &pin) && ph == 106 && pin == 181);
+    CHECK(!hv_apple_audio_decode_gpio_function(bad_fourcc, sizeof(bad_fourcc), &ph, &pin));
+    CHECK(!hv_apple_audio_decode_gpio_function(sdz_raw, 11, &ph, &pin));
+    CHECK(!hv_apple_audio_decode_gpio_function(NULL, 16, &ph, &pin));
+
+    for (f = 0; f < 2; f++) {
+        o = good(); o.sdz_fn_valid = false;          /* property missing */
+        CHECK(hv_apple_audio_plan(&o, flags[f], &p) == HV_AUDIO_FAIL_SDZ_ADT && p.count == 0);
+        o = good(); o.sdz_fn_pin = 180;              /* ADT names another pin */
+        CHECK(hv_apple_audio_plan(&o, flags[f], &p) == HV_AUDIO_FAIL_SDZ_ADT && p.count == 0);
+        o = good(); o.sdz_fn_phandle = 108;          /* on the nub controller */
+        CHECK(hv_apple_audio_plan(&o, flags[f], &p) == HV_AUDIO_FAIL_SDZ_ADT && p.count == 0);
+        o = good(); o.ap_gpio_phandle = 0;           /* controller phandle unknown */
+        CHECK(hv_apple_audio_plan(&o, flags[f], &p) == HV_AUDIO_FAIL_SDZ_ADT && p.count == 0);
+    }
+    /* Codec reset proof only matters with the platform flag; M0 does not touch the codec. */
+    o = good(); o.codec_fn_valid = false;
+    CHECK(hv_apple_audio_plan(&o, HV_AUDIO_FLAG_SDZ_GUARD, &p) == HV_AUDIO_OK && p.count == 1);
+    CHECK(hv_apple_audio_plan(&o, flags[1], &p) == HV_AUDIO_FAIL_CODEC_ADT && p.count == 0);
+    o = good(); o.codec_fn_pin = 12;
+    CHECK(hv_apple_audio_plan(&o, flags[1], &p) == HV_AUDIO_FAIL_CODEC_ADT && p.count == 0);
+    o = good(); o.codec_fn_phandle = 106;
+    CHECK(hv_apple_audio_plan(&o, flags[1], &p) == HV_AUDIO_FAIL_CODEC_ADT && p.count == 0);
+}
+
 int main(void)
 {
     struct hv_apple_audio_observed o = good();
     struct hv_apple_audio_plan p;
     u32 i, powers = 0, maps = 0, routes = 0, muxes_at = 99, last_power = 0, reset_at = 99, dart_off_at = 99;
+
+    test_pins_need_the_adt_proof();
 
     /* No flag: nothing at all. */
     CHECK(hv_apple_audio_plan(&o, 0, &p) == HV_AUDIO_OK && p.count == 0);
