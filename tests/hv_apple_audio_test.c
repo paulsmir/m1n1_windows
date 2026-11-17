@@ -5,6 +5,9 @@
 
 #include "../src/hv_apple_audio.h"
 #include "../src/hv_launch_budget.h"
+#include "../src/hv_launch_contract.h"
+#include "../src/hv_stage2_state.h"
+#include "hv_apple_audio_stage2_exp2656.h"
 
 static int failures;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
@@ -196,6 +199,39 @@ static void test_pins_need_the_adt_proof(void)
           p.count == 1);
 }
 
+/*
+ * EXP2668 (A1 launch refused at launch-contract checkpoint 2): every stage-2 operation m1n1 performs
+ * is recorded in one table of HV_STAGE2_STATE_MAX_MAPPINGS slots, and the checkpoint snapshot fails
+ * once it overflows (hv_stage2_state.c; hv_launch_j313.c platform_read_state).  The plan's operations
+ * share that table with the launcher's, which already used 61 at checkpoint 2 on the bench base
+ * (EXP2656, regression case).  The full A1 plan must leave the snapshot capturable.
+ */
+static void test_plan_fits_the_launch_contract(void)
+{
+    struct hv_apple_audio_observed o = good();
+    struct hv_apple_audio_plan p;
+    struct hv_stage2_mapping m[HV_STAGE2_STATE_MAX_MAPPINGS];
+    size_t i, count = 0, base = sizeof(exp2656_post_maps) / sizeof(exp2656_post_maps[0]);
+
+    CHECK(hv_apple_audio_plan(&o, HV_AUDIO_FLAG_SDZ_GUARD | HV_AUDIO_FLAG_PLATFORM, &p) == HV_AUDIO_OK);
+    hv_stage2_state_reset();
+    for (i = 0; i < base; i++)
+        CHECK(hv_stage2_state_record(exp2656_post_maps[i].ipa, exp2656_post_maps[i].pa, exp2656_post_maps[i].size,
+                                     exp2656_post_maps[i].attributes >> 32, (uint32_t)exp2656_post_maps[i].attributes));
+    for (i = 0; i < p.count; i++)
+        if (p.act[i].kind == HV_AUDIO_ACT_MAP) /* the executor's hv_map_hw(a, a, b) */
+            (void)hv_stage2_state_record(p.act[i].a, p.act[i].a, p.act[i].b, 1, HV_STAGE2_MAPPING_HARDWARE);
+    CHECK(hv_stage2_state_snapshot(m, HV_CONTRACT_MAX_MAPPINGS, &count));
+    CHECK(count == base); /* the plan adds no stage-2 operation */
+
+    /* Why none is needed: both launch profiles pass the whole /arm-io range through as hardware
+     * (proxyclient hv/__init__.py "Map MMIO ranges as HW by default"; standalone
+     * hv_autonomous_runtime.c map_arm_io_ranges), and every audio contract block lies inside the
+     * J313 /arm-io range 0x200000000..0x300000000 (the first "Mapping MMIO range" of EXP2668). */
+    for (i = 0; i < HV_AUDIO_MMIO_COUNT; i++)
+        CHECK(o.mmio_base[i] >= 0x200000000ull && o.mmio_base[i] + o.mmio_size[i] <= 0x300000000ull);
+}
+
 int main(void)
 {
     struct hv_apple_audio_observed o = good();
@@ -205,6 +241,7 @@ int main(void)
     test_pins_need_the_adt_proof();
     test_actions_depend_on_their_power_domain();
     test_platform_refusal_falls_back_to_sdz_only();
+    test_plan_fits_the_launch_contract();
 
     /* No flag: nothing at all. */
     CHECK(hv_apple_audio_plan(&o, 0, &p) == HV_AUDIO_OK && p.count == 0);
