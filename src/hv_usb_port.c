@@ -77,6 +77,7 @@ bool hv_usb_port_adopt_boot(struct hv_usb_port_svc *svc, const struct hv_tipd_sn
                           HV_USB_MBOX_REASON_BOOT, true);
     hv_usb_mbox_set_port(&svc->mbox, host ? HV_USB_MBOX_PORT_HOST_READY : HV_USB_MBOX_PORT_NONE,
                          svc->typec.flipped, host && superspeed(mode));
+    svc->xhci_mapped = host; /* m1n1 handed over with the host up and the window mapped */
     return true;
 }
 
@@ -186,7 +187,11 @@ void hv_usb_port_hw_step_done(struct hv_usb_port_svc *svc, bool ok)
     if (!svc || svc->next >= svc->queue.count)
         return;
     if (ok) {
-        svc->next++;
+        enum hv_typec_step step = svc->queue.steps[svc->next++];
+        if (step == HV_TYPEC_STEP_XHCI_MAP)
+            svc->xhci_mapped = true;
+        else if (step == HV_TYPEC_STEP_XHCI_UNMAP)
+            svc->xhci_mapped = false;
         return;
     }
     if (svc->guest_request)
@@ -194,4 +199,9 @@ void hv_usb_port_hw_step_done(struct hv_usb_port_svc *svc, bool ok)
     hv_typec_on_step_failed(&svc->typec, &plan);
     enqueue(svc, &plan, false);
     hv_usb_mbox_set_port(&svc->mbox, HV_USB_MBOX_PORT_FAULT, svc->typec.flipped, false);
+}
+
+bool hv_usb_port_xhci_mapped(const struct hv_usb_port_svc *svc)
+{
+    return svc && svc->xhci_mapped;
 }

@@ -31,8 +31,10 @@ static u32 run_executor(struct hv_usb_port_svc *s, enum hv_typec_step *first, en
         if (mode)
             *mode = m;
         n++;
-        /* During a bring-up the guest is not told "host ready" before the hardware is up. */
+        /* During a bring-up the guest is not told "host ready" before the hardware is up,
+         * and the window stays unmapped until the XHCI_MAP step completed. */
         assert(!bringup || mrd(s, HV_USB_MBOX_PORT_STATE) != HV_USB_MBOX_PORT_HOST_READY);
+        assert(!bringup || !hv_usb_port_xhci_mapped(s));
         hv_usb_port_hw_step_done(s, true);
     }
     return n;
@@ -52,6 +54,7 @@ static void el2_managed_attach_and_detach(void)
     assert(run_executor(&s, &first, &mode) == 5); /* PHY_ON .. XHCI_MAP */
     assert(first == HV_TYPEC_STEP_PHY_ON && mode == HV_TYPEC_PHY_USB2);
     assert(mrd(&s, HV_USB_MBOX_PORT_STATE) == HV_USB_MBOX_PORT_HOST_READY);
+    assert(hv_usb_port_xhci_mapped(&s));
 
     /* Guest port driver: host child created. */
     hv_usb_port_on_guest_write(&s, HV_USB_MBOX_GUEST_ROLE, 2, 1, 600);
@@ -59,9 +62,13 @@ static void el2_managed_attach_and_detach(void)
     hv_usb_port_on_reading(&s, &NOTHING, HV_TIPD_INT_PLUG_EVENT, 1000);
     assert(run_executor(&s, 0, 0) == 0);
     assert(mrd(&s, HV_USB_MBOX_PORT_STATE) == HV_USB_MBOX_PORT_NONE);
+    /* Teardown started: the policy no longer offers the window, but it stays mapped
+     * until the guest released it and XHCI_UNMAP ran. */
+    assert(!hv_typec_xhci_guest_visible(&s.typec) && hv_usb_port_xhci_mapped(&s));
     /* UrsCx removed the child: EvtUrsSetRole(None). */
     hv_usb_port_on_guest_write(&s, HV_USB_MBOX_GUEST_ROLE, 2, 0, 1010);
     assert(run_executor(&s, &first, 0) == 5 && first == HV_TYPEC_STEP_XHCI_UNMAP);
+    assert(!hv_usb_port_xhci_mapped(&s));
     hv_usb_port_on_tick(&s, 1010 + HV_TYPEC_DEBOUNCE_MS);
     assert(s.typec.state == HV_TYPEC_OFF);
 }
@@ -77,6 +84,7 @@ static void cold_plug_boot_plan(void)
     assert(plan & HV_USB_MBOX_PLAN_FLIPPED && plan & HV_USB_MBOX_PLAN_SUPERSPEED);
     assert(mrd(&s, HV_USB_MBOX_PHY_RESULT) == HV_USB_MBOX_RESULT_DONE);
     assert(mrd(&s, HV_USB_MBOX_PORT_STATE) == HV_USB_MBOX_PORT_HOST_READY);
+    assert(hv_usb_port_xhci_mapped(&s));
     assert(mrd(&s, HV_USB_MBOX_FLAGS) == 3); /* flipped, usb3 */
     /* First runtime reading identical: nothing to execute. */
     hv_usb_port_on_reading(&s, &DOCK, 0, 10);
