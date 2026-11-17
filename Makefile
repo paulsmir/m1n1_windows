@@ -141,6 +141,12 @@ endif
 ifeq ($(CPPC_CAPACITY_SCALE),1)
 CFLAGS += -DCPPC_CAPACITY_SCALE=1
 endif
+# PSCI_OFF_HOLD (D-OFF-BENCH "hold"): guest SYSTEM_OFF stops in the boot-mode proxy with
+# an HV POWEROFF line instead of the watchdog reset.  Default off: build unchanged.
+ifeq ($(PSCI_OFF_HOLD),1)
+CFLAGS += -DHV_PSCI_OFF_HOLD=1
+OBJECTS_PSCI_OFF_HOLD := hv_psci_off_hold.o
+endif
 
 # S2: scanout broker ABI V3 (two DCP layers per commit).  Off by default:
 # without it the broker is byte-identical V1/V2.
@@ -460,7 +466,7 @@ OBJECTS := \
 	hv_launch_contract.o \
 	hv_launch_j313.o hv_launch_transport.o hv_pci_state.o hv_stage2_state.o hv_stage_role.o \
 	hv_launch_snapshot.o hv_launch_preflight.o hv_watchdog_snapshot.o \
-	$(DCP_OBJECTS) \
+	$(DCP_OBJECTS) $(OBJECTS_PSCI_OFF_HOLD) \
 	$(MINILZLIB_OBJECTS) $(TINF_OBJECTS) $(DLMALLOC_OBJECTS) $(LIBFDT_OBJECTS) $(RUST_LIB)
 
 FP_OBJECTS := \
