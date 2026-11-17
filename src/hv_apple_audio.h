@@ -32,6 +32,7 @@ enum hv_apple_audio_action_kind {
     HV_AUDIO_ACT_MCA_MUXES = 3,
     HV_AUDIO_ACT_MAP = 4,      /* a = base, b = size (identity) */
     HV_AUDIO_ACT_ROUTE = 5,    /* a = AIC irq, b = guest vINTID */
+    HV_AUDIO_ACT_DART_STREAM_OFF = 6, /* a = DART base, b = stream: TCR 0, TTBRs 0, TLB invalidate */
 };
 
 struct hv_apple_audio_action {
@@ -87,7 +88,8 @@ u32 hv_apple_audio_gpio_out(u32 current, bool high);
 #ifndef HV_APPLE_AUDIO_HOST_TEST
 /* Launch: read ADT, plan, execute.  Logs one line; never fails the launch. */
 void hv_apple_audio_prepare_runtime(void);
-/* Reset/off paths: drive SDZ low again (no-op unless the guard was armed). */
+/* Reset/off paths: drive SDZ low again and turn the audio DART stream off
+ * (no-op unless armed at launch). */
 void hv_apple_audio_speaker_guard(void);
 #endif
 

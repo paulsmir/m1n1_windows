@@ -102,6 +102,9 @@ enum hv_apple_audio_failure hv_apple_audio_plan(const struct hv_apple_audio_obse
         for (i = 0; i < hv_apple_audio_power_path_count; i++)
             ok &= push(plan, HV_AUDIO_ACT_POWER, i, 0, 0);
         ok &= push(plan, HV_AUDIO_ACT_MCA_MUXES, 0, 0, 0);
+        /* Defined DART state at guest entry: the driver's stream is off (no
+         * translation, no bypass, no stale tables) until AppleAudio enables it. */
+        ok &= push(plan, HV_AUDIO_ACT_DART_STREAM_OFF, HV_APPLE_AUDIO_DART_BASE, HV_APPLE_AUDIO_DMA_DART_STREAM, 0);
         /* M4: jack codec out of reset (physical high, m1n1 audio_capture.py). */
         ok &= push(plan, HV_AUDIO_ACT_GPIO_OUT, obs->nub_gpio_base, HV_APPLE_AUDIO_CODEC_RESET_NUB_GPIO, 1);
         /* Passthrough of exactly the contract MMIO, then M6 routes. */
@@ -123,6 +126,29 @@ enum hv_apple_audio_failure hv_apple_audio_plan(const struct hv_apple_audio_obse
 
 static u64 sdz_gpio_base;
 static bool sdz_guard_armed;
+static bool dart_guard_armed;
+
+/* First-generation DART registers (m1n1 dart.c DART_T8020_*). */
+#define AUDIO_DART_CONFIG 0x60
+#define AUDIO_DART_CONFIG_LOCK BIT(15)
+#define AUDIO_DART_STREAM_COMMAND 0x20
+#define AUDIO_DART_STREAM_SELECT 0x34
+#define AUDIO_DART_TCR(sid) (0x100 + 4 * (sid))
+#define AUDIO_DART_TTBR(sid, i) (0x200 + 16 * (sid) + 4 * (i))
+
+/* Returns 0 on success, 1 if the DART is locked (left as found), 2 on timeout. */
+static int dart_stream_off(u64 base, u32 sid)
+{
+    if (read32(base + AUDIO_DART_CONFIG) & AUDIO_DART_CONFIG_LOCK)
+        return 1;
+    write32(base + AUDIO_DART_TCR(sid), 0);
+    for (u32 i = 0; i < 4; i++)
+        write32(base + AUDIO_DART_TTBR(sid, i), 0);
+    write32(base + AUDIO_DART_STREAM_SELECT, BIT(sid));
+    dma_wmb();
+    write32(base + AUDIO_DART_STREAM_COMMAND, BIT(20));
+    return poll32(base + AUDIO_DART_STREAM_COMMAND, BIT(2), 0, 100) ? 2 : 0;
+}
 
 static bool read_reg(const char *path, u32 index, u64 *base, u64 *size)
 {
@@ -195,6 +221,14 @@ void hv_apple_audio_prepare_runtime(void)
             if (hv_map_hw(a->a, a->a, a->b))
                 failed |= 1u << i;
             break;
+        case HV_AUDIO_ACT_DART_STREAM_OFF: {
+            int r = dart_stream_off(a->a, (u32)a->b);
+            if (r == 0)
+                dart_guard_armed = true;
+            else
+                failed |= 1u << i; /* locked or timeout: driver will fail closed on LOCK */
+            break;
+        }
         case HV_AUDIO_ACT_ROUTE:
             if (!hv_irq_route_register((u32)a->a, (u32)a->b, true))
                 failed |= 1u << i;
@@ -213,6 +247,8 @@ void hv_apple_audio_speaker_guard(void)
 {
     if (sdz_guard_armed)
         gpio_out(sdz_gpio_base, HV_APPLE_AUDIO_SPEAKER_SDZ_AP_GPIO, false);
+    if (dart_guard_armed)
+        (void)dart_stream_off(HV_APPLE_AUDIO_DART_BASE, HV_APPLE_AUDIO_DMA_DART_STREAM);
 }
 
 #endif

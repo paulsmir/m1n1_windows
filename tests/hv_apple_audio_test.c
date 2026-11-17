@@ -30,7 +30,7 @@ int main(void)
 {
     struct hv_apple_audio_observed o = good();
     struct hv_apple_audio_plan p;
-    u32 i, powers = 0, maps = 0, routes = 0, muxes_at = 99, last_power = 0, reset_at = 99;
+    u32 i, powers = 0, maps = 0, routes = 0, muxes_at = 99, last_power = 0, reset_at = 99, dart_off_at = 99;
 
     /* No flag: nothing at all. */
     CHECK(hv_apple_audio_plan(&o, 0, &p) == HV_AUDIO_OK && p.count == 0);
@@ -50,6 +50,10 @@ int main(void)
         case HV_AUDIO_ACT_MCA_MUXES: muxes_at = i; break;
         case HV_AUDIO_ACT_MAP: maps++; break;
         case HV_AUDIO_ACT_ROUTE: routes++; break;
+        case HV_AUDIO_ACT_DART_STREAM_OFF:
+            CHECK(p.act[i].a == HV_APPLE_AUDIO_DART_BASE && p.act[i].b == 2);
+            dart_off_at = i;
+            break;
         case HV_AUDIO_ACT_GPIO_OUT:
             if (i) { CHECK(p.act[i].a == o.nub_gpio_base && p.act[i].b == 11 && p.act[i].c == 1); reset_at = i; }
             break;
@@ -57,7 +61,8 @@ int main(void)
         }
     }
     CHECK(powers == hv_apple_audio_power_path_count && muxes_at > last_power && reset_at > muxes_at);
-    CHECK(maps == 6 && routes == 2 && p.count == 15);
+    CHECK(maps == 6 && routes == 2 && p.count == 16);
+    CHECK(dart_off_at > last_power && dart_off_at < p.count - 8); /* powered, before any map/route */
     CHECK(p.act[p.count - 2].a == 626 && p.act[p.count - 2].b == 889);
     CHECK(p.act[p.count - 1].a == 630 && p.act[p.count - 1].b == 890);
     for (i = 0; i < p.count; i++)
