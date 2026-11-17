@@ -66,7 +66,7 @@ static void test_actions_depend_on_their_power_domain(void)
 {
     struct hv_apple_audio_observed o = good();
     struct hv_apple_audio_plan p;
-    u32 i, j, k, power_at[8];
+    u32 i, k, power_at[8];
 
     CHECK(hv_apple_audio_plan(&o, HV_AUDIO_FLAG_SDZ_GUARD | HV_AUDIO_FLAG_PLATFORM, &p) == HV_AUDIO_OK);
     for (k = 0; k < 8; k++)
@@ -79,11 +79,6 @@ static void test_actions_depend_on_their_power_domain(void)
         case HV_AUDIO_ACT_GPIO_OUT: break; /* gpio / nub-gpio: always-on, not in the plan's domains */
         case HV_AUDIO_ACT_MCA_MUXES: want = power_bit("/arm-io/mca-switch"); break; /* mca-switch reg[2] */
         case HV_AUDIO_ACT_DART_STREAM_OFF: want = power_bit("/arm-io/dart-sio"); break;
-        case HV_AUDIO_ACT_MAP:
-            for (j = 0; j < HV_AUDIO_MMIO_COUNT; j++)
-                if (o.mmio_base[j] == a->a)
-                    want = power_bit(hv_apple_audio_mmio_paths[j]);
-            break;
         case HV_AUDIO_ACT_ROUTE:
             want = power_bit(hv_apple_audio_mmio_paths[a->a == 626 ? 2 : 4]);
             break;
@@ -95,7 +90,7 @@ static void test_actions_depend_on_their_power_domain(void)
                 CHECK(power_at[k] < i); /* its power action ran first */
     }
     /* The mca-switch and dart-sio register accesses are covered, and nothing is left without a
-     * domain except the GPIO writes and the NCO map (NCO is not a plan power domain). */
+     * domain except the GPIO writes. */
     CHECK(power_bit("/arm-io/mca-switch") && power_bit("/arm-io/dart-sio"));
 
     /* Blocking: a failed domain blocks exactly its dependents, never SDZ or a power action. */
@@ -149,7 +144,7 @@ static void test_platform_refusal_falls_back_to_sdz_only(void)
               p.act[0].b == 181 && p.act[0].c == 0 && p.act[0].needs == 0);
     }
     o = good();
-    CHECK(hv_apple_audio_plan(&o, flags, &p) == HV_AUDIO_OK && p.platform_refused == 0 && p.count == 16);
+    CHECK(hv_apple_audio_plan(&o, flags, &p) == HV_AUDIO_OK && p.platform_refused == 0 && p.count == 10);
     o = good(); o.admac_irq_count = 2; o.admac_irqs[0] = 7; o.admac_irqs[1] = 626; /* listed, not first */
     CHECK(hv_apple_audio_plan(&o, flags, &p) == HV_AUDIO_OK && p.platform_refused == 0);
     /* M0 alone never looks at the platform facts. */
@@ -217,9 +212,8 @@ static void test_plan_fits_the_launch_contract(void)
     for (i = 0; i < base; i++)
         CHECK(hv_stage2_state_record(exp2656_post_maps[i].ipa, exp2656_post_maps[i].pa, exp2656_post_maps[i].size,
                                      exp2656_post_maps[i].attributes >> 32, (uint32_t)exp2656_post_maps[i].attributes));
-    for (i = 0; i < p.count; i++)
-        if (p.act[i].kind == HV_AUDIO_ACT_MAP) /* the executor's hv_map_hw(a, a, b) */
-            (void)hv_stage2_state_record(p.act[i].a, p.act[i].a, p.act[i].b, 1, HV_STAGE2_MAPPING_HARDWARE);
+    /* The plan has no action kind that reaches hv_map_hw (main() fails on any unknown kind), so
+     * nothing of it is recorded in the table. */
     CHECK(hv_stage2_state_snapshot(m, HV_CONTRACT_MAX_MAPPINGS, &count));
     CHECK(count == base); /* the plan adds no stage-2 operation */
 
@@ -235,7 +229,7 @@ int main(void)
 {
     struct hv_apple_audio_observed o = good();
     struct hv_apple_audio_plan p;
-    u32 i, powers = 0, maps = 0, routes = 0, muxes_at = 99, last_power = 0, reset_at = 99, dart_off_at = 99;
+    u32 i, powers = 0, routes = 0, muxes_at = 99, last_power = 0, reset_at = 99, dart_off_at = 99;
 
     test_pins_need_the_adt_proof();
     test_actions_depend_on_their_power_domain();
@@ -251,14 +245,13 @@ int main(void)
           p.act[0].b == 181 && p.act[0].c == 0);
 
     /* A1 (platform): SDZ low first, power before muxes, codec reset after,
-     * exactly six contract maps (incl. the audio DART MMIO the driver owns) and two routes 626->963, 630->964 (registry GSIVs). */
+     * no stage-2 map (EXP2668) and two routes 626->963, 630->964 (registry GSIVs). */
     CHECK(hv_apple_audio_plan(&o, HV_AUDIO_FLAG_SDZ_GUARD | HV_AUDIO_FLAG_PLATFORM, &p) == HV_AUDIO_OK);
     CHECK(p.act[0].kind == HV_AUDIO_ACT_GPIO_OUT && p.act[0].b == 181 && p.act[0].c == 0);
     for (i = 0; i < p.count; i++) {
         switch (p.act[i].kind) {
         case HV_AUDIO_ACT_POWER: powers++; last_power = i; break;
         case HV_AUDIO_ACT_MCA_MUXES: muxes_at = i; break;
-        case HV_AUDIO_ACT_MAP: maps++; break;
         case HV_AUDIO_ACT_ROUTE: routes++; break;
         case HV_AUDIO_ACT_DART_STREAM_OFF:
             CHECK(p.act[i].a == HV_APPLE_AUDIO_DART_BASE && p.act[i].b == 2);
@@ -271,8 +264,8 @@ int main(void)
         }
     }
     CHECK(powers == hv_apple_audio_power_path_count && muxes_at > last_power && reset_at > muxes_at);
-    CHECK(maps == 6 && routes == 2 && p.count == 16);
-    CHECK(dart_off_at > last_power && dart_off_at < p.count - 8); /* powered, before any map/route */
+    CHECK(routes == 2 && p.count == 10);
+    CHECK(dart_off_at > last_power && dart_off_at < p.count - 2); /* powered, before any route */
     CHECK(p.act[p.count - 2].a == 626 && p.act[p.count - 2].b == 963);
     CHECK(p.act[p.count - 1].a == 630 && p.act[p.count - 1].b == 964);
     for (i = 0; i < p.count; i++)
