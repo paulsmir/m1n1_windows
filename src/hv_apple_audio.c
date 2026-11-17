@@ -11,6 +11,7 @@
 #include "pmgr.h"
 #include "string.h"
 #include "utils.h"
+#include "wdt.h"
 #endif
 
 /* ADT nodes whose clock gates carry the audio power domains (ps_audio_p,
@@ -216,6 +217,43 @@ enum hv_apple_audio_failure hv_apple_audio_plan(const struct hv_apple_audio_obse
 #ifndef HV_APPLE_AUDIO_HOST_TEST
 
 
+#ifdef HV_APPLE_AUDIO_PLATFORM
+/*
+ * A1 self-recovery (bench review 2026-11-17).  The plan runs from hv_init on the CPU that serves
+ * the USB proxy; main.c has disabled the SoC watchdog and the bench passes no --wdt-cpu, so a
+ * fabric stall on an audio block register would leave no proxy and no reset path.  The SoC
+ * watchdog is therefore armed (wdt_arm, as RST-1 in hv_exc.c and the PSCI off hold do) for the
+ * whole executed plan and disabled again when it returns.  An expiry is the same SoC watchdog
+ * reset m1n1's reboot() uses (start.S: bl wdt_reboot; b .): it needs no CPU after the arm, and on
+ * the bench such resets return to the stage-1 "Running proxy" by themselves (EXP2423-2425).
+ *
+ * Watchdog budget (worst case of the executed plan, J313 ADT):
+ *   - power: pmgr_adt_power_enable() recurses through every gate's parents without memo; for the
+ *     four plan nodes that is 61 pmgr_set_mode calls (mca-switch 48, admac-sio 7, dart-sio 3,
+ *     i2c3 3, counted on the recorded ADT), each bounded by PMGR_POLL_TIMEOUT = 10000 polls of
+ *     one PS read + udelay(1), <= 20 ms -> <= 1.22 s;
+ *   - console: <= 64 lines (61 possible pmgr timeout lines + CLK + ours), <= 10 ms each -> 0.64 s;
+ *   - MCA muxes (6 read-modify-writes), DART stream off (poll <= 100 us), two GPIO words, six
+ *     stage-2 maps, two route registrations: < 20 ms.
+ *   Total <= 1.9 s; with a 5x margin the alarm is 10 s.  The normal case is far below 0.1 s.
+ */
+#define HV_APPLE_AUDIO_WDT_SECONDS 10U
+#define HV_APPLE_AUDIO_WDT_TICKS (HV_APPLE_AUDIO_WDT_SECONDS * 24000000U)
+#define AUDIO_WDT_COUNT 0x10
+#define AUDIO_WDT_CTL 0x1c
+
+/* The SoC watchdog the plan relies on: the same ADT reg wdt.c took wdt_base from in main.c. */
+static u64 audio_wdt_base(void)
+{
+    int path[8];
+    u64 base = 0;
+
+    if (adt_path_offset_trace(adt, "/arm-io/wdt", path) < 0 || adt_get_reg(adt, path, "reg", 0, &base, NULL))
+        return 0;
+    return base;
+}
+#endif
+
 static u64 sdz_gpio_base;
 static bool sdz_guard_armed;
 static u32 sdz_word_before, sdz_word_after;
@@ -356,6 +394,9 @@ void hv_apple_audio_prepare_runtime(void)
     enum hv_apple_audio_failure failure;
     const char *target;
     u32 flags = enabled_flags(), i, failed = 0, skipped = 0, power_failed = 0;
+#ifdef HV_APPLE_AUDIO_PLATFORM
+    u64 wdt_base;
+#endif
 
     if (!flags)
         return;
@@ -388,6 +429,26 @@ void hv_apple_audio_prepare_runtime(void)
         printf("HV: audio platform refused (failure=%u codec_fn=%u:%u/%u dart=%u/%u irqs=%u/%u) -> SDZ only\n",
                plan.platform_refused, obs.codec_fn_valid, obs.codec_fn_phandle, obs.codec_fn_pin,
                obs.admac_iommu_parent, obs.dart_mapper_count, obs.admac_irq_count, obs.codec_i2c_irq_count);
+#ifdef HV_APPLE_AUDIO_PLATFORM
+    wdt_base = audio_wdt_base();
+    if (!wdt_base && plan.count > 1) {
+        /* No watchdog to bound the platform part: keep only the SDZ hold (action 0). */
+        plan.count = 1;
+        plan.platform_refused = HV_AUDIO_FAIL_WDT;
+        printf("HV: audio platform refused (failure=%u: no /arm-io/wdt) -> SDZ only\n", HV_AUDIO_FAIL_WDT);
+    }
+    wdt_arm(HV_APPLE_AUDIO_WDT_TICKS);
+    if (wdt_base) {
+        /* Evidence only (register readback semantics not documented in the sources on hand). */
+        u32 ctl = read32(wdt_base + AUDIO_WDT_CTL), c0 = read32(wdt_base + AUDIO_WDT_COUNT);
+        udelay(10);
+        printf("HV: audio platform watchdog armed %us (ticks=%u) ctl=0x%x count=%u->%u\n",
+               HV_APPLE_AUDIO_WDT_SECONDS, HV_APPLE_AUDIO_WDT_TICKS, ctl, c0,
+               read32(wdt_base + AUDIO_WDT_COUNT));
+    } else {
+        printf("HV: audio platform watchdog armed %us: no base, not armed\n", HV_APPLE_AUDIO_WDT_SECONDS);
+    }
+#endif
     for (i = 0; i < plan.count; i++) {
         const struct hv_apple_audio_action *a = &plan.act[i];
         if (hv_apple_audio_action_blocked(a, power_failed)) {
@@ -440,6 +501,12 @@ void hv_apple_audio_prepare_runtime(void)
             break;
         }
     }
+#ifdef HV_APPLE_AUDIO_PLATFORM
+    /* Plan returned: back to main.c's state (watchdog off).  Nothing below touches hardware. */
+    wdt_disable();
+    printf("HV: audio platform watchdog disarmed ctl=0x%x\n",
+           wdt_base ? read32(wdt_base + AUDIO_WDT_CTL) : 0xffffffffu);
+#endif
     /* The SDZ pin word read back before and after the write (the register, not the pad). */
     printf("HV: audio platform flags=%u actions=%u failed_mask=0x%x skipped_mask=0x%x refused=%u "
            "SDZ(pin %u) word 0x%08x->0x%08x\n",
