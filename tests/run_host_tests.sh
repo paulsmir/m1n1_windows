@@ -19,6 +19,8 @@ apcie_ecam_policy_test
 apcie_bar_diag_test
 apcie_bar_bound_test
 apcie_bar_fault_test
+hv_irq_stat_test
+hv_irq_stat_contract_test
 apcie_bar_fault_contract_test
 apcie_bar_bound_contract_test
 apcie_dma_window_test
@@ -130,6 +132,11 @@ if [ "$#" -eq 0 ]; then
 fi
 
 for name in "$@"; do
+    if [ "$name" = hv_irq_stat_contract_test ]; then
+        echo "  PYTEST  $name"
+        python3 tests/hv_irq_stat_contract_test.py
+        continue
+    fi
     if [ "$name" = apcie_bar_fault_contract_test ]; then
         echo "  PYTEST  $name"
         python3 tests/apcie_bar_fault_contract_test.py
@@ -194,6 +201,9 @@ for name in "$@"; do
             ;;
         apcie_bar_diag_test)
             sources="$sources src/apcie_bar_diag.c"
+            ;;
+        hv_irq_stat_test)
+            sources="$sources src/hv_irq_stat.c"
             ;;
         apcie_bar_fault_test)
             sources="$sources src/apcie_bar_fault.c"

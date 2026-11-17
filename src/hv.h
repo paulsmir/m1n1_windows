@@ -175,4 +175,16 @@ void hv_irq_diag_vgic_eoi(u32 intid);
 bool hv_handle_psci_smc(struct exc_info *ctx);
 int hv_handle_psci_smc_python_entry(uint64_t regs[4]);
 
+/* IRQ_STAT (make flag, EXP2633): per-vINTID count of forwarded hardware interrupts,
+ * printed with the 10 s exit census, plus an "HV: IRQ STORM" line.  Counting only. */
+#ifdef HV_IRQ_STAT
+void hv_irq_stat_note_vintid(u32 vintid);
+void hv_irq_stat_report(u64 dt_ms);
+#define HV_IRQ_STAT_NOTE(v)    hv_irq_stat_note_vintid(v)
+#define HV_IRQ_STAT_REPORT(dt) hv_irq_stat_report(dt)
+#else
+#define HV_IRQ_STAT_NOTE(v)    do { } while (0)
+#define HV_IRQ_STAT_REPORT(dt) do { } while (0)
+#endif
+
 #endif
