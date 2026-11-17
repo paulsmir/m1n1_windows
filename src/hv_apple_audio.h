@@ -37,6 +37,10 @@ enum hv_apple_audio_action_kind {
 
 struct hv_apple_audio_action {
     u32 kind;
+    /* Bitmask over hv_apple_audio_power_paths: the power domains of the block this action
+     * reaches.  The executor skips the action (failed_mask + skipped_mask bit) when one of them
+     * failed, so no access reaches an unpowered block (independent review A1-1). */
+    u32 needs;
     u64 a;
     u64 b;
     u64 c;
@@ -44,9 +48,18 @@ struct hv_apple_audio_action {
 
 #define HV_AUDIO_MAX_ACTIONS 20u
 #define HV_AUDIO_MMIO_COUNT 6u
+#define HV_AUDIO_MAX_DART_MAPPERS 8u
+#define HV_AUDIO_MAX_IRQS 8u
+/* Apple GPIO pin word fields cleared for output mode: DATA bit 0, MODE [3:1], PERIPH [6:5]
+ * (field layout and mask as in Linux drivers/pinctrl/pinctrl-apple-gpio.c,
+ * apple_gpio_direction_output(): PERIPH | MODE | DATA). */
+#define HV_AUDIO_GPIO_OUT_MASK 0x6fu
 
 struct hv_apple_audio_plan {
     u32 count;
+    /* An A1 (platform) refusal does not drop the M0 SDZ hold: the plan falls back to SDZ only and
+     * records the refusal here (enum hv_apple_audio_failure, 0 = none; review M0-2). */
+    u32 platform_refused;
     struct hv_apple_audio_action act[HV_AUDIO_MAX_ACTIONS];
 };
 
@@ -70,6 +83,17 @@ struct hv_apple_audio_observed {
     u32 codec_fn_pin;
     u64 mmio_base[HV_AUDIO_MMIO_COUNT]; /* mca cluster, mca switch, admac, nco, codec i2c, audio dart */
     u64 mmio_size[HV_AUDIO_MMIO_COUNT];
+    /* DART stream proof: the ADMAC node's iommu-parent phandle must name exactly one mapper child
+     * of the audio DART node, and that mapper's reg must be HV_APPLE_AUDIO_DMA_DART_STREAM. */
+    u32 admac_iommu_parent; /* 0 = property missing */
+    u32 dart_mapper_count;
+    u32 dart_mapper_phandle[HV_AUDIO_MAX_DART_MAPPERS];
+    u32 dart_mapper_sid[HV_AUDIO_MAX_DART_MAPPERS];
+    /* AIC proof: the routed AIC lines must be listed in the live interrupts of their nodes. */
+    u32 admac_irq_count;
+    u32 admac_irqs[HV_AUDIO_MAX_IRQS];
+    u32 codec_i2c_irq_count;
+    u32 codec_i2c_irqs[HV_AUDIO_MAX_IRQS];
 };
 
 enum hv_apple_audio_failure {
@@ -80,6 +104,8 @@ enum hv_apple_audio_failure {
     HV_AUDIO_FAIL_PLAN = 4,
     HV_AUDIO_FAIL_SDZ_ADT = 5,   /* SDZ function property missing, on another controller or another pin */
     HV_AUDIO_FAIL_CODEC_ADT = 6, /* codec reset function property missing/different */
+    HV_AUDIO_FAIL_DART_ADT = 7,  /* ADMAC iommu-parent does not resolve to the contract DART stream */
+    HV_AUDIO_FAIL_AIC_ADT = 8,   /* a routed AIC line is not in its node's live interrupts */
 };
 
 #define HV_AUDIO_FLAG_SDZ_GUARD 0x1u
@@ -90,13 +116,16 @@ extern const u32 hv_apple_audio_power_path_count;
 extern const char *const hv_apple_audio_mmio_paths[HV_AUDIO_MMIO_COUNT];
 extern const u32 hv_apple_audio_mmio_reg_index[HV_AUDIO_MMIO_COUNT];
 
-/* Pure: builds the action list for the enabled flags; fails closed on any
- * deviation of the live ADT from the generated contract. */
+/* Pure: builds the action list for the enabled flags.  Any deviation of the live ADT from the
+ * SDZ facts refuses everything (nothing written); any deviation of the A1 platform facts falls
+ * back to the SDZ-only plan with plan->platform_refused set. */
 enum hv_apple_audio_failure hv_apple_audio_plan(const struct hv_apple_audio_observed *obs, u32 flags,
                                                 struct hv_apple_audio_plan *plan);
 
-/* Pure: GPIO pin register value: output mode, given data, other bits kept. */
+/* Pure: GPIO pin register value: output mode, given data, PERIPH cleared, other bits kept. */
 u32 hv_apple_audio_gpio_out(u32 current, bool high);
+/* Pure: true when one of the power domains the action needs has failed (bitmask). */
+bool hv_apple_audio_action_blocked(const struct hv_apple_audio_action *action, u32 power_failed);
 /* ADT GPIO function property: u32 phandle, fourcc "GPIO" (stored little-endian, "OIPG" in
  * memory), u32 pin, ...  Returns false for anything else. */
 bool hv_apple_audio_decode_gpio_function(const void *value, u32 length, u32 *phandle, u32 *pin);

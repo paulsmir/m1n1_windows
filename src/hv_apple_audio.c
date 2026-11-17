@@ -42,22 +42,96 @@ static const u64 expected_size[HV_AUDIO_MMIO_COUNT] = {
 
 u32 hv_apple_audio_gpio_out(u32 current, bool high)
 {
-    /* Apple GPIO pin word: bit0 data, bits[3:1] mode (1 = output); keep the
-     * pull/drive/group bits (same encoding as the AppleInput driver). */
-    u32 v = (current & ~0xfu) | (1u << 1);
+    /* Apple GPIO pin word: bit0 data, bits[3:1] mode (1 = output), bits[6:5] peripheral
+     * function (0 = GPIO); keep pull/input-enable/drive/group/lock. */
+    u32 v = (current & ~HV_AUDIO_GPIO_OUT_MASK) | (1u << 1);
     return high ? (v | 1u) : v;
 }
 
-static bool push(struct hv_apple_audio_plan *plan, u32 kind, u64 a, u64 b, u64 c)
+bool hv_apple_audio_action_blocked(const struct hv_apple_audio_action *action, u32 power_failed)
+{
+    return action && (action->needs & power_failed) != 0;
+}
+
+static u32 power_bit(const char *path)
+{
+    u32 k;
+
+    for (k = 0; k < hv_apple_audio_power_path_count; k++) {
+        const char *a = hv_apple_audio_power_paths[k], *b = path;
+        while (*a && *a == *b) {
+            a++;
+            b++;
+        }
+        if (*a == *b)
+            return 1u << k;
+    }
+    return 0;
+}
+
+static bool pin_in_block(u64 size, u64 pin)
+{
+    return size >= 4 && pin < size / 4;
+}
+
+static bool push_needs(struct hv_apple_audio_plan *plan, u32 kind, u32 needs, u64 a, u64 b, u64 c)
 {
     if (plan->count >= HV_AUDIO_MAX_ACTIONS)
         return false;
     plan->act[plan->count].kind = kind;
+    plan->act[plan->count].needs = needs;
     plan->act[plan->count].a = a;
     plan->act[plan->count].b = b;
     plan->act[plan->count].c = c;
     plan->count++;
     return true;
+}
+
+static bool push(struct hv_apple_audio_plan *plan, u32 kind, u64 a, u64 b, u64 c)
+{
+    return push_needs(plan, kind, 0, a, b, c);
+}
+
+static bool irq_listed(const u32 *irqs, u32 count, u32 want)
+{
+    u32 i;
+
+    if (count > HV_AUDIO_MAX_IRQS)
+        return false;
+    for (i = 0; i < count; i++)
+        if (irqs[i] == want)
+            return true;
+    return false;
+}
+
+/* The A1 platform facts; returns the refusal (HV_AUDIO_OK = all proven). */
+static enum hv_apple_audio_failure platform_check(const struct hv_apple_audio_observed *obs)
+{
+    u32 i, hits = 0, sid = 0;
+
+    if (!obs->nub_gpio_base || !pin_in_block(obs->nub_gpio_size, HV_APPLE_AUDIO_CODEC_RESET_NUB_GPIO))
+        return HV_AUDIO_FAIL_GPIO;
+    if (!obs->codec_fn_valid || !obs->nub_gpio_phandle || obs->codec_fn_phandle != obs->nub_gpio_phandle ||
+        obs->codec_fn_pin != HV_APPLE_AUDIO_CODEC_RESET_NUB_GPIO)
+        return HV_AUDIO_FAIL_CODEC_ADT;
+    for (i = 0; i < HV_AUDIO_MMIO_COUNT; i++) {
+        if (obs->mmio_base[i] != expected_base[i] || obs->mmio_size[i] != expected_size[i])
+            return HV_AUDIO_FAIL_MMIO;
+    }
+    if (!obs->admac_iommu_parent || obs->dart_mapper_count > HV_AUDIO_MAX_DART_MAPPERS)
+        return HV_AUDIO_FAIL_DART_ADT;
+    for (i = 0; i < obs->dart_mapper_count; i++) {
+        if (obs->dart_mapper_phandle[i] == obs->admac_iommu_parent) {
+            hits++;
+            sid = obs->dart_mapper_sid[i];
+        }
+    }
+    if (hits != 1 || sid != HV_APPLE_AUDIO_DMA_DART_STREAM)
+        return HV_AUDIO_FAIL_DART_ADT;
+    if (!irq_listed(obs->admac_irqs, obs->admac_irq_count, HV_APPLE_AUDIO_ADMAC_AIC_IRQ) ||
+        !irq_listed(obs->codec_i2c_irqs, obs->codec_i2c_irq_count, HV_APPLE_AUDIO_CODEC_I2C_AIC_IRQ))
+        return HV_AUDIO_FAIL_AIC_ADT;
+    return HV_AUDIO_OK;
 }
 
 bool hv_apple_audio_decode_gpio_function(const void *value, u32 length, u32 *phandle, u32 *pin)
@@ -73,11 +147,6 @@ bool hv_apple_audio_decode_gpio_function(const void *value, u32 length, u32 *pha
     return true;
 }
 
-static bool pin_in_block(u64 size, u64 pin)
-{
-    return size >= 4 && pin < size / 4;
-}
-
 enum hv_apple_audio_failure hv_apple_audio_plan(const struct hv_apple_audio_observed *obs, u32 flags,
                                                 struct hv_apple_audio_plan *plan)
 {
@@ -86,6 +155,7 @@ enum hv_apple_audio_failure hv_apple_audio_plan(const struct hv_apple_audio_obse
     if (!plan)
         return HV_AUDIO_FAIL_PLAN;
     plan->count = 0;
+    plan->platform_refused = HV_AUDIO_OK;
     if (!flags)
         return HV_AUDIO_OK;
     if (!obs || !obs->target_matches)
@@ -99,19 +169,12 @@ enum hv_apple_audio_failure hv_apple_audio_plan(const struct hv_apple_audio_obse
         obs->sdz_fn_pin != HV_APPLE_AUDIO_SPEAKER_SDZ_AP_GPIO)
         return HV_AUDIO_FAIL_SDZ_ADT;
 
+    /* Validate every platform fact before emitting any platform action (all or nothing); a
+     * refusal keeps the SDZ hold below. */
     if (flags & HV_AUDIO_FLAG_PLATFORM) {
-        u32 i;
-
-        /* Validate everything before emitting any action (all or nothing). */
-        if (!obs->nub_gpio_base || !pin_in_block(obs->nub_gpio_size, HV_APPLE_AUDIO_CODEC_RESET_NUB_GPIO))
-            return HV_AUDIO_FAIL_GPIO;
-        if (!obs->codec_fn_valid || !obs->nub_gpio_phandle || obs->codec_fn_phandle != obs->nub_gpio_phandle ||
-            obs->codec_fn_pin != HV_APPLE_AUDIO_CODEC_RESET_NUB_GPIO)
-            return HV_AUDIO_FAIL_CODEC_ADT;
-        for (i = 0; i < HV_AUDIO_MMIO_COUNT; i++) {
-            if (obs->mmio_base[i] != expected_base[i] || obs->mmio_size[i] != expected_size[i])
-                return HV_AUDIO_FAIL_MMIO;
-        }
+        plan->platform_refused = platform_check(obs);
+        if (plan->platform_refused != HV_AUDIO_OK)
+            flags &= ~HV_AUDIO_FLAG_PLATFORM;
     }
 
     /* M3: speaker amplifiers held in hardware shutdown before anything else. */
@@ -120,21 +183,28 @@ enum hv_apple_audio_failure hv_apple_audio_plan(const struct hv_apple_audio_obse
     if (flags & HV_AUDIO_FLAG_PLATFORM) {
         u32 i;
 
-        /* M1 power, then M2 muxes (they live in the mca-switch block). */
+        /* M1 power, then M2 muxes (they live in the mca-switch block, reg[2]).  Every later
+         * action names the domain of the block it reaches (needs); the executor skips it when
+         * that power action failed.  The GPIO writes reach the always-on gpio / nub-gpio
+         * blocks, which are not plan domains. */
         for (i = 0; i < hv_apple_audio_power_path_count; i++)
             ok &= push(plan, HV_AUDIO_ACT_POWER, i, 0, 0);
-        ok &= push(plan, HV_AUDIO_ACT_MCA_MUXES, 0, 0, 0);
+        ok &= push_needs(plan, HV_AUDIO_ACT_MCA_MUXES, power_bit("/arm-io/mca-switch"), 0, 0, 0);
         /* Defined DART state at guest entry: the driver's stream is off (no
          * translation, no bypass, no stale tables) until AppleAudio enables it. */
-        ok &= push(plan, HV_AUDIO_ACT_DART_STREAM_OFF, HV_APPLE_AUDIO_DART_BASE, HV_APPLE_AUDIO_DMA_DART_STREAM, 0);
+        ok &= push_needs(plan, HV_AUDIO_ACT_DART_STREAM_OFF, power_bit(hv_apple_audio_mmio_paths[5]),
+                         HV_APPLE_AUDIO_DART_BASE, HV_APPLE_AUDIO_DMA_DART_STREAM, 0);
         /* M4: jack codec out of reset (physical high, m1n1 audio_capture.py). */
         ok &= push(plan, HV_AUDIO_ACT_GPIO_OUT, obs->nub_gpio_base, HV_APPLE_AUDIO_CODEC_RESET_NUB_GPIO, 1);
-        /* Passthrough of exactly the contract MMIO, then M6 routes. */
+        /* Passthrough of exactly the contract MMIO, then M6 routes: a guest access to an
+         * unpowered block is not mapped, so it traps instead of reaching the bus. */
         for (i = 0; i < HV_AUDIO_MMIO_COUNT; i++)
-            ok &= push(plan, HV_AUDIO_ACT_MAP, expected_base[i], expected_size[i], 0);
-        ok &= push(plan, HV_AUDIO_ACT_ROUTE, HV_APPLE_AUDIO_ADMAC_AIC_IRQ, HV_APPLE_AUDIO_ADMAC_GUEST_VINTID, 0);
-        ok &= push(plan, HV_AUDIO_ACT_ROUTE, HV_APPLE_AUDIO_CODEC_I2C_AIC_IRQ,
-                   HV_APPLE_AUDIO_CODEC_I2C_GUEST_VINTID, 0);
+            ok &= push_needs(plan, HV_AUDIO_ACT_MAP, power_bit(hv_apple_audio_mmio_paths[i]), expected_base[i],
+                             expected_size[i], 0);
+        ok &= push_needs(plan, HV_AUDIO_ACT_ROUTE, power_bit(hv_apple_audio_mmio_paths[2]),
+                         HV_APPLE_AUDIO_ADMAC_AIC_IRQ, HV_APPLE_AUDIO_ADMAC_GUEST_VINTID, 0);
+        ok &= push_needs(plan, HV_AUDIO_ACT_ROUTE, power_bit(hv_apple_audio_mmio_paths[4]),
+                         HV_APPLE_AUDIO_CODEC_I2C_AIC_IRQ, HV_APPLE_AUDIO_CODEC_I2C_GUEST_VINTID, 0);
     }
     if (!ok) {
         plan->count = 0;
@@ -148,6 +218,7 @@ enum hv_apple_audio_failure hv_apple_audio_plan(const struct hv_apple_audio_obse
 
 static u64 sdz_gpio_base;
 static bool sdz_guard_armed;
+static u32 sdz_word_before, sdz_word_after;
 static bool dart_guard_armed;
 
 /* First-generation DART registers (m1n1 dart.c DART_T8020_*). */
@@ -180,14 +251,28 @@ static bool read_reg(const char *path, u32 index, u64 *base, u64 *size)
     return node >= 0 && adt_get_reg(adt, trace, "reg", index, base, size) == 0;
 }
 
+/* One u32 property, length checked before the copy (adt_getprop_copy() copies the whole
+ * property first; see pcie_wlan.c get_function()).  Returns false when missing or not 4 bytes. */
+static bool prop_u32(int node, const char *prop, u32 *out)
+{
+    u32 length = 0;
+    const void *value;
+
+    *out = 0;
+    if (node < 0)
+        return false;
+    value = adt_getprop(adt, node, prop, &length);
+    if (!value || length != sizeof(*out))
+        return false;
+    memcpy(out, value, sizeof(*out));
+    return true;
+}
+
 static u32 node_phandle(const char *path)
 {
-    int node = adt_path_offset(adt, path);
-    u32 ph = 0;
+    u32 ph;
 
-    if (node < 0 || ADT_GETPROP(adt, node, "AAPL,phandle", &ph) != sizeof(ph))
-        return 0;
-    return ph;
+    return prop_u32(adt_path_offset(adt, path), "AAPL,phandle", &ph) ? ph : 0;
 }
 
 static bool read_gpio_fn(const char *path, const char *prop, u32 *phandle, u32 *pin)
@@ -200,6 +285,50 @@ static bool read_gpio_fn(const char *path, const char *prop, u32 *phandle, u32 *
         return false;
     value = adt_getprop(adt, node, prop, &length);
     return hv_apple_audio_decode_gpio_function(value, length, phandle, pin);
+}
+
+/* Mapper children of the audio DART node: phandle and stream id (reg, one u32). */
+static void read_dart_mappers(struct hv_apple_audio_observed *obs)
+{
+    int node = adt_path_offset(adt, hv_apple_audio_mmio_paths[5]);
+    int child;
+
+    (void)prop_u32(adt_path_offset(adt, hv_apple_audio_mmio_paths[2]), "iommu-parent", &obs->admac_iommu_parent);
+    if (node < 0)
+        return;
+    child = node;
+    ADT_FOREACH_CHILD(adt, child)
+    {
+        u32 sid;
+
+        if (!prop_u32(child, "reg", &sid))
+            continue;
+        if (obs->dart_mapper_count >= HV_AUDIO_MAX_DART_MAPPERS) {
+            obs->dart_mapper_count = HV_AUDIO_MAX_DART_MAPPERS + 1; /* too many: plan refuses */
+            return;
+        }
+        (void)prop_u32(child, "AAPL,phandle", &obs->dart_mapper_phandle[obs->dart_mapper_count]);
+        obs->dart_mapper_sid[obs->dart_mapper_count] = sid;
+        obs->dart_mapper_count++;
+    }
+}
+
+static void read_irqs(const char *path, u32 *irqs, u32 *count)
+{
+    int node = adt_path_offset(adt, path);
+    u32 length = 0;
+    const u32 *value;
+
+    if (node < 0)
+        return;
+    value = adt_getprop(adt, node, "interrupts", &length);
+    if (!value || length % 4)
+        return;
+    *count = length / 4;
+    if (*count > HV_AUDIO_MAX_IRQS)
+        return; /* the plan refuses a count beyond the array */
+    for (u32 i = 0; i < *count; i++)
+        irqs[i] = value[i];
 }
 
 static u32 enabled_flags(void)
@@ -226,7 +355,7 @@ void hv_apple_audio_prepare_runtime(void)
     struct hv_apple_audio_plan plan;
     enum hv_apple_audio_failure failure;
     const char *target;
-    u32 flags = enabled_flags(), i, failed = 0;
+    u32 flags = enabled_flags(), i, failed = 0, skipped = 0, power_failed = 0;
 
     if (!flags)
         return;
@@ -244,6 +373,9 @@ void hv_apple_audio_prepare_runtime(void)
     for (i = 0; i < HV_AUDIO_MMIO_COUNT; i++)
         (void)read_reg(hv_apple_audio_mmio_paths[i], hv_apple_audio_mmio_reg_index[i], &obs.mmio_base[i],
                        &obs.mmio_size[i]);
+    read_dart_mappers(&obs);
+    read_irqs(hv_apple_audio_mmio_paths[2], obs.admac_irqs, &obs.admac_irq_count);
+    read_irqs(hv_apple_audio_mmio_paths[4], obs.codec_i2c_irqs, &obs.codec_i2c_irq_count);
 
     failure = hv_apple_audio_plan(&obs, flags, &plan);
     if (failure != HV_AUDIO_OK) {
@@ -252,19 +384,36 @@ void hv_apple_audio_prepare_runtime(void)
                obs.codec_fn_phandle, obs.codec_fn_pin);
         return;
     }
+    if (plan.platform_refused != HV_AUDIO_OK)
+        printf("HV: audio platform refused (failure=%u codec_fn=%u:%u/%u dart=%u/%u irqs=%u/%u) -> SDZ only\n",
+               plan.platform_refused, obs.codec_fn_valid, obs.codec_fn_phandle, obs.codec_fn_pin,
+               obs.admac_iommu_parent, obs.dart_mapper_count, obs.admac_irq_count, obs.codec_i2c_irq_count);
     for (i = 0; i < plan.count; i++) {
         const struct hv_apple_audio_action *a = &plan.act[i];
+        if (hv_apple_audio_action_blocked(a, power_failed)) {
+            /* Its block's power domain failed: no access to an unpowered block. */
+            failed |= 1u << i;
+            skipped |= 1u << i;
+            continue;
+        }
         switch (a->kind) {
         case HV_AUDIO_ACT_GPIO_OUT:
-            gpio_out(a->a, a->b, a->c != 0);
             if (a->b == HV_APPLE_AUDIO_SPEAKER_SDZ_AP_GPIO && a->a == obs.ap_gpio_base) {
+                u64 addr = a->a + a->b * 4;
+                sdz_word_before = read32(addr);
+                gpio_out(a->a, a->b, false);
+                sdz_word_after = read32(addr);
                 sdz_gpio_base = a->a;
                 sdz_guard_armed = true;
+            } else {
+                gpio_out(a->a, a->b, a->c != 0);
             }
             break;
         case HV_AUDIO_ACT_POWER:
-            if (pmgr_adt_power_enable(hv_apple_audio_power_paths[a->a]))
+            if (pmgr_adt_power_enable(hv_apple_audio_power_paths[a->a])) {
                 failed |= 1u << i;
+                power_failed |= 1u << a->a;
+            }
             break;
         case HV_AUDIO_ACT_MCA_MUXES:
             clk_set_mca_muxes();
@@ -278,7 +427,8 @@ void hv_apple_audio_prepare_runtime(void)
             if (r == 0)
                 dart_guard_armed = true;
             else
-                failed |= 1u << i; /* locked or timeout: driver will fail closed on LOCK */
+                failed |= 1u << i; /* locked (left as found, the plan continues; AppleAudio's dart.c
+                                    * refuses the device on CONFIG.LOCK) or invalidate timeout */
             break;
         }
         case HV_AUDIO_ACT_ROUTE:
@@ -290,9 +440,11 @@ void hv_apple_audio_prepare_runtime(void)
             break;
         }
     }
-    printf("HV: audio platform flags=%u actions=%u failed_mask=0x%x SDZ(pin %u)=%u\n", flags, plan.count, failed,
-           (u32)HV_APPLE_AUDIO_SPEAKER_SDZ_AP_GPIO,
-           sdz_guard_armed ? (read32(sdz_gpio_base + HV_APPLE_AUDIO_SPEAKER_SDZ_AP_GPIO * 4) & 1u) : 2u);
+    /* The SDZ pin word read back before and after the write (the register, not the pad). */
+    printf("HV: audio platform flags=%u actions=%u failed_mask=0x%x skipped_mask=0x%x refused=%u "
+           "SDZ(pin %u) word 0x%08x->0x%08x\n",
+           flags, plan.count, failed, skipped, plan.platform_refused, (u32)HV_APPLE_AUDIO_SPEAKER_SDZ_AP_GPIO,
+           sdz_word_before, sdz_word_after);
 }
 
 void hv_apple_audio_speaker_guard(void)

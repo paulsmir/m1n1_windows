@@ -122,7 +122,7 @@ static void test_platform_refusal_falls_back_to_sdz_only(void)
         {0, HV_AUDIO_FAIL_GPIO}, {1, HV_AUDIO_FAIL_CODEC_ADT}, {2, HV_AUDIO_FAIL_MMIO},
         {3, HV_AUDIO_FAIL_DART_ADT}, {4, HV_AUDIO_FAIL_DART_ADT}, {5, HV_AUDIO_FAIL_DART_ADT},
         {6, HV_AUDIO_FAIL_DART_ADT}, {7, HV_AUDIO_FAIL_AIC_ADT}, {8, HV_AUDIO_FAIL_AIC_ADT},
-        {9, HV_AUDIO_FAIL_AIC_ADT},
+        {9, HV_AUDIO_FAIL_AIC_ADT}, {10, HV_AUDIO_FAIL_DART_ADT},
     };
 
     for (c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
@@ -138,6 +138,7 @@ static void test_platform_refusal_falls_back_to_sdz_only(void)
         case 7: o.admac_irq_count = 0; break;                 /* missing list */
         case 8: o.codec_i2c_irqs[0] = 631; break;             /* other line */
         case 9: o.admac_irq_count = 9; break;                 /* count beyond the array: refuse */
+        case 10: o.dart_mapper_count = HV_AUDIO_MAX_DART_MAPPERS + 1; break; /* too many mappers */
         }
         CHECK(hv_apple_audio_plan(&o, flags, &p) == HV_AUDIO_OK);
         CHECK(p.platform_refused == cases[c].code);
