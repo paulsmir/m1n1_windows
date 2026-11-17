@@ -430,4 +430,12 @@ void hv_psci_off_hold(void) __attribute__((noreturn));
 #define HV_PSCI_OFF_HOLD_HOOK() do { } while (0)
 #endif
 
+/* Audio speaker guard before reset/off (APPLE_AUDIO_SDZ_GUARD / APPLE_AUDIO_PLATFORM). */
+#ifdef HV_APPLE_AUDIO_HOOKS
+void hv_apple_audio_speaker_guard(void);
+#define HV_APPLE_AUDIO_GUARD_HOOK() hv_apple_audio_speaker_guard()
+#else
+#define HV_APPLE_AUDIO_GUARD_HOOK() do { } while (0)
+#endif
+
 #endif //HV_PSCI_H

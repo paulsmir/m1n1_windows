@@ -25,6 +25,9 @@ void hv_agx_scanout_service_run_once(void);
 #if defined(HV_CAMERA_ISP) || defined(HV_CAMERA_ISP_DAPF)
 #include "hv_camera_isp.h"
 #endif
+#ifdef HV_APPLE_AUDIO_HOOKS
+#include "hv_apple_audio.h"
+#endif
 #include "hv_nvme_queue.h"
 #include "hv_vgic.h"
 #include "memory.h"
@@ -253,6 +256,10 @@ bool hv_init(void)
 #ifdef HV_SMC_IRQ_ROUTE
     /* Optional, non-fatal: forwards the SMC mailbox recv-not-empty line only. */
     (void)hv_smc_irq_route_prepare();
+#endif
+#ifdef HV_APPLE_AUDIO_HOOKS
+    /* Audio platform contract (APPLE_AUDIO_SDZ_GUARD / APPLE_AUDIO_PLATFORM). */
+    hv_apple_audio_prepare_runtime();
 #endif
 
     // Configure hypervisor defaults

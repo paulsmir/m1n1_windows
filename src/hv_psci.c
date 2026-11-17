@@ -1601,7 +1601,7 @@ int hv_psci_suspend_cpu(uint64_t power_state, uint64_t cpu_reentry_addr, uint64_
 // N/A
 //
 void hv_psci_reset_system(void) {
-   //
+   HV_APPLE_AUDIO_GUARD_HOOK(); /* speakers to hardware shutdown before reset */
    // RST-2B: bounded, so a host that stops draining USB cannot keep us from the reset.
    //
    iodev_console_flush_deadline(IODEV_RESET_FLUSH_USEC);
@@ -1620,7 +1620,7 @@ void hv_psci_reset_system(void) {
 // N/A
 //
 void hv_psci_turn_off_system(void) {
-   HV_PSCI_OFF_HOLD_HOOK(); // PSCI_OFF_HOLD: no return (hv_psci_off_hold.c)
+   HV_APPLE_AUDIO_GUARD_HOOK(); HV_PSCI_OFF_HOLD_HOOK(); // audio guard; PSCI_OFF_HOLD: no return
    // Same as flush_and_reboot(), with the reset-path flush bound (RST-2B).
    //
    iodev_console_flush_deadline(IODEV_RESET_FLUSH_USEC);

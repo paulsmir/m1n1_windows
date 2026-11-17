@@ -141,6 +141,22 @@ endif
 # HV_CAMERA_ISP: route the built-in camera's ISP and ISP-DART interrupts to
 # the guest (hv_camera_isp.c).  HV_CAMERA_ISP_DAPF: also program the ISP DART
 # address filter from the ADT, as kboot does for Linux.  Off by default.
+# Audio platform contract (public_windows docs/drivers/audio/DESIGN.md):
+# APPLE_AUDIO_SDZ_GUARD=1 holds the speaker amplifiers in hardware shutdown
+# (launch + PSCI reset/off); APPLE_AUDIO_PLATFORM=1 adds audio power domains,
+# MCA clock muxes, jack-codec reset release, MMIO passthrough and IRQ routes.
+# Integration: the object, the hv.c/hv_psci.c hooks and the two route-table
+# rows exist only with a flag, so the flags-off build is unchanged.
+ifeq ($(APPLE_AUDIO_SDZ_GUARD),1)
+CFG += HV_APPLE_AUDIO_SDZ_GUARD
+CFLAGS += -DHV_APPLE_AUDIO_HOOKS=1
+OBJECTS_APPLE_AUDIO := hv_apple_audio.o
+endif
+ifeq ($(APPLE_AUDIO_PLATFORM),1)
+CFG += HV_APPLE_AUDIO_PLATFORM
+CFLAGS += -DHV_APPLE_AUDIO_HOOKS=1 -DHV_IRQ_ROUTE_OWNER_AUDIO=2u
+OBJECTS_APPLE_AUDIO := hv_apple_audio.o
+endif
 ifeq ($(HV_CAMERA_ISP),1)
 CFG += HV_CAMERA_ISP
 CFLAGS += -DHV_CAMERA_ISP=1
@@ -492,7 +508,7 @@ OBJECTS := \
 	hv_launch_contract.o \
 	hv_launch_j313.o hv_launch_transport.o hv_pci_state.o hv_stage2_state.o hv_stage_role.o \
 	hv_launch_snapshot.o hv_launch_preflight.o hv_watchdog_snapshot.o \
-	$(DCP_OBJECTS) $(OBJECTS_PSCI_OFF_HOLD) $(OBJECTS_CAMERA_ISP) \
+	$(DCP_OBJECTS) $(OBJECTS_PSCI_OFF_HOLD) $(OBJECTS_CAMERA_ISP) $(OBJECTS_APPLE_AUDIO) \
 	$(MINILZLIB_OBJECTS) $(TINF_OBJECTS) $(DLMALLOC_OBJECTS) $(LIBFDT_OBJECTS) $(RUST_LIB)
 
 FP_OBJECTS := \

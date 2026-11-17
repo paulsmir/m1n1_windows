@@ -112,6 +112,7 @@ hv_psci_off_hold_contract_test
 hv_smc_irq_test
 hv_smc_irq_route_test
 hv_camera_isp_test
+hv_apple_audio_test
 "
 
 if [ "$#" -eq 0 ]; then
@@ -194,6 +195,10 @@ for name in "$@"; do
         hv_camera_isp_test)
             definitions="-DHV_IRQ_ROUTES_HOST_TEST -DHV_CAMERA_ISP_HOST_TEST"
             sources="$sources src/hv_irq_routes.c src/hv_camera_isp.c"
+            ;;
+        hv_apple_audio_test)
+            definitions="-DHV_APPLE_AUDIO_HOST_TEST"
+            sources="$sources src/hv_apple_audio.c"
             ;;
         apcie_ecam_policy_test)
             definitions="-DAPCIE_ECAM_POLICY_HOST_TEST"
