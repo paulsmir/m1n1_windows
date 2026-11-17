@@ -59,53 +59,75 @@ static u64 drops_bridge_ext, drops_absent;
 static u64 fn_absent_reads, fn_absent_writes;
 static bool fn_absent_reported;
 
-/* One config dword read by m1n1 itself at bring-up; an EL2 abort reads as all-ones. */
-static u32 ecam_probe_read32(u64 pa)
+/*
+ * Bring-up probe accessors (apcie_ecam_fn_set_probe).  The whole probe window runs with
+ * exc_guard = GUARD_SKIP|GUARD_SILENT and SError unmasked (DAIF.A clear, restored after):
+ * a synchronous abort skips the access, and an SError raised by a completion is taken
+ * inside the window (dsb + isb after every access) and counted, never later unguarded.
+ */
+static bool probe_read32(void *ctx, u64 off, u32 *val)
 {
+    u64 base = *(const u64 *)ctx;
+    int before = exc_count;
+    u32 v = read32(base + off);
     sysop("dsb sy");
-    exc_count = 0;
-    exc_guard = GUARD_SKIP | GUARD_SILENT;
-    u32 v = read32(pa);
+    sysop("isb");
+    if (exc_count != before)
+        return false;
+    *val = v;
+    return true;
+}
+
+static void probe_write32(void *ctx, u64 off, u32 val)
+{
+    u64 base = *(const u64 *)ctx;
+    write32(base + off, val);
     sysop("dsb sy");
-    exc_guard = GUARD_OFF;
-    return exc_count ? ~0u : v;
+    sysop("isb");
+}
+
+static void probe_delay_us(void *ctx, u32 us)
+{
+    (void)ctx;
+    udelay(us);
 }
 
 /*
  * Learn the functions of the device behind the port once, before guest entry: the chip is
  * still in its ROM state (the guest driver loads its firmware), so probing an absent
  * function here is the same harmless Unsupported Request the guest's own boot scan makes.
- * Config cycles to dev_bus need the root port's bus numbers; if they are not yet the
- * values the policy forces (primary 0, secondary = subordinate = dev_bus), they are set
- * for the probe and the original dword is written back, so the guest sees the reset value.
  */
 static void ecam_fn_set_probe(struct apcie_ecam_map *m)
 {
-    u64 rp = m->phys_ecam + ((u64)m->policy.root_dev << 15) + 0x18;
-    u32 busno = read32(rp);
-    u32 want = (busno & 0xff000000u) | (m->policy.dev_bus << 16) | (m->policy.dev_bus << 8);
-    bool set_bus = (busno & 0x00ffffffu) != (want & 0x00ffffffu);
-    if (set_bus)
-        write32(rp, want);
+    u64 base = m->phys_ecam;
+    const struct apcie_ecam_probe_io io = {&base, probe_read32, probe_write32, probe_delay_us};
+    struct apcie_ecam_probe_result r;
+    static const char *const outcome[] = {"learned", "NOT learned: no function 0 within 1 s",
+                                          "NOT learned: multi-function header, no other function",
+                                          "NOT learned: root port bus numbers unreadable"};
 
-    u64 dev = m->phys_ecam + ((u64)m->policy.dev_bus << 20);
-    u32 id0 = ecam_probe_read32(dev);
-    u32 hdr = (ecam_probe_read32(dev + 0x0c) >> 16) & 0xff;
-    u32 ids[7];
-    bool mf = (id0 & 0xffff) != 0xffff && (id0 & 0xffff) != 0 && (hdr & 0x80);
-    for (u32 fn = 1; fn < 8; fn++)
-        ids[fn - 1] = mf ? ecam_probe_read32(dev + ((u64)fn << 12)) : ~0u;
-    m->policy.fn_mask = apcie_ecam_fn_set_learn(id0, hdr, mf ? ids : NULL);
+    u64 daif = mrs(DAIF);
+    exc_count = 0;
+    exc_guard = GUARD_SKIP | GUARD_SILENT;
+    sysop("msr daifclr, 4");
+    sysop("isb");
+    apcie_ecam_fn_set_probe(&m->policy, &io, &r);
+    sysop("dsb sy");
+    sysop("isb");
+    exc_guard = GUARD_OFF;
+    msr(DAIF, daif);
+    sysop("isb");
 
-    if (set_bus)
-        write32(rp, busno);
-    printf("HV: APCIE ECAM function set %02x:00 mask 0x%02x (fn0 0x%08x hdr 0x%02x; fn1-7",
-           m->policy.dev_bus, m->policy.fn_mask, id0, hdr);
+    m->policy.fn_mask = r.mask;
+    printf("HV: APCIE ECAM function set %02x:00 mask 0x%02x %s (fn0 0x%08x hdr 0x%02x; fn1-7",
+           m->policy.dev_bus, r.mask, outcome[r.outcome], r.id0, r.hdr);
     for (u32 fn = 1; fn < 8; fn++)
-        printf(" 0x%08x", ids[fn - 1]);
-    printf("; root busno 0x%08x%s) %s\n", busno, set_bus ? " set for the probe, restored" : "",
-           m->policy.fn_mask ? "- other functions are answered by m1n1, never the chip"
-                             : "- NOT learned (no function 0): every function passes");
+        printf(" 0x%08x", r.ids[fn - 1]);
+    printf("; ready_polls %u fn_retries %u aborts %u exc %d; root busno 0x%08x%s) %s\n",
+           r.ready_polls, r.fn_retries, r.aborts, exc_count, r.busno,
+           r.busno_set ? " set for the probe, restored" : "",
+           r.mask ? "- other functions are answered by m1n1, never the chip"
+                  : "- every function passes (no filtering this boot)");
 }
 #endif
 
