@@ -78,6 +78,14 @@ typedef uint64_t u64;
 #define HV_TIPD_DATA_USB_DATA_ROLE (1U << 7) /* set: we are the USB device (UFP) */
 #define HV_TIPD_DATA_DP            (1U << 8)
 #define HV_TIPD_DATA_TBT           (1U << 16)
+/* DP alternate mode (tipd register model, CD321x variant; the external-display line's
+ * cold-plug rule reads exactly these): pin assignment letter index =
+ * (bits 11:10 << 1) | USB3 bit 5 -> E F C D A ? B ?; HPD as reflected by the HPM from the
+ * partner's DP Status/Attention messages. */
+#define HV_TIPD_DATA_DP_PIN_SHIFT  10
+#define HV_TIPD_DATA_DP_PIN_MASK   (3U << HV_TIPD_DATA_DP_PIN_SHIFT)
+#define HV_TIPD_DATA_DP_IRQ_HPD    (1U << 14)
+#define HV_TIPD_DATA_DP_HPD_LEVEL  (1U << 15)
 
 /* Asahi tipd uses a 500 ms debounce before acting on CD321x status changes. */
 #define HV_TYPEC_DEBOUNCE_MS 500
@@ -215,6 +223,9 @@ enum hv_typec_refusal hv_typec_check_guest_request(const struct hv_typec_port *p
 bool hv_typec_on_guest_request(struct hv_typec_port *port, enum hv_typec_phy_mode mode, bool host,
                                u64 now_ms, struct hv_typec_plan *plan);
 bool hv_typec_xhci_guest_visible(const struct hv_typec_port *port);
+/* DP pin assignment letter 'A'..'F' from DATA_STATUS; '?' without DP or for a reserved
+ * code.  Pins C and E: four DP lanes, USB 2.0 only; D: two DP lanes + USB SuperSpeed. */
+char hv_tipd_dp_pin(u32 data_status);
 const char *hv_typec_step_name(enum hv_typec_step step);
 const char *hv_typec_state_name(enum hv_typec_state state);
 

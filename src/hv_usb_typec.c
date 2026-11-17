@@ -282,6 +282,16 @@ void hv_typec_on_step_failed(struct hv_typec_port *port, struct hv_typec_plan *p
     port->phy_mode = HV_TYPEC_PHY_OFF;
 }
 
+char hv_tipd_dp_pin(u32 data_status)
+{
+    static const char pins[8] = {'E', 'F', 'C', 'D', 'A', '?', 'B', '?'};
+
+    if (!(data_status & HV_TIPD_DATA_DP))
+        return '?';
+    return pins[(((data_status & HV_TIPD_DATA_DP_PIN_MASK) >> HV_TIPD_DATA_DP_PIN_SHIFT) << 1) |
+                ((data_status & HV_TIPD_DATA_USB3) ? 1 : 0)];
+}
+
 bool hv_typec_xhci_guest_visible(const struct hv_typec_port *port)
 {
     return port && port->guest_owned && port->state == HV_TYPEC_HOST_UP;

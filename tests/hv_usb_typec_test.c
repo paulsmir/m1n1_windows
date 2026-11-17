@@ -380,8 +380,21 @@ static void names_cover_all_steps(void)
     assert(!strcmp(hv_typec_state_name(HV_TYPEC_PHY_ONLY), "phy-only"));
 }
 
+static void dp_pin_decoding(void)
+{
+    /* EXP2477 dock 0x8571 (pin D, HPD high), EXP2484 first reading 0x71 (no DP yet). */
+    assert(hv_tipd_dp_pin(0x8571) == 'D' && (0x8571 & HV_TIPD_DATA_DP_HPD_LEVEL));
+    assert(hv_tipd_dp_pin(0x71) == '?');
+    assert(hv_tipd_dp_pin(0x0101) == 'E' && hv_tipd_dp_pin(0x0121) == 'F');
+    assert(hv_tipd_dp_pin(0x0501) == 'C' && hv_tipd_dp_pin(0x0521) == 'D');
+    assert(hv_tipd_dp_pin(0x0901) == 'A' && hv_tipd_dp_pin(0x0d01) == 'B');
+    assert(hv_tipd_dp_pin(0x0921) == '?' && hv_tipd_dp_pin(0x0d21) == '?');
+    assert(HV_TIPD_DATA_DP_IRQ_HPD == 0x4000 && HV_TIPD_DATA_DP_PIN_MASK == 0xc00);
+}
+
 int main(void)
 {
+    dp_pin_decoding();
     cold_boot_with_hub_attaches_once();
     unplug_waits_for_guest_then_resets();
     replug_cycles_the_controller();
