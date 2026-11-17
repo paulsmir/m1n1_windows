@@ -17,6 +17,7 @@ asc_tx_gate_test
 boot_options_test
 apcie_ecam_policy_test
 apcie_bar_diag_test
+apcie_bar_bound_test
 apcie_dma_window_test
 hv_serror_policy_test
 pcie_shutdown_policy_test
@@ -157,6 +158,9 @@ for name in "$@"; do
             ;;
         apcie_bar_diag_test)
             sources="$sources src/apcie_bar_diag.c"
+            ;;
+        apcie_bar_bound_test)
+            sources="$sources src/apcie_bar_bound.c src/apcie_bar_diag.c"
             ;;
         apcie_ecam_policy_test)
             definitions="-DAPCIE_ECAM_POLICY_HOST_TEST"
