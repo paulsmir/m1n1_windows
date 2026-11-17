@@ -1620,7 +1620,7 @@ void hv_psci_reset_system(void) {
 // N/A
 //
 void hv_psci_turn_off_system(void) {
-   //
+   HV_PSCI_OFF_HOLD_HOOK(); // PSCI_OFF_HOLD: no return (hv_psci_off_hold.c)
    // Same as flush_and_reboot(), with the reset-path flush bound (RST-2B).
    //
    iodev_console_flush_deadline(IODEV_RESET_FLUSH_USEC);

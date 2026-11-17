@@ -94,6 +94,7 @@ rtkit_power_ack_contract_test
 rtkit_tracekit_contract_test
 uartproxy_event_test
 usb_dwc3_bulk_state_test
+hv_psci_off_hold_contract_test
 "
 
 if [ "$#" -eq 0 ]; then
@@ -102,6 +103,11 @@ if [ "$#" -eq 0 ]; then
 fi
 
 for name in "$@"; do
+    if [ "$name" = hv_psci_off_hold_contract_test ]; then
+        echo "  PYTEST  $name"
+        python3 tests/hv_psci_off_hold_contract_test.py
+        continue
+    fi
     if [ "$name" = dcp_iomfb_clock_anchor_contract_test ]; then
         echo "  PYTEST  $name"
         python3 tests/dcp_iomfb_clock_anchor_contract_test.py

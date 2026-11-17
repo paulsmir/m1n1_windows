@@ -419,4 +419,15 @@ static inline void write_sctlr(u64 val)
 #define T600X_P_CLUSTER_CORE_COUNT 4
 #define T602X_P_CLUSTER_CORE_COUNT 4
 
+/*
+ * PSCI_OFF_HOLD (make flag; power line decision D-OFF-BENCH "hold"): guest SYSTEM_OFF
+ * stops in the boot-mode proxy instead of the watchdog reset (hv_psci_off_hold.c).
+ */
+#ifdef HV_PSCI_OFF_HOLD
+void hv_psci_off_hold(void) __attribute__((noreturn));
+#define HV_PSCI_OFF_HOLD_HOOK() hv_psci_off_hold()
+#else
+#define HV_PSCI_OFF_HOLD_HOOK() do { } while (0)
+#endif
+
 #endif //HV_PSCI_H
