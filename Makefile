@@ -99,6 +99,17 @@ CFLAGS += -DPCIE_WLAN_DMA=1
 # ANS guard: refuse pcie_shutdown while ANS storage is live (wireless builds only, so the
 # default build stays bit-identical to the bench image)
 CFLAGS += -DPCIE_SHUTDOWN_ANS_GUARD=1
+# Forwarded-BAR-access diagnosis (EXP2579): in-flight slots, counters, bhl released around
+# the device access, stuck-access reports.  Default off: the build is bit-identical.
+ifeq ($(APCIE_BAR_DIAG),1)
+CFLAGS += -DAPCIE_BAR_DIAG=1
+OBJECTS_WLAN += apcie_bar_diag.o
+endif
+endif
+ifeq ($(APCIE_BAR_DIAG),1)
+ifneq ($(WIFI_PCIE_LINK),1)
+$(error APCIE_BAR_DIAG requires WIFI_PCIE_LINK=1)
+endif
 endif
 ifeq ($(HV_HIDE_PMU),1)
 CFG += HV_HIDE_PMU

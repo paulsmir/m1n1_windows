@@ -9,6 +9,9 @@
 #include "memory.h"
 #include "uart.h"
 #include "utils.h"
+#ifdef APCIE_BAR_DIAG
+#include "pcie_wlan.h"
+#endif
 
 #define EL0_STACK_SIZE 0x4000
 
@@ -256,6 +259,16 @@ void exc_sync(u64 *regs)
     u64 elr = in_gl ? mrs(SYS_IMP_APL_ELR_GL1) : (el3 ? mrs(ELR_EL3) : mrs(ELR_EL1));
 
     u32 iss = esr & 0xffffff;
+#ifdef APCIE_BAR_DIAG
+    /* A forwarded BAR access runs without bhl, so the global exc_guard may belong to
+     * another CPU: an exception on this CPU during its access is skipped silently and
+     * counted in its in-flight slot (hv_apcie_ecam.c). */
+    const enum exc_guard_t guard = hv_apcie_bar_diag_guard() ? (GUARD_SKIP | GUARD_SILENT)
+                                                             : exc_guard;
+#define EXC_GUARD guard
+#else
+#define EXC_GUARD exc_guard
+#endif
 
     if ((spsr & 0xf) == 0 && ((esr >> 26) & 0x3f) == 0x3c && iss == 0) {
         // brk 0
@@ -293,7 +306,7 @@ void exc_sync(u64 *regs)
                 msr(ELR_EL2, el1_ret);
                 return;
             case 0x10 ... 0x1f:
-                if (!(exc_guard & GUARD_SILENT))
+                if (!(EXC_GUARD & GUARD_SILENT))
                     printf("EL1 Exception: 0x%x\n", imm);
                 // Short-circuit the hypercall and handle the EL1 exception
                 el12 = 1;
@@ -317,20 +330,20 @@ void exc_sync(u64 *regs)
                 break;
         }
     } else {
-        if (!(exc_guard & GUARD_SILENT))
+        if (!(EXC_GUARD & GUARD_SILENT))
             printf("Exception: SYNC\n");
     }
 
     sysop("isb");
     sysop("dsb sy");
 
-    if (!(exc_guard & GUARD_SILENT))
+    if (!(EXC_GUARD & GUARD_SILENT))
         print_regs(regs, el12);
 
     u64 l2c_err_sts = mrs(SYS_IMP_APL_L2C_ERR_STS);
     msr(SYS_IMP_APL_L2C_ERR_STS, l2c_err_sts); // Clear the L2C_ERR flag bits
 
-    switch (exc_guard & GUARD_TYPE_MASK) {
+    switch (EXC_GUARD & GUARD_TYPE_MASK) {
         case GUARD_SKIP:
             elr += 4;
             break;
@@ -353,7 +366,7 @@ void exc_sync(u64 *regs)
 
     exc_count++;
 
-    if (!(exc_guard & GUARD_SILENT))
+    if (!(EXC_GUARD & GUARD_SILENT))
         printf("Recovering from exception (ELR=0x%lx)\n", elr);
     if (in_gl)
         msr(SYS_IMP_APL_ELR_GL1, elr);
@@ -365,6 +378,7 @@ void exc_sync(u64 *regs)
     sysop("isb");
     sysop("dsb sy");
 }
+#undef EXC_GUARD
 
 void exc_irq(u64 *regs)
 {
@@ -454,6 +468,13 @@ void exc_fiq(u64 *regs)
 
 void exc_serr(u64 *regs)
 {
+#ifdef APCIE_BAR_DIAG
+    const enum exc_guard_t guard = hv_apcie_bar_diag_guard() ? (GUARD_SKIP | GUARD_SILENT)
+                                                             : exc_guard;
+#define EXC_GUARD guard
+#else
+#define EXC_GUARD exc_guard
+#endif
     //
     // m1n1_windows special handling: since we're using m1n1 as a hypervisor to virtualize the GIC - on M1 or M2 based SoCs, we will
     // occasionally hit an errata where SErrors hit by the guest due to violating the GIC state machine will occasionally hit the host.
@@ -467,16 +488,16 @@ void exc_serr(u64 *regs)
     //
     // TODO: this handling - right now we're doing the "pray we don't have to implement this" strategy.
     //
-    if (!(exc_guard & GUARD_SILENT))
+    if (!(EXC_GUARD & GUARD_SILENT))
         printf("Exception: SError\n");
 
     sysop("dsb sy");
     sysop("isb");
 
-    if (!(exc_guard & GUARD_SILENT))
+    if (!(EXC_GUARD & GUARD_SILENT))
         print_regs(regs, 0);
 
-    if ((exc_guard & GUARD_TYPE_MASK) == GUARD_OFF) {
+    if ((EXC_GUARD & GUARD_TYPE_MASK) == GUARD_OFF) {
         printf("Unhandled exception, rebooting...\n");
         flush_and_reboot();
     }
@@ -486,3 +507,4 @@ void exc_serr(u64 *regs)
     sysop("dsb sy");
     sysop("isb");
 }
+#undef EXC_GUARD

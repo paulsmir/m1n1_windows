@@ -770,6 +770,9 @@ void hv_percpu_diag_tick(struct exc_info *ctx)
     if (cpu < 0 || cpu >= MAX_CPUS)
         return;
 
+#ifdef APCIE_BAR_DIAG
+    hv_apcie_bar_diag_watch();
+#endif
     struct hv_diag_cpu *d = &hv_diag[cpu];
     d->fiq_count++;
     d->sample_count++;

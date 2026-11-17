@@ -18,6 +18,11 @@ u64 pcie_wlan_linked_port_base(void);
 /* hv_apcie_ecam.c: guest ECAM filter for that port (P_HV_MAP_APCIE_ECAM). */
 bool hv_apcie_ecam_init(u64 guest_ipa, u64 phys_ecam, u32 root_dev, u32 dev_bus);
 u64 hv_apcie_ecam_stats(void);
+#ifdef APCIE_BAR_DIAG
+/* hv_apcie_ecam.c: forwarded-BAR-access diagnosis (build flag APCIE_BAR_DIAG). */
+void hv_apcie_bar_diag_watch(void);
+bool hv_apcie_bar_diag_guard(void);
+#endif
 bool hv_apcie_intx_init(u64 port_base, u32 port_irq, u32 vintid, u32 intx_mask);
 /* hv_apcie_dma.c (G3c): identity DART window + RID2SID + MPS clamp, then BME released. */
 struct apcie_ecam_policy;

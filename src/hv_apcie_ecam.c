@@ -156,6 +156,10 @@ static bool hv_apcie_ecam_hook(struct exc_info *ctx, u64 addr, u64 *val, bool wr
 #define PORT_INTMSKSET 0x108
 #define PORT_INTMSKCLR 0x10c
 
+#ifdef APCIE_BAR_DIAG
+static u64 bar_diag_port_base;
+#endif
+
 bool hv_apcie_intx_init(u64 port_base, u32 port_irq, u32 vintid, u32 intx_mask)
 {
     if (pcie_wlan_linked_port() < 0 || !intx_mask || (intx_mask & ~0xfu)) {
@@ -172,6 +176,9 @@ bool hv_apcie_intx_init(u64 port_base, u32 port_irq, u32 vintid, u32 intx_mask)
                hv_irq_route_from_vintid(vintid) != NULL);
         return false;
     }
+#ifdef APCIE_BAR_DIAG
+    bar_diag_port_base = port_base;
+#endif
     write32(port_base + PORT_INTMSKSET, 0xffffffff);
     write32(port_base + PORT_INTMSKCLR, intx_mask);
     printf("HV: APCIE INTx AIC %u -> vSPI %u level, INTx mask 0x%x (route=1)\n", port_irq, vintid,
@@ -221,6 +228,138 @@ static struct {
     u64 reads, writes;
 } bar_trap;
 
+#ifdef APCIE_BAR_DIAG
+/*
+ * APCIE_BAR_DIAG (EXP2579): a forwarded access that the device never completes holds its
+ * CPU in the load/store.  Nothing on this SoC lets another CPU abort that instruction:
+ * the port has a completion-timeout status bit (PORT_INTSTAT bit 23, Asahi pcie-apple)
+ * but no timeout value is programmed by Asahi or m1n1, and EXP2579 saw no SError.  So the
+ * access is not bounded; instead it is made observable and non-blocking for everyone else:
+ *  - an in-flight slot {cpu, IPA, PA, width, R/W, guest PC, CNTPCT} is published before
+ *    the access and cleared after it, with started/finished/faulted/late counters;
+ *  - bhl is released around the device access only, so the other vCPUs, the EL2 tick, the
+ *    USB proxy and the vUART keep running and any CPU's tick reports a stuck slot
+ *    (hv_apcie_bar_diag_watch, at 50 ms, 1 s, 5 s and 30 s, with the port's INTSTAT,
+ *    LINKSTS and outstanding-request registers);
+ *  - an EL2 exception during the access is attributed to this CPU's slot and skipped
+ *    (hv_apcie_bar_diag_guard), because the global exc_guard is only valid under bhl.
+ * Only the device access runs unlocked; the decision and the counters stay as before.
+ */
+#include "apcie_bar_diag.h"
+#include "smp.h"
+
+extern spinlock_t bhl;
+
+#define DIAG_PORT_INTSTAT     0x100 /* offsets: Asahi drivers/pci/controller/pcie-apple.c */
+#define DIAG_PORT_LINKSTS     0x208
+#define DIAG_PORT_OUTS_NPREQS 0x284
+#define DIAG_PORT_OUTS_CPLS   0x290
+
+static struct apcie_bar_diag bar_diag;
+static u64 bar_diag_unlocked, bar_diag_locked; /* updated under bhl */
+
+bool hv_apcie_bar_diag_guard(void)
+{
+    return apcie_bar_diag_exception(&bar_diag, smp_id());
+}
+
+static void bar_diag_access(u64 pa, u64 *val, bool write, int width)
+{
+    sysop("dsb sy");
+    if (write) {
+        switch (width) {
+            case 0: write8(pa, val[0]); break;
+            case 1: write16(pa, val[0]); break;
+            case 2: write32(pa, val[0]); break;
+            default: write64(pa, val[0]); break;
+        }
+    } else {
+        switch (width) {
+            case 0: val[0] = read8(pa); break;
+            case 1: val[0] = read16(pa); break;
+            case 2: val[0] = read32(pa); break;
+            default: val[0] = read64(pa); break;
+        }
+    }
+    /* Make a posted write's error (SError) land while the slot is still active. */
+    sysop("dsb sy");
+    sysop("isb");
+}
+
+static void bar_diag_print_slot(u32 cpu, const struct apcie_bar_slot *s, u64 age, const char *tag)
+{
+    printf("HV: APCIE BAR %s cpu=%u ipa=0x%lx phys=0x%lx %s w=%u pc=0x%lx age_us=%lu seq=%lu "
+           "exc=%u\n", tag, cpu, s->ipa, s->phys, s->write ? "W" : "R", 1u << s->width, s->elr,
+           ticks_to_usecs(age), s->seq, s->exceptions);
+}
+
+static void bar_diag_print_port(void)
+{
+    if (!bar_diag_port_base)
+        return;
+    /* Controller registers, not the link: printed after the slot line so a stalled read
+     * here cannot hide the slot. */
+    u32 intstat = read32(bar_diag_port_base + DIAG_PORT_INTSTAT);
+    printf("HV: APCIE port intstat=0x%x (cpl_timeout=%u cpl_abort=%u) linksts=0x%x "
+           "outs_npreqs=0x%x outs_cpls=0x%x\n",
+           intstat, (intstat >> 23) & 1, (intstat >> 21) & 1,
+           read32(bar_diag_port_base + DIAG_PORT_LINKSTS),
+           read32(bar_diag_port_base + DIAG_PORT_OUTS_NPREQS),
+           read32(bar_diag_port_base + DIAG_PORT_OUTS_CPLS));
+}
+
+/* Called under bhl from every CPU's EL2 tick (hv_percpu_diag_tick). */
+void hv_apcie_bar_diag_watch(void)
+{
+    if (!bar_trap.active)
+        return;
+    u64 now = mrs(CNTPCT_EL0), freq = mrs(CNTFRQ_EL0), age;
+    for (u32 cpu = 0; cpu < APCIE_BAR_DIAG_CPUS; cpu++) {
+        if (!apcie_bar_diag_report_due(&bar_diag, cpu, now, freq, &age))
+            continue;
+        bar_diag_print_slot(cpu, &bar_diag.slot[cpu], age, "access outstanding");
+        bar_diag_print_port();
+    }
+}
+
+static bool bar_diag_forward(struct exc_info *ctx, u64 ipa, u64 pa, u64 *val, bool write,
+                             int width)
+{
+    u32 cpu = smp_id();
+    bool faulted, late;
+
+    if (!write)
+        *val = ~0ULL; /* value of a read that faults (PCIe all-ones) */
+    if (!apcie_bar_diag_begin(&bar_diag, cpu, mrs(CNTPCT_EL0), ipa, pa, ctx->elr, width, write))
+        return hv_pa_rw(ctx, pa, val, write, width); /* no slot: old path, under bhl */
+    /* bhl is recursive: release it only at depth 1 (hv_exc_sync -> hv_handle_dabort ->
+     * hook).  Deeper nesting means a caller relies on it; then stay locked. */
+    bool unlocked = __atomic_load_n(&bhl.lock, __ATOMIC_RELAXED) == (s64)cpu && bhl.count == 1;
+    if (unlocked) {
+        bar_diag_unlocked++;
+        spin_unlock(&bhl);
+    } else {
+        bar_diag_locked++;
+    }
+    bar_diag_access(pa, val, write, width);
+    if (unlocked)
+        spin_lock(&bhl);
+    u64 ticks = apcie_bar_diag_end(&bar_diag, cpu, mrs(CNTPCT_EL0), &faulted, &late);
+    if (late || faulted) {
+        struct apcie_bar_slot s = bar_diag.slot[cpu];
+        bar_diag_print_slot(cpu, &s, ticks, faulted ? "access faulted" : "access completed late");
+        bar_diag_print_port();
+    }
+    if (faulted) {
+        /* Same contract as hv_pa_rw: an access that raised an exception is not handled. */
+        ctx->esr = hv_get_esr();
+        ctx->far = hv_get_far();
+        return false;
+    }
+    return true;
+}
+#endif
+
 static bool hv_apcie_bar_hook(struct exc_info *ctx, u64 addr, u64 *val, bool write, int width)
 {
     u64 off = addr - bar_trap.guest_ipa;
@@ -233,7 +372,11 @@ static bool hv_apcie_bar_hook(struct exc_info *ctx, u64 addr, u64 *val, bool wri
         bar_trap.writes++;
     else
         bar_trap.reads++;
+#ifdef APCIE_BAR_DIAG
+    return bar_diag_forward(ctx, addr, bar_trap.phys + off, val, write, width);
+#else
     return hv_pa_rw(ctx, bar_trap.phys + off, val, write, width);
+#endif
 }
 
 bool hv_apcie_bar_trap_init(u64 guest_ipa, u64 phys, u64 size)
@@ -247,6 +390,11 @@ bool hv_apcie_bar_trap_init(u64 guest_ipa, u64 phys, u64 size)
     bar_trap.phys = phys;
     bar_trap.size = size;
     bar_trap.active = true;
+#ifdef APCIE_BAR_DIAG
+    apcie_bar_diag_init(&bar_diag, mrs(CNTFRQ_EL0));
+    printf("HV: APCIE BAR diag on: in-flight slots, counters, bhl released around the device "
+           "access, stuck reports at 50 ms/1 s/5 s/30 s\n");
+#endif
     int r = hv_map_hook(guest_ipa, hv_apcie_bar_hook, size);
     printf("HV: APCIE BAR window trap-forwarded guest 0x%lx -> phys 0x%lx size 0x%lx (EL2 posted "
            "mapping, map_hook=%d)\n", guest_ipa, phys, size, r);
@@ -284,6 +432,25 @@ u64 hv_apcie_ecam_stats(void)
            drops_absent);
     if (bar_trap.active)
         printf("HV: APCIE BAR trap reads=%lu writes=%lu\n", bar_trap.reads, bar_trap.writes);
+#ifdef APCIE_BAR_DIAG
+    if (bar_trap.active) {
+        const struct apcie_bar_dir_stats *r = &bar_diag.dir[APCIE_BAR_READ];
+        const struct apcie_bar_dir_stats *w = &bar_diag.dir[APCIE_BAR_WRITE];
+        printf("HV: APCIE BAR diag R started=%lu finished=%lu faulted=%lu late=%lu max_us=%lu | "
+               "W started=%lu finished=%lu faulted=%lu late=%lu max_us=%lu | outstanding=%lu "
+               "unlocked=%lu locked=%lu\n",
+               r->started, r->finished, r->faulted, r->late, ticks_to_usecs(r->max_ticks),
+               w->started, w->finished, w->faulted, w->late, ticks_to_usecs(w->max_ticks),
+               apcie_bar_diag_outstanding(&bar_diag), bar_diag_unlocked, bar_diag_locked);
+        u64 now = mrs(CNTPCT_EL0);
+        for (u32 cpu = 0; cpu < APCIE_BAR_DIAG_CPUS; cpu++) {
+            const struct apcie_bar_slot *s = &bar_diag.slot[cpu];
+            if (s->active)
+                bar_diag_print_slot(cpu, s, now - s->start, "access outstanding");
+        }
+        bar_diag_print_port();
+    }
+#endif
     hv_apcie_dma_stats();
     return c->drops;
 }
