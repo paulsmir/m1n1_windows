@@ -106,6 +106,7 @@ enum hv_apple_audio_failure {
     HV_AUDIO_FAIL_CODEC_ADT = 6, /* codec reset function property missing/different */
     HV_AUDIO_FAIL_DART_ADT = 7,  /* ADMAC iommu-parent does not resolve to the contract DART stream */
     HV_AUDIO_FAIL_AIC_ADT = 8,   /* a routed AIC line is not in its node's live interrupts */
+    HV_AUDIO_FAIL_WDT = 9,       /* no SoC watchdog to bound the platform part: SDZ only */
 };
 
 #define HV_AUDIO_FLAG_SDZ_GUARD 0x1u

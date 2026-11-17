@@ -40,13 +40,18 @@ for pos in (arm, disarm):
 for call in ("gpio_out(", "pmgr_adt_power_enable(", "clk_set_mca_muxes(", "dart_stream_off(",
              "hv_map_hw(", "hv_irq_route_register(", "read32(", "write32("):
     for m in re.finditer(re.escape(call), body):
+        if body.startswith("read32(wdt_base", m.start()):
+            continue  # the watchdog's own registers (evidence lines), not an audio block
         assert arm < m.start() < disarm, (call, m.start(), arm, disarm)
 
-# Nothing after the disarm touches hardware: the summary line uses cached words only.
+# Nothing after the disarm touches an audio block: only the watchdog's own CTL is read back for
+# the disarm line; the summary line uses cached words.
 tail = body[disarm:]
-for call in ("read32(", "write32(", "gpio_out(", "dart_stream_off(", "pmgr_", "clk_", "hv_map_hw(",
+for call in ("write32(", "gpio_out(", "dart_stream_off(", "pmgr_", "clk_", "hv_map_hw(",
              "hv_irq_route_register("):
     assert call not in tail, call
+assert [m.start() for m in re.finditer(r"read32\(", tail)] == \
+       [m.start() for m in re.finditer(r"read32\(wdt_base \+ AUDIO_WDT_CTL\)", tail)], "tail reads"
 
 # Timeout: seconds * 24 MHz reference clock, within the u32 alarm, from a stated budget.
 m = re.search(r"#define HV_APPLE_AUDIO_WDT_SECONDS (\d+)U", src)
