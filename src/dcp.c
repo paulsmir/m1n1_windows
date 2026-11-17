@@ -190,13 +190,29 @@ static int dcp_iomfb_owner_platform(void *opaque, unsigned int callback_id,
         int chosen = adt_path_offset(adt, "/chosen");
         struct dcp_iomfb_clock_anchor anchor = {0};
         u64 utc_ms;
-        if (chosen < 0 ||
+        bool have_anchor =
+            chosen >= 0 &&
             ADT_GETPROP(adt, chosen, "m1n1-iomfb-utc-ms",
-                        &anchor.utc_ms) < 0 ||
+                        &anchor.utc_ms) >= 0 &&
             ADT_GETPROP(adt, chosen, "m1n1-iomfb-utc-cntpct",
-                        &anchor.counter) < 0 ||
+                        &anchor.counter) >= 0 &&
             ADT_GETPROP(adt, chosen, "m1n1-iomfb-utc-cntfrq",
-                        &anchor.frequency) < 0 ||
+                        &anchor.frequency) >= 0;
+#ifdef DCP_IOMFB_UTC_UPTIME_FALLBACK
+        /* Standalone boot: no chainload host wrote the UTC anchor.  Answer
+         * with the uptime clock (Linux without an RTC does the same). */
+        if (!have_anchor) {
+            static bool reported;
+            dcp_iomfb_clock_uptime_anchor(mrs(CNTFRQ_EL0), &anchor);
+            have_anchor = true;
+            if (!reported) {
+                reported = true;
+                printf("dcp-iomfb: D209 answered from the uptime clock (no host "
+                       "UTC anchor)\n");
+            }
+        }
+#endif
+        if (!have_anchor ||
             input_size != 0 || output_size != sizeof(utc_ms) ||
             !dcp_iomfb_clock_now(&anchor, mrs(CNTPCT_EL0),
                                  mrs(CNTFRQ_EL0), &utc_ms)) {

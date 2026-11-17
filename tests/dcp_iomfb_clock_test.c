@@ -25,6 +25,14 @@ int main(void)
     assert(!dcp_iomfb_clock_now(&anchor,
                                 anchor.counter + anchor.frequency,
                                 anchor.frequency, &utc));
+    /* Standalone (no host anchor): uptime clock, as Linux without an RTC
+     * answers D209 with ktime_get_real() counted from boot. */
+    struct dcp_iomfb_clock_anchor uptime;
+    dcp_iomfb_clock_uptime_anchor(24000000ULL, &uptime);
+    assert(uptime.utc_ms == 0 && uptime.counter == 0 &&
+           uptime.frequency == 24000000ULL);
+    assert(dcp_iomfb_clock_now(&uptime, 36000000ULL, 24000000ULL, &utc));
+    assert(utc == 1500ULL);
     puts("dcp_iomfb_clock_test: PASS");
     return 0;
 }
