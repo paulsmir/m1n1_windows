@@ -16,6 +16,7 @@ afk_tx_reservation_contract_test
 asc_tx_gate_test
 boot_options_test
 apcie_ecam_policy_test
+apcie_ecam_fn_set_test
 apcie_bar_diag_test
 apcie_bar_bound_test
 apcie_bar_fault_test
@@ -260,6 +261,10 @@ for name in "$@"; do
             ;;
         apcie_ecam_policy_test)
             definitions="-DAPCIE_ECAM_POLICY_HOST_TEST"
+            sources="$sources src/apcie_ecam_policy.c"
+            ;;
+        apcie_ecam_fn_set_test)
+            definitions="-DAPCIE_ECAM_POLICY_HOST_TEST -DAPCIE_ECAM_FN_SET=1"
             sources="$sources src/apcie_ecam_policy.c"
             ;;
         hv_serror_policy_test)

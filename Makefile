@@ -130,6 +130,12 @@ ifeq ($(APCIE_BAR_FAULT_FIXUP),1)
 CFLAGS += -DAPCIE_BAR_FAULT_FIXUP=1
 OBJECTS_WLAN += apcie_bar_fault.o
 endif
+# APCIE_ECAM_FN_SET: the guest reaches only the device functions m1n1 found at link
+# bring-up; config accesses to other functions of that device are answered by m1n1
+# (EXP2686/EXP2689: a UR at the running BCM4378 crashes its firmware).
+ifeq ($(APCIE_ECAM_FN_SET),1)
+CFLAGS += -DAPCIE_ECAM_FN_SET=1
+endif
 ifeq ($(APCIE_BAR_FAULT_SERROR),1)
 CFLAGS += -DAPCIE_BAR_FAULT_SERROR=1
 endif
@@ -147,6 +153,11 @@ endif
 ifeq ($(APCIE_BAR_FAULT_FIXUP),1)
 ifneq ($(WIFI_PCIE_LINK),1)
 $(error APCIE_BAR_FAULT_FIXUP requires WIFI_PCIE_LINK=1)
+endif
+endif
+ifeq ($(APCIE_ECAM_FN_SET),1)
+ifneq ($(WIFI_PCIE_LINK),1)
+$(error APCIE_ECAM_FN_SET requires WIFI_PCIE_LINK=1)
 endif
 endif
 ifeq ($(APCIE_BAR_FAULT_SERROR),1)

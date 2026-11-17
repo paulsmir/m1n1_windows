@@ -26,6 +26,14 @@ struct apcie_ecam_policy {
     bool mps_clamp;
     u32 mps_max_code;
     u32 devctl_reg[8];
+#ifdef APCIE_ECAM_FN_SET
+    /* Functions of device 0 on dev_bus that exist (bit n = function n), learned once by
+     * m1n1 at link bring-up before guest entry (apcie_ecam_fn_set_learn).  A config access
+     * to any other function of that device is answered by m1n1 (read all-ones, write
+     * dropped) and never reaches the chip: an Unsupported Request at a running BCM4378
+     * crashes its firmware (EXP2686/EXP2689).  0 = not learned: every function passes. */
+    u32 fn_mask;
+#endif
 };
 
 enum apcie_ecam_op {
@@ -56,6 +64,18 @@ u64 apcie_ecam_window_size(const struct apcie_ecam_policy *p);
  */
 struct apcie_ecam_decision apcie_ecam_decide(const struct apcie_ecam_policy *p, u64 off,
                                              bool write, int width, u64 val, u32 busno_cur);
+
+#ifdef APCIE_ECAM_FN_SET
+/*
+ * Function set from m1n1's own probe: fn0_id / fn0_hdr are dword 0 and the Header Type byte
+ * of function 0, ids[0..6] dword 0 of functions 1..7 (consulted only for a multi-function
+ * header; may be NULL).  A function exists when its vendor ID is neither 0xffff nor 0x0000.
+ * Returns 0 (not learned) when function 0 does not exist.
+ */
+u32 apcie_ecam_fn_set_learn(u32 fn0_id, u32 fn0_hdr, const u32 *ids);
+/* True when `off` addresses a function of device 0 on dev_bus outside a learned set. */
+bool apcie_ecam_fn_absent(const struct apcie_ecam_policy *p, u64 off);
+#endif
 
 void apcie_ecam_count(struct apcie_ecam_counters *c, const struct apcie_ecam_decision *d,
                       bool write);

@@ -71,6 +71,10 @@ struct apcie_ecam_decision apcie_ecam_decide(const struct apcie_ecam_policy *p, 
     }
 
     if (bus == p->dev_bus && dev == 0) {
+#ifdef APCIE_ECAM_FN_SET
+        if (p->fn_mask && !(p->fn_mask & (1u << fn)))
+            goto absent;
+#endif
         if (write && p->mask_bme && reg == CFG_COMMAND) {
             d.op = APCIE_ECAM_WRITE;
             d.value = val & ~(u64)CMD_BUS_MASTER;
@@ -93,3 +97,33 @@ absent:
     d.value = write ? val : ~(u64)0;
     return d;
 }
+
+#ifdef APCIE_ECAM_FN_SET
+static bool fn_exists(u32 id)
+{
+    u32 vendor = id & 0xffff;
+    return vendor != 0xffff && vendor != 0x0000;
+}
+
+u32 apcie_ecam_fn_set_learn(u32 fn0_id, u32 fn0_hdr, const u32 *ids)
+{
+    if (!fn_exists(fn0_id))
+        return 0;
+    u32 mask = 1;
+    if (!(fn0_hdr & 0x80) || !ids)
+        return mask;
+    for (u32 fn = 1; fn < 8; fn++)
+        if (fn_exists(ids[fn - 1]))
+            mask |= 1u << fn;
+    return mask;
+}
+
+bool apcie_ecam_fn_absent(const struct apcie_ecam_policy *p, u64 off)
+{
+    u32 bus = (u32)(off >> 20) & 0xff;
+    u32 dev = (u32)(off >> 15) & 0x1f;
+    u32 fn = (u32)(off >> 12) & 0x7;
+    return off < apcie_ecam_window_size(p) && bus == p->dev_bus && dev == 0 && p->fn_mask &&
+           !(p->fn_mask & (1u << fn));
+}
+#endif

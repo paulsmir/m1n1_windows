@@ -53,6 +53,62 @@ static u32 markers_printed;
 static u32 modified_logged;
 static u64 drops_bridge_ext, drops_absent;
 
+#ifdef APCIE_ECAM_FN_SET
+#include "exception.h"
+/* Config accesses to functions outside the learned set (never forwarded). */
+static u64 fn_absent_reads, fn_absent_writes;
+static bool fn_absent_reported;
+
+/* One config dword read by m1n1 itself at bring-up; an EL2 abort reads as all-ones. */
+static u32 ecam_probe_read32(u64 pa)
+{
+    sysop("dsb sy");
+    exc_count = 0;
+    exc_guard = GUARD_SKIP | GUARD_SILENT;
+    u32 v = read32(pa);
+    sysop("dsb sy");
+    exc_guard = GUARD_OFF;
+    return exc_count ? ~0u : v;
+}
+
+/*
+ * Learn the functions of the device behind the port once, before guest entry: the chip is
+ * still in its ROM state (the guest driver loads its firmware), so probing an absent
+ * function here is the same harmless Unsupported Request the guest's own boot scan makes.
+ * Config cycles to dev_bus need the root port's bus numbers; if they are not yet the
+ * values the policy forces (primary 0, secondary = subordinate = dev_bus), they are set
+ * for the probe and the original dword is written back, so the guest sees the reset value.
+ */
+static void ecam_fn_set_probe(struct apcie_ecam_map *m)
+{
+    u64 rp = m->phys_ecam + ((u64)m->policy.root_dev << 15) + 0x18;
+    u32 busno = read32(rp);
+    u32 want = (busno & 0xff000000u) | (m->policy.dev_bus << 16) | (m->policy.dev_bus << 8);
+    bool set_bus = (busno & 0x00ffffffu) != (want & 0x00ffffffu);
+    if (set_bus)
+        write32(rp, want);
+
+    u64 dev = m->phys_ecam + ((u64)m->policy.dev_bus << 20);
+    u32 id0 = ecam_probe_read32(dev);
+    u32 hdr = (ecam_probe_read32(dev + 0x0c) >> 16) & 0xff;
+    u32 ids[7];
+    bool mf = (id0 & 0xffff) != 0xffff && (id0 & 0xffff) != 0 && (hdr & 0x80);
+    for (u32 fn = 1; fn < 8; fn++)
+        ids[fn - 1] = mf ? ecam_probe_read32(dev + ((u64)fn << 12)) : ~0u;
+    m->policy.fn_mask = apcie_ecam_fn_set_learn(id0, hdr, mf ? ids : NULL);
+
+    if (set_bus)
+        write32(rp, busno);
+    printf("HV: APCIE ECAM function set %02x:00 mask 0x%02x (fn0 0x%08x hdr 0x%02x; fn1-7",
+           m->policy.dev_bus, m->policy.fn_mask, id0, hdr);
+    for (u32 fn = 1; fn < 8; fn++)
+        printf(" 0x%08x", ids[fn - 1]);
+    printf("; root busno 0x%08x%s) %s\n", busno, set_bus ? " set for the probe, restored" : "",
+           m->policy.fn_mask ? "- other functions are answered by m1n1, never the chip"
+                             : "- NOT learned (no function 0): every function passes");
+}
+#endif
+
 static struct apcie_ecam_map *map_for(u64 ipa)
 {
     for (int i = 0; i < APCIE_ECAM_MAPS; i++) {
@@ -97,6 +153,21 @@ static bool hv_apcie_ecam_hook(struct exc_info *ctx, u64 addr, u64 *val, bool wr
     struct apcie_ecam_decision d =
         apcie_ecam_decide(&m->policy, off, write, width, write ? *val : 0, busno_cur);
     apcie_ecam_count(&m->counters, &d, write);
+#ifdef APCIE_ECAM_FN_SET
+    if (apcie_ecam_fn_absent(&m->policy, off)) {
+        if (write)
+            fn_absent_writes++;
+        else
+            fn_absent_reads++;
+        if (!fn_absent_reported) {
+            fn_absent_reported = true;
+            printf("HV: APCIE ECAM absent function %02x:00.%x reg 0x%03lx %s w%d -> %s, not "
+                   "forwarded (function set 0x%02x; first such access)\n",
+                   m->policy.dev_bus, (u32)(off >> 12) & 7, off & 0xfff, write ? "W" : "R",
+                   1 << width, write ? "dropped" : "all-ones", m->policy.fn_mask);
+        }
+    }
+#endif
 
     if (write && d.op != APCIE_ECAM_PASS) {
         u32 bus = (u32)(off >> 20) & 0xff, dev = (u32)(off >> 15) & 0x1f;
@@ -206,6 +277,9 @@ bool hv_apcie_ecam_init(u64 guest_ipa, u64 phys_ecam, u32 root_dev, u32 dev_bus)
     m->policy.root_dev = root_dev;
     m->policy.dev_bus = dev_bus;
     m->policy.mask_bme = true;
+#ifdef APCIE_ECAM_FN_SET
+    ecam_fn_set_probe(m);
+#endif
     m->active = true;
     u64 size = apcie_ecam_window_size(&m->policy);
     int r = hv_map_hook(guest_ipa, hv_apcie_ecam_hook, size);
@@ -612,8 +686,14 @@ u64 hv_apcie_ecam_stats(void)
            "busno_clamps=%lu bme_masks=%lu mps_clamps=%lu bme_gate=%s\n",
            m->active, c->reads, c->writes, c->passes, c->ones, c->drops, c->busno_clamps,
            c->bme_masks, c->mps_clamps, m->policy.mask_bme ? "masked" : "open");
+#ifdef APCIE_ECAM_FN_SET
+    printf("HV: APCIE ECAM drop split bridge_ext=%lu absent=%lu absent_fn R=%lu W=%lu "
+           "fn_set=0x%02x\n", drops_bridge_ext, drops_absent, fn_absent_reads, fn_absent_writes,
+           m->policy.fn_mask);
+#else
     printf("HV: APCIE ECAM drop split bridge_ext=%lu absent=%lu\n", drops_bridge_ext,
            drops_absent);
+#endif
     if (bar_trap.active)
         printf("HV: APCIE BAR trap reads=%lu writes=%lu\n", bar_trap.reads, bar_trap.writes);
 #ifdef APCIE_BAR_FAULT_FIXUP
