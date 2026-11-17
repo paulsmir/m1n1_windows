@@ -129,6 +129,10 @@ endif
 
 ifeq ($(IOMFB_FULL_OWNER),1)
 CFG += DCP_IOMFB_FULL_OWNER
+# Standalone boots have no chainload host to write the D209 UTC anchor.
+ifeq ($(IOMFB_UTC_UPTIME),1)
+CFG += DCP_IOMFB_UTC_UPTIME_FALLBACK
+endif
 endif
 ifeq ($(EXP806_SCANOUT_PATTERN),1)
 ifneq ($(IOMFB_FULL_OWNER),1)

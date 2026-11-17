@@ -26,3 +26,11 @@ bool dcp_iomfb_clock_now(const struct dcp_iomfb_clock_anchor *anchor,
     *utc_ms = millis;
     return true;
 }
+
+void dcp_iomfb_clock_uptime_anchor(u64 frequency,
+                                   struct dcp_iomfb_clock_anchor *anchor)
+{
+    anchor->utc_ms = 0;
+    anchor->counter = 0;
+    anchor->frequency = frequency;
+}
