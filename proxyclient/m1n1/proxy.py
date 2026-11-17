@@ -1284,6 +1284,12 @@ class M1N1Proxy(Reloadable):
     def mcc_get_carveouts(self):
         return self.request(self.P_MCC_GET_CARVEOUTS)
 
+    def tbx_atcphy_set_mode(self, instance, mode, flipped):
+        return self.request(0x1400, instance, mode, flipped)
+
+    def tbx_atcphy_dp_link_rate(self, instance, mbps):
+        return self.request(0x1401, instance, mbps)
+
     def display_init(self):
         return self.request(self.P_DISPLAY_INIT)
     def display_configure(self, cfg):

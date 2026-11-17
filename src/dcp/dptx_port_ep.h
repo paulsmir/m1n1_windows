@@ -1,3 +1,6 @@
+/* TBX build-flag split: the integration version without TBX_DCPEXT,
+ * the TBX version with it (flags-off image identical to the base). */
+#if !defined(TBX_DCPEXT)
 // SPDX-License-Identifier: GPL-2.0-only OR MIT
 /* Copyright 2022 Sven Peter <sven@svenpeter.dev> */
 
@@ -61,3 +64,94 @@ int dcp_dptx_disconnect(dcp_dptx_if_t *dptx, u32 port);
 int dcp_dptx_hpd(dcp_dptx_if_t *dptx, u32 port, bool hpd);
 
 #endif
+#else /* TBX_DCPEXT */
+// SPDX-License-Identifier: GPL-2.0-only OR MIT
+/* Copyright 2022 Sven Peter <sven@svenpeter.dev> */
+
+#ifndef __APPLE_DCP_DPTX_PORT_EP_H__
+#define __APPLE_DCP_DPTX_PORT_EP_H__
+
+#include "../types.h"
+
+typedef struct dcp_dev dcp_dev_t;
+
+typedef struct dptx_phy dptx_phy_t;
+typedef struct afk_epic_ep afk_epic_ep_t;
+
+typedef struct dcp_dptx_if dcp_dptx_if_t;
+
+enum dptx_apcall {
+    DPTX_APCALL_ACTIVATE = 0,
+    DPTX_APCALL_DEACTIVATE = 1,
+    DPTX_APCALL_GET_MAX_DRIVE_SETTINGS = 2,
+    DPTX_APCALL_SET_DRIVE_SETTINGS = 3,
+    DPTX_APCALL_GET_DRIVE_SETTINGS = 4,
+    DPTX_APCALL_WILL_CHANGE_LINKG_CONFIG = 5,
+    DPTX_APCALL_DID_CHANGE_LINK_CONFIG = 6,
+    DPTX_APCALL_GET_MAX_LINK_RATE = 7,
+    DPTX_APCALL_GET_LINK_RATE = 8,
+    DPTX_APCALL_SET_LINK_RATE = 9,
+    DPTX_APCALL_GET_MAX_LANE_COUNT = 10,
+    DPTX_APCALL_GET_ACTIVE_LANE_COUNT = 11,
+    DPTX_APCALL_SET_ACTIVE_LANE_COUNT = 12,
+    DPTX_APCALL_GET_SUPPORTS_DOWN_SPREAD = 13,
+    DPTX_APCALL_GET_DOWN_SPREAD = 14,
+    DPTX_APCALL_SET_DOWN_SPREAD = 15,
+    DPTX_APCALL_GET_SUPPORTS_LANE_MAPPING = 16,
+    DPTX_APCALL_SET_LANE_MAP = 17,
+    DPTX_APCALL_GET_SUPPORTS_HPD = 18,
+    DPTX_APCALL_FORCE_HOTPLUG_DETECT = 19,
+    DPTX_APCALL_INACTIVE_SINK_DETECTED = 20,
+    DPTX_APCALL_SET_TILED_DISPLAY_HINTS = 21,
+    DPTX_APCALL_DEVICE_NOT_RESPONDING = 22,
+    DPTX_APCALL_DEVICE_BUSY_TIMEOUT = 23,
+    DPTX_APCALL_DEVICE_NOT_STARTED = 24,
+};
+
+#define DCPDPTX_REMOTE_PORT_CORE      GENMASK(3, 0)
+#define DCPDPTX_REMOTE_PORT_DFP       GENMASK(7, 4)
+#define DCPDPTX_REMOTE_PORT_DIE       GENMASK(11, 8)
+#define DCPDPTX_REMOTE_PORT_CONNECTED BIT(15)
+
+enum dptx_link_rate {
+    LINK_RATE_RBR = 0x06,
+    LINK_RATE_HBR = 0x0a,
+    LINK_RATE_HBR2 = 0x14,
+    LINK_RATE_HBR3 = 0x1e,
+};
+
+#define DCP_DPTX_CALL_LOG_LEN 64
+struct dcp_dptx_call_log_entry {
+    u32 idx; /* enum dptx_apcall */
+    u64 ticks;
+};
+/* Copies up to <max> logged AP calls; returns the total number of calls. */
+u32 dcp_dptx_call_log(const dcp_dptx_if_t *dptx, struct dcp_dptx_call_log_entry *out, u32 max);
+/* Same, starting at call number <first> (a later window of the log). */
+u32 dcp_dptx_call_log_from(const dcp_dptx_if_t *dptx, u32 first,
+                           struct dcp_dptx_call_log_entry *out, u32 max);
+/* The DPTX port endpoint, for callers that must keep it serviced while they
+ * wait for a command on another endpoint. */
+afk_epic_ep_t *dcp_dptx_epic(dcp_dptx_if_t *dptx);
+
+dcp_dptx_if_t *dcp_dptx_init(dcp_dev_t *dcp, u32 num_dptxports);
+int dcp_dptx_shutdown(dcp_dptx_if_t *dptx);
+
+int dcp_dptx_connect(dcp_dptx_if_t *dptx, dptx_phy_t *phy, u32 die, u32 port);
+/* Results of the last CONNECT (remote-port echo check) and REQUEST_DISPLAY,
+ * with the raw CONNECT reply words. */
+struct dcp_dptx_connect_info {
+    s32 connect_ret, request_ret;
+    u32 sent_target, resp_target, resp_unk;
+};
+/* Opt-in for one DPTX port endpoint: answer AP calls that arrive while a
+ * command (CONNECT, REQUEST_DISPLAY, SET_HPD) waits (afk_wait_policy.h). */
+void dcp_dptx_serve_calls_in_wait(dcp_dptx_if_t *dptx, bool on);
+u32 dcp_dptx_calls_served_in_wait(const dcp_dptx_if_t *dptx);
+int dcp_dptx_connect_status(dcp_dptx_if_t *dptx, u32 port, struct dcp_dptx_connect_info *out);
+int dcp_dptx_hpd(dcp_dptx_if_t *dptx, u32 port, bool hpd);
+int dcp_dptx_disconnect(dcp_dptx_if_t *dptx, u32 port);
+int dcp_dptx_hpd(dcp_dptx_if_t *dptx, u32 port, bool hpd);
+
+#endif
+#endif /* TBX_DCPEXT */

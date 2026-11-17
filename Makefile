@@ -509,6 +509,48 @@ OBJECTS := \
 	$(DCP_OBJECTS) $(OBJECTS_PSCI_OFF_HOLD) $(OBJECTS_CAMERA_ISP) $(OBJECTS_APPLE_AUDIO) \
 	$(MINILZLIB_OBJECTS) $(TINF_OBJECTS) $(DLMALLOC_OBJECTS) $(LIBFDT_OBJECTS) $(RUST_LIB)
 
+# TBX: Apple Type-C PHY import (Asahi atc.c, BSD-2-Clause) and its proxy
+# ops.  Off by default: the default image is unchanged.
+ifeq ($(TBX_ATCPHY),1)
+CFLAGS += -DTBX_ATCPHY=1
+OBJECTS += atc_tunables.o atcphy.o atcphy_adt.o tbx_atc_proxy.o
+endif
+
+# TBX: external display pipe (dcpext) bring-up, DPTX PHY backend on the ATC
+# PHY, display crossbar, AP calls answered in AFK waits.  Needs TBX_ATCPHY.
+ifeq ($(TBX_DCPEXT),1)
+ifneq ($(TBX_ATCPHY),1)
+$(error TBX_DCPEXT=1 needs TBX_ATCPHY=1)
+endif
+CFLAGS += -DTBX_DCPEXT=1
+OBJECTS += afk_wait_policy.o dcp/dptx_phy_atc.o dcp/dptx_phy_lpdptx.o tbx_dcpext.o dcp_ext.o display_ext.o \
+	tbx_dpxbar.o tbx_dpxbar_plan.o
+endif
+
+# TBX-S1f-b: boot-time cold plug of an external display on the dock port
+# (src/tbx_coldplug.c).  Off by default: the default image is unchanged.
+ifeq ($(TBX_COLDPLUG),1)
+ifneq ($(TBX_DCPEXT),1)
+$(error TBX_COLDPLUG=1 needs TBX_DCPEXT=1)
+endif
+CFLAGS += -DTBX_COLDPLUG=1
+OBJECTS += tbx_coldplug.o tbx_coldplug_plan.o
+endif
+
+# TBX-S1m: mirror the internal panel onto the cold-plugged external display
+# from the hypervisor's scanout tick (src/tbx_mirror.c).  Needs TBX_COLDPLUG.
+ifeq ($(TBX_MIRROR),1)
+ifneq ($(TBX_COLDPLUG),1)
+$(error TBX_MIRROR=1 needs TBX_COLDPLUG=1)
+endif
+CFLAGS += -DTBX_MIRROR=1
+OBJECTS += tbx_mirror.o tbx_mirror_plan.o
+# R3 fallback: no scaler, the panel placed 1:1 and centred
+ifeq ($(TBX_MIRROR_NOSCALE),1)
+CFLAGS += -DTBX_MIRROR_NOSCALE=1
+endif
+endif
+
 FP_OBJECTS := \
 	kboot_gpu.o \
 	math/expf.o \

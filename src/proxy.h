@@ -1,3 +1,6 @@
+/* TBX build-flag split: the integration version without TBX_DCPEXT,
+ * the TBX version with it (flags-off image identical to the base). */
+#if !defined(TBX_DCPEXT)
 /* SPDX-License-Identifier: MIT */
 
 #ifndef __PROXY_H__
@@ -227,3 +230,243 @@ typedef struct {
 int proxy_process(ProxyRequest *request, ProxyReply *reply);
 
 #endif
+#else /* TBX_DCPEXT */
+/* SPDX-License-Identifier: MIT */
+
+#ifndef __PROXY_H__
+#define __PROXY_H__
+
+#include "types.h"
+
+typedef enum {
+    P_NOP = 0x000, // System functions
+    P_EXIT,
+    P_CALL,
+    P_GET_BOOTARGS,
+    P_GET_BASE,
+    P_SET_BAUD,
+    P_UDELAY,
+    P_SET_EXC_GUARD,
+    P_GET_EXC_COUNT,
+    P_EL0_CALL,
+    P_EL1_CALL,
+    P_VECTOR,
+    P_GL1_CALL,
+    P_GL2_CALL,
+    P_GET_SIMD_STATE,
+    P_PUT_SIMD_STATE,
+    P_REBOOT,
+    P_SLEEP,
+    P_EL3_CALL,
+    P_GET_CHIPID,
+    P_GET_BOOT_COOKIE,
+
+    P_WRITE64 = 0x100, // Generic register functions
+    P_WRITE32,
+    P_WRITE16,
+    P_WRITE8,
+    P_READ64,
+    P_READ32,
+    P_READ16,
+    P_READ8,
+    P_SET64,
+    P_SET32,
+    P_SET16,
+    P_SET8,
+    P_CLEAR64,
+    P_CLEAR32,
+    P_CLEAR16,
+    P_CLEAR8,
+    P_MASK64,
+    P_MASK32,
+    P_MASK16,
+    P_MASK8,
+    P_WRITEREAD64,
+    P_WRITEREAD32,
+    P_WRITEREAD16,
+    P_WRITEREAD8,
+
+    P_MEMCPY64 = 0x200, // Memory block transfer functions
+    P_MEMCPY32,
+    P_MEMCPY16,
+    P_MEMCPY8,
+    P_MEMSET64,
+    P_MEMSET32,
+    P_MEMSET16,
+    P_MEMSET8,
+
+    P_IC_IALLUIS = 0x300, // Cache and memory ops
+    P_IC_IALLU,
+    P_IC_IVAU,
+    P_DC_IVAC,
+    P_DC_ISW,
+    P_DC_CSW,
+    P_DC_CISW,
+    P_DC_ZVA,
+    P_DC_CVAC,
+    P_DC_CVAU,
+    P_DC_CIVAC,
+    P_MMU_SHUTDOWN,
+    P_MMU_INIT,
+    P_MMU_DISABLE,
+    P_MMU_RESTORE,
+    P_MMU_INIT_SECONDARY,
+
+    P_XZDEC = 0x400, // Decompression and data processing ops
+    P_GZDEC,
+
+    P_SMP_START_SECONDARIES = 0x500, // SMP and system management ops
+    P_SMP_CALL,
+    P_SMP_CALL_SYNC,
+    P_SMP_WAIT,
+    P_SMP_SET_WFE_MODE,
+    P_SMP_IS_ALIVE,
+    P_SMP_STOP_SECONDARIES,
+    P_SMP_CALL_EL1,
+    P_SMP_CALL_EL1_SYNC,
+    P_SMP_CALL_EL0,
+    P_SMP_CALL_EL0_SYNC,
+
+    P_HEAPBLOCK_ALLOC = 0x600, // Heap and memory management ops
+    P_MALLOC,
+    P_MEMALIGN,
+    P_FREE,
+
+    P_KBOOT_BOOT = 0x700, // Kernel boot ops
+    P_KBOOT_SET_CHOSEN,
+    P_KBOOT_SET_INITRD,
+    P_KBOOT_PREPARE_DT,
+
+    P_PMGR_POWER_ENABLE = 0x800, // power/clock management ops
+    P_PMGR_POWER_DISABLE,
+    P_PMGR_ADT_POWER_ENABLE,
+    P_PMGR_ADT_POWER_DISABLE,
+    P_PMGR_RESET,
+
+    P_IODEV_SET_USAGE = 0x900,
+    P_IODEV_CAN_READ,
+    P_IODEV_CAN_WRITE,
+    P_IODEV_READ,
+    P_IODEV_WRITE,
+    P_IODEV_WHOAMI,
+    P_USB_IODEV_VUART_SETUP,
+
+    P_TUNABLES_APPLY_GLOBAL = 0xa00,
+    P_TUNABLES_APPLY_LOCAL,
+    P_TUNABLES_APPLY_LOCAL_ADDR,
+
+    P_DART_INIT = 0xb00,
+    P_DART_SHUTDOWN,
+    P_DART_MAP,
+    P_DART_UNMAP,
+
+    P_HV_INIT = 0xc00,
+    P_HV_MAP,
+    P_HV_START,
+    P_HV_TRANSLATE,
+    P_HV_PT_WALK,
+    P_HV_MAP_VUART,
+    P_HV_TRACE_IRQ,
+    P_HV_WDT_START,
+    P_HV_START_SECONDARY,
+    P_HV_SWITCH_CPU,
+    P_HV_SET_TIME_STEALING,
+    P_HV_PIN_CPU,
+    P_HV_WRITE_HCR,
+    P_HV_MAP_VIRTIO,
+    P_VIRTIO_PUT_BUFFER,
+    P_HV_EXIT_CPU,
+    P_HV_ADD_TIME,
+    P_HV_PSCI_SUSPEND_CPU,
+    P_HV_PSCI_TURN_OFF_CPU,
+    P_HV_PSCI_TURN_ON_CPU,
+    P_HV_PSCI_TURN_OFF_SYSTEM,
+    P_HV_PSCI_RESET_SYSTEM,
+    P_HV_PSCI_FEATURES,
+    P_HV_PSCI_MEM_PROTECT,
+    P_HV_PSCI_MEM_PROTECT_CHECK_RANGE,
+    P_HV_MAP_PCI,
+    P_HV_FB_STREAM_CONFIG = 0xc1a,
+    P_HV_DIAG_STATUS = 0xc1b,
+    P_HV_DIAG_SAMPLE = 0xc1c,
+    P_HV_LAUNCH_PUBLISH = 0xc1d,
+    P_HV_LAUNCH_CAPTURE = 0xc1e,
+    P_HV_MAP_AGX_POWER = 0xc1f,
+    P_HV_MAP_ANS_BROKER = 0xc20,
+    P_HV_ANS_WRITE_WINDOW = 0xc21,
+    P_HV_ANS_DIRECT = 0xc22,
+    /* 0xc20-0xc22 are the ANS line (P_HV_MAP_ANS_BROKER/ANS_WRITE_WINDOW/ANS_DIRECT). */
+    P_HV_MAP_CPPC = 0xc30,
+    P_HV_MAP_APCIE_ECAM = 0xc40,   /* WIFI_PCIE_LINK builds only */
+    P_HV_APCIE_ECAM_STATS = 0xc41, /* WIFI_PCIE_LINK builds only */
+    P_HV_APCIE_INTX = 0xc42,       /* WIFI_PCIE_LINK builds only */
+    P_HV_APCIE_DMA = 0xc43,        /* WIFI_PCIE_LINK builds only (G3c) */
+    P_HV_APCIE_BAR_TRAP = 0xc44,   /* WIFI_PCIE_LINK builds only (posted BAR writes) */
+    P_HV_SERROR_POLICY = 0xc45,    /* WIFI_PCIE_LINK builds only: 1 = inject virtual SError */
+    P_WLAN_PERST_FIRST = 0xc46,    /* WIFI_PCIE_LINK builds only: assert PERST# before the rail */
+
+    P_FB_INIT = 0xd00,
+    P_FB_SHUTDOWN,
+    P_FB_BLIT,
+    P_FB_UNBLIT,
+    P_FB_FILL,
+    P_FB_CLEAR,
+    P_FB_DISPLAY_LOGO,
+    P_FB_RESTORE_LOGO,
+    P_FB_IMPROVE_LOGO,
+
+    P_PCIE_INIT = 0xe00,
+    P_PCIE_SHUTDOWN,
+
+    P_NVME_INIT = 0xf00,
+    P_NVME_SHUTDOWN,
+    P_NVME_READ,
+    P_NVME_FLUSH,
+
+    P_MCC_GET_CARVEOUTS = 0x1000,
+
+    P_DISPLAY_INIT = 0x1100,
+    P_DISPLAY_CONFIGURE,
+    P_DISPLAY_SHUTDOWN,
+    P_DISPLAY_START_DCP,
+    P_DISPLAY_IS_EXTERNAL,
+    P_DISPLAY_PREPARE_GUEST_SURFACE,
+    P_DISPLAY_DIAG_OVERLAY, /* 0x1106, R13 two-slot DCP diagnostic */
+    /* 0x1107-0x110a are taken by branch gpu/hc0-cursor-diag. */
+    P_DISPLAY_INJECT_REFUSE_SWAPS = 0x110b, /* RQ-2 fault injection */
+    P_DISPLAY_INJECT_DROP_LATCHES = 0x110c, /* RQ-2 fault injection */
+    P_DISPLAY_SCANOUT_RECOVERY_STATUS = 0x110d, /* RQ-2 counters */
+
+    P_DAPF_INIT_ALL = 0x1200,
+    P_DAPF_INIT,
+
+    P_CPUFREQ_INIT = 0x1300,
+
+    /* 0x1400-0x14ff: external-display (TBX) proxy-only bring-up line. */
+    P_TBX_DCPEXT_SET_MODE = 0x1400,
+    P_TBX_DCPEXT_DP_LINK_RATE = 0x1401,
+    P_TBX_DCPEXT_CONNECT = 0x1402,
+    P_TBX_DPXBAR_ROUTE = 0x1403,
+    P_TBX_DCPEXT_FRAME = 0x1404,
+    P_TBX_DCPEXT_MODES = 0x1405,
+    P_TBX_COLDPLUG_RESULT = 0x1406, /* TBX_COLDPLUG=1 builds only */
+} ProxyOp;
+
+#define S_OK     0
+#define S_BADCMD -1
+
+typedef struct {
+    u64 opcode;
+    u64 args[6];
+} ProxyRequest;
+
+typedef struct {
+    u64 opcode;
+    s64 status;
+    u64 retval;
+} ProxyReply;
+
+int proxy_process(ProxyRequest *request, ProxyReply *reply);
+
+#endif
+#endif /* TBX_DCPEXT */
