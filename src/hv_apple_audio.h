@@ -30,7 +30,7 @@ enum hv_apple_audio_action_kind {
     HV_AUDIO_ACT_GPIO_OUT = 1, /* a = gpio block base, b = pin, c = value (0/1) */
     HV_AUDIO_ACT_POWER = 2,    /* a = index into hv_apple_audio_power_paths */
     HV_AUDIO_ACT_MCA_MUXES = 3,
-    HV_AUDIO_ACT_MAP = 4,      /* a = base, b = size (identity) */
+    /* 4 retired (EXP2668): the plan installs no stage-2 mapping; the launcher passes /arm-io through. */
     HV_AUDIO_ACT_ROUTE = 5,    /* a = AIC irq, b = guest vINTID */
     HV_AUDIO_ACT_DART_STREAM_OFF = 6, /* a = DART base, b = stream: TCR 0, TTBRs 0, TLB invalidate */
 };
