@@ -35,9 +35,25 @@ struct hv_irq_route {
 #else
 #define HV_IRQ_ROUTE_OWNER_APCIE_INTX  0u
 #endif
+/* Integration (integration/all-flags): each optional line owns its rows behind its own
+ * build flag, so with every flag off the capacity equals the Wi-Fi bench line's. */
+#ifdef HV_SMC_IRQ_ROUTE
+#define HV_IRQ_ROUTE_OWNER_SMC         1u /* hv_smc_irq.c, SMC mailbox recv-not-empty */
+#else
+#define HV_IRQ_ROUTE_OWNER_SMC         0u
+#endif
+#ifdef HV_CAMERA_ISP
+#define HV_IRQ_ROUTE_OWNER_CAMERA      2u /* hv_camera_isp.c, ISP + its DART */
+#else
+#define HV_IRQ_ROUTE_OWNER_CAMERA      0u
+#endif
+#ifndef HV_IRQ_ROUTE_OWNER_AUDIO        /* Makefile, APPLE_AUDIO_PLATFORM: hv_apple_audio.c */
+#define HV_IRQ_ROUTE_OWNER_AUDIO       0u
+#endif
 #define HV_IRQ_DYNAMIC_ROUTE_CAPACITY                                                      \
     (HV_IRQ_ROUTE_OWNER_AGX_G2 + HV_IRQ_ROUTE_OWNER_APPLE_INPUT + HV_IRQ_ROUTE_OWNER_ANS + \
-     HV_IRQ_ROUTE_OWNER_APCIE_INTX)
+     HV_IRQ_ROUTE_OWNER_APCIE_INTX + HV_IRQ_ROUTE_OWNER_SMC + HV_IRQ_ROUTE_OWNER_CAMERA +  \
+     HV_IRQ_ROUTE_OWNER_AUDIO)
 #define HV_IRQ_SYNTHETIC_NVME_VINTID 64u
 
 const struct hv_irq_route *hv_irq_route_from_hw(u32 hw_irq);

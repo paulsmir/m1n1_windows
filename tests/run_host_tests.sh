@@ -103,6 +103,8 @@ rtkit_tracekit_contract_test
 uartproxy_event_test
 usb_dwc3_bulk_state_test
 hv_psci_off_hold_contract_test
+hv_smc_irq_test
+hv_smc_irq_route_test
 "
 
 if [ "$#" -eq 0 ]; then
@@ -173,6 +175,14 @@ for name in "$@"; do
             ;;
         apcie_bar_bound_test)
             sources="$sources src/apcie_bar_bound.c src/apcie_bar_diag.c"
+            ;;
+        hv_smc_irq_test)
+            definitions="-DHV_IRQ_ROUTES_HOST_TEST -DHV_SMC_IRQ_HOST_TEST"
+            sources="$sources src/hv_irq_routes.c src/hv_smc_irq.c"
+            ;;
+        hv_smc_irq_route_test)
+            definitions="-DHV_IRQ_ROUTES_HOST_TEST -DHV_SMC_IRQ_HOST_TEST -DHV_SMC_IRQ_ROUTE=1"
+            sources="$sources src/hv_irq_routes.c src/hv_smc_irq.c"
             ;;
         apcie_ecam_policy_test)
             definitions="-DAPCIE_ECAM_POLICY_HOST_TEST"

@@ -18,6 +18,9 @@ void hv_agx_scanout_service_run_once(void);
 #include "hv_guest_cpu_state.h"
 #include "hv_apple_input.h"
 #include "hv_irq_routes.h"
+#ifdef HV_SMC_IRQ_ROUTE
+#include "hv_smc_irq.h"
+#endif
 #include "hv_nvme_queue.h"
 #include "hv_vgic.h"
 #include "memory.h"
@@ -229,6 +232,10 @@ bool hv_init(void)
         printf("HV: Apple input passthrough mapped, IRQ %u -> vINTID %u\n",
                (u32)HV_APPLE_INPUT_PHYSICAL_PARENT_IRQ,
                (u32)HV_APPLE_INPUT_GUEST_VINTID);
+#endif
+#ifdef HV_SMC_IRQ_ROUTE
+    /* Optional, non-fatal: forwards the SMC mailbox recv-not-empty line only. */
+    (void)hv_smc_irq_route_prepare();
 #endif
 
     // Configure hypervisor defaults
