@@ -674,6 +674,7 @@ class M1N1Proxy(Reloadable):
     P_WLAN_PERST_FIRST = 0xc46
     P_HV_APGPIO_FILTER = 0xc48
     P_HV_APGPIO_STATS = 0xc49
+    P_HV_SDZG_REPORT = 0xc4b
 
     P_FB_INIT = 0xd00
     P_FB_SHUTDOWN = 0xd01
@@ -1198,6 +1199,9 @@ class M1N1Proxy(Reloadable):
         return self.request(self.P_HV_APGPIO_FILTER, base, size, pin_count)
     def hv_apgpio_stats(self):
         return self.request(self.P_HV_APGPIO_STATS)
+    def hv_sdzg_report(self):
+        # APPLE_AUDIO_SDZ_RELEASE builds: print the speaker guard's tick-gap / quiesce line (B2).
+        return self.request(self.P_HV_SDZG_REPORT)
     def hv_launch_publish(self, descriptor):
         address = self.heap.malloc(len(descriptor))
         try:

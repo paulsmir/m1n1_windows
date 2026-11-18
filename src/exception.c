@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "exception.h"
+#include "hv_sdz_quiesce.h"
 #include "aic.h"
 #include "aic_regs.h"
 #include "cpu_regs.h"
@@ -337,6 +338,12 @@ void exc_sync(u64 *regs)
     sysop("isb");
     sysop("dsb sy");
 
+#ifdef HV_APPLE_AUDIO_SDZ_RELEASE
+    /* D-SDZ-1: an unguarded EL2 exception ends in flush_and_reboot below. */
+    if ((EXC_GUARD & GUARD_TYPE_MASK) == GUARD_OFF)
+        HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_EL2_FATAL, (esr >> 26) & 0x3f);
+#endif
+
     if (!(EXC_GUARD & GUARD_SILENT))
         print_regs(regs, el12);
 
@@ -488,6 +495,12 @@ void exc_serr(u64 *regs)
     //
     // TODO: this handling - right now we're doing the "pray we don't have to implement this" strategy.
     //
+#ifdef HV_APPLE_AUDIO_SDZ_RELEASE
+    /* D-SDZ-1: an unguarded EL2 SError ends in flush_and_reboot below. */
+    if ((EXC_GUARD & GUARD_TYPE_MASK) == GUARD_OFF)
+        HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_EL2_FATAL, 0x2f);
+#endif
+
     if (!(EXC_GUARD & GUARD_SILENT))
         printf("Exception: SError\n");
 

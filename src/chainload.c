@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "../build/build_cfg.h"
+#include "hv_sdz_quiesce.h"
 
 #include "chainload.h"
 #include "adt.h"
@@ -63,6 +64,7 @@ static void chainload_prepare_rvbars(const u64 addrs[MAX_CPUS], size_t count, u6
 
 int chainload_image(void *image, size_t size, char **vars, size_t var_cnt)
 {
+    HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_CHAINLOAD, 0); /* D-SDZ-1: EL2 is replaced */
     u64 new_base = (u64)_base;
     size_t image_and_vars = size;
     struct chainload_layout layout;

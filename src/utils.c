@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-
+#include "hv_sdz_quiesce.h" /* D-SDZ-1; kept off its own line: __LINE__ users below */
 #include <assert.h>
 #include <stdarg.h>
 
@@ -87,7 +87,7 @@ int debug_printf(const char *fmt, ...)
 }
 
 void __assert_fail(const char *assertion, const char *file, unsigned int line, const char *function)
-{
+{   HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_EL2_FATAL, 0xa5); /* D-SDZ-1: assert(), before the print */
     printf("Assertion failed: '%s' on %s:%d:%s\n", assertion, file, line, function);
     flush_and_reboot();
 }
@@ -127,7 +127,7 @@ bool timeout_expired(u64 timeout)
 }
 
 void flush_and_reboot(void)
-{
+{   HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_REBOOT, 0); /* D-SDZ-1 backstop (panic(), every caller) */
     iodev_console_flush();
     reboot();
 }

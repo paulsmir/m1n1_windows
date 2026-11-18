@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "proxy.h"
+#include "hv_sdz_quiesce.h"
 #include "proxy_boot_identity.h"
 #include "cpufreq.h"
 #include "dapf.h"
@@ -140,6 +141,7 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             put_simd_state((void *)request->args[0]);
             break;
         case P_REBOOT:
+            HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_REBOOT, 1);
             reboot();
             break;
         case P_SLEEP:
@@ -590,6 +592,13 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             break;
         case P_HV_APGPIO_STATS:
             reply->retval = hv_apgpio_filter_stats();
+            break;
+#endif
+#ifdef HV_APPLE_AUDIO_SDZ_RELEASE
+        case P_HV_SDZG_REPORT:
+            // D-SDZ-1 / B2: the guard's tick-gap figures and quiesce counts, no grant needed.
+            hv_apple_audio_guard_report();
+            reply->retval = 1;
             break;
 #endif
         case P_HV_LAUNCH_CAPTURE:

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "hv.h"
+#include "hv_sdz_quiesce.h"
 #include "hv_cppc.h"
 #include "mcc.h"
 #include "hv_usb_observe.h"
@@ -934,6 +935,7 @@ void hv_mark_guest_runtime_ready(void)
 void hv_maybe_exit(void)
 {
     if (hv_should_exit[smp_id()]) {
+        HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_EXIT_GUEST, 0);
         hv_exit_guest();
     }
 }
