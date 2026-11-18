@@ -72,8 +72,10 @@ void hv_sdzg_init(struct hv_sdzg *g, const struct hv_sdzg_facts *facts, u64 coun
     g->live.inhibited = true;
     g->counter_hz = counter_hz;
     g->state = HV_SDZG_LOW;
-    for (i = 0; i < HV_SDZG_LONG_GAP_SLOTS; i++)
+    for (i = 0; i < HV_SDZG_LONG_GAP_SLOTS; i++) {
         g->long_gap[i].first_offset = ~0ull;
+        g->long_gap[i].cover_reason = HV_SDZG_NO_COVER_REASON;
+    }
 }
 
 bool hv_sdzg_cpus_ok(u32 online, u32 cpu_count)
@@ -284,7 +286,7 @@ static enum hv_sdzg_effect renew(struct hv_sdzg *g, u32 lease, u64 now)
     return revoke(g, HV_SDZG_REASON_PROTOCOL);
 }
 
-static void clear_max(struct hv_sdzg *g)
+void hv_sdzg_clear_max(struct hv_sdzg *g)
 {
     u32 c;
 
@@ -299,7 +301,9 @@ static enum hv_sdzg_effect command(struct hv_sdzg *g, u64 value, u64 now)
     enum hv_sdzg_effect effect;
 
     g->last_seq = HV_SDZG_CTRL_SEQ(value);
-    if (value > 0xffffffffull || (value & HV_SDZG_CTRL_RESERVED) || op > HV_SDZG_CTRL_CLEAR_MAX) {
+    /* B6: sequence 0 is reserved (RESULT reads sequence 0 before any command). */
+    if (value > 0xffffffffull || (value & HV_SDZG_CTRL_RESERVED) || op > HV_SDZG_CTRL_CLEAR_MAX ||
+        HV_SDZG_CTRL_SEQ(value) == 0) {
         refuse(g, HV_SDZG_REFUSED_OPCODE);
         g->last_result = HV_SDZG_RESULT_BAD_OPCODE;
         return expire_if_due(g, now);
@@ -326,7 +330,7 @@ static enum hv_sdzg_effect command(struct hv_sdzg *g, u64 value, u64 now)
         return r != HV_SDZG_EFFECT_NONE ? r : effect;
     }
     default: /* CLEAR_MAX */
-        clear_max(g);
+        hv_sdzg_clear_max(g);
         g->last_result = HV_SDZG_RESULT_OK;
         return effect;
     }
@@ -399,12 +403,20 @@ u32 hv_sdzg_ticks_to_us(const struct hv_sdzg *g, u64 ticks)
     return sat(s * 1000000u + (ticks % g->counter_hz) * 1000000u / g->counter_hz);
 }
 
-/* Uncovered length of a gap from start to end, with the first quiesce at first (0 = none). */
-static u64 uncovered_len(const struct hv_sdzg *g, u64 start, u64 end, u64 first)
+/* Uncovered length of a gap from start to end: the part before the first covering quiesce
+ * (cover_at, 0 = none); B3. */
+static u64 uncovered_len(u64 start, u64 end, u64 cover_at)
 {
-    if (first && first >= start && first - start <= ms_ticks(g, HV_SDZG_COVER_MS))
-        return first - start;
+    if (cover_at && cover_at >= start && cover_at <= end)
+        return cover_at - start;
     return end - start;
+}
+
+bool hv_sdzg_covers_tick(u32 reason, u32 cpu, u32 tick_cpu)
+{
+    if (reason == HV_SDZG_QUIESCE_PROXY || hv_sdzg_quiesce_latches(reason))
+        return true;
+    return cpu == tick_cpu && (reason == HV_SDZG_QUIESCE_CPU_OFF || reason == HV_SDZG_QUIESCE_CONSOLE_FLUSH);
 }
 
 /* The open interval since the last tick call: its uncovered length so far. */
@@ -414,7 +426,7 @@ static u64 open_uncovered(const struct hv_sdzg *g, u64 now)
 
     if (!__atomic_load_n(&g->tick_seen, __ATOMIC_ACQUIRE) || now <= last)
         return 0;
-    return uncovered_len(g, last, now, __atomic_load_n(&g->gap_first_at, __ATOMIC_RELAXED));
+    return uncovered_len(last, now, __atomic_load_n(&g->gap_cover_at, __ATOMIC_RELAXED));
 }
 
 static bool read_reg(struct hv_sdzg *g, u64 offset, u64 now, u64 *out)
@@ -501,15 +513,28 @@ static bool read_reg(struct hv_sdzg *g, u64 offset, u64 now, u64 *out)
             v = hv_sdzg_ticks_to_us(g, __atomic_load_n(&g->poll[i].gap_max_covered, __ATOMIC_RELAXED));
         else if (in_range(offset, HV_SDZG_REG_DENY(0), HV_SDZG_DENY_SLOTS, 4, &i))
             v = g->deny[i];
-        else if (in_range(offset, HV_SDZG_REG_LONG_GAP(0), HV_SDZG_LONG_GAP_SLOTS * 3u, 4, &i)) {
-            const struct hv_sdzg_long_gap *e = &g->long_gap[i / 3u];
-            if (i % 3u == 0)
+        else if (in_range(offset, HV_SDZG_REG_LONG_GAP(0), HV_SDZG_LONG_GAP_SLOTS * HV_SDZG_LONG_GAP_WORDS, 4, &i)) {
+            const struct hv_sdzg_long_gap *e = &g->long_gap[i / HV_SDZG_LONG_GAP_WORDS];
+            switch (i % HV_SDZG_LONG_GAP_WORDS) {
+            case 0:
                 v = hv_sdzg_ticks_to_us(g, e->duration);
-            else if (i % 3u == 1)
+                break;
+            case 1:
                 v = (e->reasons & 0xffffu) | ((u64)(e->quiesces > 0x7fffu ? 0x7fffu : e->quiesces) << 16);
-            else
+                break;
+            case 2:
                 v = e->first_offset == ~0ull ? HV_SDZG_NO_QUIESCE_OFFSET : hv_sdzg_ticks_to_us(g, e->first_offset);
-        } else
+                break;
+            case 3:
+                v = hv_sdzg_ticks_to_us(g, e->uncovered);
+                break;
+            default:
+                v = e->cover_reason & 0xffu;
+                break;
+            }
+        } else if (in_range(offset, HV_SDZG_REG_COVERED_GAP_MAX_US(0), HV_SDZG_QUIESCE_COUNT, 4, &i))
+            v = hv_sdzg_ticks_to_us(g, __atomic_load_n(&g->covered_max_by_reason[i], __ATOMIC_RELAXED));
+        else
             return false;
         break;
     }
@@ -609,18 +634,23 @@ enum hv_sdzg_effect hv_sdzg_reset(struct hv_sdzg *g)
 }
 
 /* Single writer (the tick CPU); the page reads these racily, which is fine for a receipt. */
-void hv_sdzg_tick_gap(struct hv_sdzg *g, u64 now, u32 reasons, u32 quiesces, u64 first_at)
+void hv_sdzg_tick_gap(struct hv_sdzg *g, u64 now, u32 reasons, u32 quiesces, u64 first_at, u64 cover_at,
+                      u32 cover_reason)
 {
     if (g->tick_seen && now > g->tick_last) {
-        u64 start = g->tick_last, gap = now - start, unc = uncovered_len(g, start, now, first_at);
+        u64 start = g->tick_last, gap = now - start, unc = uncovered_len(start, now, cover_at);
         u64 lng = ms_ticks(g, HV_SDZG_TICK_GAP_LONG_MS);
+        bool covered = unc < gap;
 
         store_max(&g->tick_gap_max, unc);
         store_max(&g->tick_gap_max_read, unc);
         if (unc > lng)
             inc_atomic(&g->tick_gaps_long);
-        if (unc < gap) {
+        if (covered) {
+            /* a covered gap still records its full length, per covering reason (B3) */
             store_max(&g->tick_gap_max_covered, gap);
+            if (cover_reason < HV_SDZG_QUIESCE_COUNT)
+                store_max(&g->covered_max_by_reason[cover_reason], gap);
             if (gap > lng)
                 inc_atomic(&g->tick_gaps_long_covered);
         }
@@ -630,6 +660,8 @@ void hv_sdzg_tick_gap(struct hv_sdzg *g, u64 now, u32 reasons, u32 quiesces, u64
             e->reasons = reasons;
             e->quiesces = quiesces;
             e->first_offset = first_at && first_at >= start ? first_at - start : ~0ull;
+            e->uncovered = unc;
+            e->cover_reason = covered && cover_reason < HV_SDZG_QUIESCE_COUNT ? cover_reason : HV_SDZG_NO_COVER_REASON;
             inc_atomic(&g->long_gaps_seen);
         }
     }
@@ -723,7 +755,7 @@ static void rt_refresh_live(struct hv_sdzg_rt *rt, u64 now)
     l->alive = tick && (now < tick || now - tick <= ms_ticks(&rt->g, HV_SDZG_ALIVE_MS));
     l->cpus_online = o->guest_cpus_online ? o->guest_cpus_online(o->ctx) : 0;
     /* filter_deny: evaluated only at a RELEASE request (hv_sdzg_rt_access), see there. */
-    l->amp_bus_ok = o->amp_bus_refused ? !o->amp_bus_refused(o->ctx) : false;
+    /* amp_bus_ok: evaluated only at a RELEASE request (hv_sdzg_rt_access), like the filter (B5). */
     /* A11: counted from the last moment the pin was actually high; a later stamp is not ok. */
     l->low_ok = !high_end || (now >= high_end && now - high_end >= ms_ticks(&rt->g, HV_SDZG_MIN_LOW_MS));
     if (__atomic_load_n(&rt->latched, __ATOMIC_SEQ_CST))
@@ -847,8 +879,10 @@ bool hv_sdzg_rt_access(struct hv_sdzg_rt *rt, u32 cpu, bool write, u64 offset, i
      * false without the big lock, so the tick, quiesce, poll and RENEW never call it; RENEW keeps the value
      * judged at its RELEASE (the filter mode is fixed at launch).  FACTS bit 5 shows the last judged value. */
     if (write && offset == HV_SDZG_REG_CTRL && !(*value >> 32) &&
-        HV_SDZG_CTRL_OP(*value) == HV_SDZG_CTRL_RELEASE)
+        HV_SDZG_CTRL_OP(*value) == HV_SDZG_CTRL_RELEASE) {
         rt->g.live.filter_deny = rt->ops->filter_deny_active ? rt->ops->filter_deny_active(rt->ops->ctx) : false;
+        rt->g.live.amp_bus_ok = rt->ops->amp_bus_refused ? !rt->ops->amp_bus_refused(rt->ops->ctx) : false;
+    }
     if (write)
         hv_sdzg_rt_apply(rt, hv_sdzg_write(&rt->g, offset, width, *value, now));
     else
@@ -886,10 +920,16 @@ void hv_sdzg_rt_tick(struct hv_sdzg_rt *rt, u32 cpu)
     if (!rt->ops)
         return;
     now = rt_now(rt);
+    __atomic_store_n(&rt->g.tick_cpu, cpu, __ATOMIC_RELAXED); /* B3: the CPU whose stall a gap is */
     /* Receipt: every call closes the gap since the previous call, with the quiesces inside it. */
-    hv_sdzg_tick_gap(&rt->g, now, __atomic_exchange_n(&rt->g.gap_reasons, 0u, __ATOMIC_SEQ_CST),
-                     __atomic_exchange_n(&rt->g.gap_quiesces, 0u, __ATOMIC_SEQ_CST),
-                     __atomic_exchange_n(&rt->g.gap_first_at, 0ull, __ATOMIC_SEQ_CST));
+    {
+        u32 reasons = __atomic_exchange_n(&rt->g.gap_reasons, 0u, __ATOMIC_SEQ_CST);
+        u32 quiesces = __atomic_exchange_n(&rt->g.gap_quiesces, 0u, __ATOMIC_SEQ_CST);
+        u64 first = __atomic_exchange_n(&rt->g.gap_first_at, 0ull, __ATOMIC_SEQ_CST);
+        u64 cover = __atomic_exchange_n(&rt->g.gap_cover_at, 0ull, __ATOMIC_SEQ_CST);
+        u32 cover_reason = __atomic_load_n(&rt->g.gap_cover_reason, __ATOMIC_SEQ_CST);
+        hv_sdzg_tick_gap(&rt->g, now, reasons, quiesces, first, cover, cover_reason);
+    }
     due_pin = now >= rt->next_pin_check;
     due_measure = rt->g.facts.platform_ok && now >= rt->next_measure;
     inhibited = __atomic_load_n(&rt->seq, __ATOMIC_SEQ_CST) != __atomic_load_n(&rt->tick_seq, __ATOMIC_SEQ_CST);
@@ -921,6 +961,10 @@ void hv_sdzg_rt_tick(struct hv_sdzg_rt *rt, u32 cpu)
     }
     __atomic_store_n(&rt->tick_seq, seq, __ATOMIC_SEQ_CST);
     __atomic_store_n(&rt->tick_exec_at, max64(now, 1u), __ATOMIC_SEQ_CST); /* D2 */
+    /* B3: an executed tick ends an open host session (the tick needs the big lock the session
+     * holds). */
+    if (__atomic_load_n(&rt->g.sess_start, __ATOMIC_SEQ_CST) && !__atomic_load_n(&rt->g.sess_end, __ATOMIC_SEQ_CST))
+        __atomic_store_n(&rt->g.sess_end, max64(now, 1u), __ATOMIC_SEQ_CST);
     hv_sdzg_rt_apply(rt, hv_sdzg_tick(&rt->g, now, &read_link));
     if (read_link && rt->ops->read_link) {
         u32 link = 0;
@@ -952,6 +996,14 @@ void hv_sdzg_rt_tick(struct hv_sdzg_rt *rt, u32 cpu)
     hv_sdzg_rt_leave(rt);
 }
 
+/* Length of [a0, a1] ∩ [b0, b1] (0 if empty). */
+static u64 overlap(u64 a0, u64 a1, u64 b0, u64 b1)
+{
+    u64 lo = max64(a0, b0), hi = a1 < b1 ? a1 : b1;
+
+    return hi > lo ? hi - lo : 0;
+}
+
 void hv_sdzg_rt_poll(struct hv_sdzg_rt *rt, u32 cpu)
 {
     const struct hv_sdzg_pin_ops *ops = rt->ops;
@@ -962,21 +1014,25 @@ void hv_sdzg_rt_poll(struct hv_sdzg_rt *rt, u32 cpu)
     now = ops->now(ops->ctx);
     if (cpu < HV_SDZG_MAX_CPUS) {
         struct hv_sdzg_poll_rec *p = &rt->g.poll[cpu];
-        u64 last = p->last;
-        u32 epoch = __atomic_load_n(&rt->g.proxy_epoch, __ATOMIC_RELAXED);
+        u64 last = p->last, off = __atomic_load_n(&p->off_at, __ATOMIC_RELAXED);
         if (last && now > last) {
-            /* A5: a gap in which this CPU quiesced (CPU_OFF, its own proxy entry) or the host held
-             * a session (any PROXY) is counted apart. */
-            if (__atomic_load_n(&p->own_quiesce, __ATOMIC_RELAXED) || epoch != p->proxy_epoch) {
-                store_max(&p->gap_max_covered, now - last);
-            } else {
-                store_max(&p->gap_max, now - last);
-                store_max(&p->gap_max_read, now - last);
-            }
+            /* B3: the part of the gap inside a host session or after this CPU left the guest is
+             * covered; the rest is uncovered.  Only the latest session is considered (a gap that
+             * spans two sessions reads more uncovered, the safe direction). */
+            u64 s0 = __atomic_load_n(&rt->g.sess_start, __ATOMIC_SEQ_CST);
+            u64 s1 = __atomic_load_n(&rt->g.sess_end, __ATOMIC_SEQ_CST);
+            u64 a0 = max64(last, s0), a1 = s1 && s1 < now ? s1 : now, b0 = max64(last, off);
+            u64 in_sess = s0 && a1 > a0 ? a1 - a0 : 0;
+            u64 in_off = off && now > b0 ? now - b0 : 0;
+            u64 covered = in_sess + in_off - (in_sess && in_off ? overlap(a0, a1, b0, now) : 0);
+            u64 gap = now - last, unc = covered < gap ? gap - covered : 0;
+            if (covered)
+                store_max(&p->gap_max_covered, gap);
+            store_max(&p->gap_max, unc);
+            store_max(&p->gap_max_read, unc);
         }
-        if (__atomic_load_n(&p->own_quiesce, __ATOMIC_RELAXED))
-            __atomic_store_n(&p->own_quiesce, 0u, __ATOMIC_RELAXED);
-        p->proxy_epoch = epoch;
+        if (off)
+            __atomic_store_n(&p->off_at, 0ull, __ATOMIC_RELAXED);
         __atomic_store_n(&p->last, max64(now, 1u), __ATOMIC_RELAXED);
     }
     word = __atomic_load_n(&rt->word, __ATOMIC_ACQUIRE);
@@ -990,6 +1046,13 @@ void hv_sdzg_rt_poll(struct hv_sdzg_rt *rt, u32 cpu)
     hv_sdzg_rt_quiesce(rt, cpu, HV_SDZG_QUIESCE_EXPIRY, 0);
 }
 
+void hv_sdzg_rt_cpu_leaving(struct hv_sdzg_rt *rt, u32 cpu)
+{
+    if (!rt->ops || cpu >= HV_SDZG_MAX_CPUS)
+        return;
+    __atomic_store_n(&rt->g.poll[cpu].off_at, rt->ops->now ? max64(rt_now(rt), 1u) : 1u, __ATOMIC_RELAXED);
+}
+
 static bool add_capped(u32 *slot, u32 cap)
 {
     u32 v = __atomic_load_n(slot, __ATOMIC_RELAXED);
@@ -1000,41 +1063,64 @@ static bool add_capped(u32 *slot, u32 cap)
     return false;
 }
 
-void hv_sdzg_rt_quiesce(struct hv_sdzg_rt *rt, u32 cpu, u32 reason, u32 detail)
+/* Latch and publish a quiesce (pending count, D1 inhibit through the sequence); no pin, no lock. */
+static void rt_publish(struct hv_sdzg_rt *rt, u32 reason, u32 detail)
 {
-    struct hv_sdzg_poll_rec *own;
-
-    if (!rt->ops)
-        return; /* not prepared (possibly MMU off): no atomics */
-    own = cpu < HV_SDZG_MAX_CPUS ? &rt->g.poll[cpu] : 0;
-    if (own) {
-        if (own->nest) { /* re-entry on this CPU, e.g. a fault in the pin access: the outer call writes */
-            own->nested++;
-            return;
-        }
-        own->nest = 1;
-        __atomic_store_n(&own->own_quiesce, 1u, __ATOMIC_RELAXED);
-    }
-    if (reason >= HV_SDZG_QUIESCE_COUNT)
-        reason = HV_SDZG_QUIESCE_OTHER;
     if (hv_sdzg_quiesce_latches(reason))
         __atomic_store_n(&rt->latched, 1u, __ATOMIC_SEQ_CST); /* A6: decided here, from the reason */
-    if (reason == HV_SDZG_QUIESCE_PROXY)
-        __atomic_add_fetch(&rt->g.proxy_epoch, 1u, __ATOMIC_RELAXED);
     __atomic_store_n(&rt->pending_detail[reason], detail, __ATOMIC_RELAXED);
     __atomic_store_n(&rt->last_reason, reason, __ATOMIC_RELAXED);
     if (!add_capped(&rt->pending[reason], HV_SDZG_PENDING_MAX))
-        inc_atomic(&rt->pending_dropped);
+        inc_atomic(&rt->pending_dropped); /* coalesced: the rest of the quiesce still runs */
     __atomic_store_n(&rt->pending_any, 1u, __ATOMIC_SEQ_CST);
-    /* A5: the quiesces inside the current tick gap */
+    TEST_POINT(rt, HV_SDZG_TP_QUIESCE_PUBLISH);
+    __atomic_add_fetch(&rt->seq, 1, __ATOMIC_SEQ_CST);
+}
+
+void hv_sdzg_rt_quiesce(struct hv_sdzg_rt *rt, u32 cpu, u32 reason, u32 detail)
+{
+    struct hv_sdzg_poll_rec *own;
+    u64 now;
+
+    if (!rt->ops)
+        return; /* not prepared (possibly MMU off): no atomics */
+    if (reason >= HV_SDZG_QUIESCE_COUNT)
+        reason = HV_SDZG_QUIESCE_OTHER;
+    own = cpu < HV_SDZG_MAX_CPUS ? &rt->g.poll[cpu] : 0;
+    if (own) {
+        if (own->nest) {
+            /* B1: a fault taken inside the primitive on this CPU; the outer call may never resume
+             * (exc_sync ends in flush_and_reboot).  Latch and publish, but touch neither the pin
+             * (its access may be what faulted) nor the lock: the next section on any CPU applies
+             * it and writes low. */
+            own->nested++;
+            rt_publish(rt, reason, detail);
+            return;
+        }
+        own->nest = 1;
+    }
+    now = rt->ops->now ? max64(rt_now(rt), 1u) : 1u;
+    if (own && reason == HV_SDZG_QUIESCE_CPU_OFF)
+        __atomic_store_n(&own->off_at, now, __ATOMIC_RELAXED); /* B3: this CPU leaves */
+    if (reason == HV_SDZG_QUIESCE_PROXY &&
+        (!__atomic_load_n(&rt->g.sess_start, __ATOMIC_SEQ_CST) || __atomic_load_n(&rt->g.sess_end, __ATOMIC_SEQ_CST))) {
+        /* B3: a host session opens (start first, then mark it open: a reader in between sees an
+         * end before the start and counts no cover, the safe direction) */
+        __atomic_store_n(&rt->g.sess_start, now, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&rt->g.sess_end, 0ull, __ATOMIC_SEQ_CST);
+    }
+    /* A5 / B3: the quiesces inside the current tick gap, and the first one that covers it */
     __atomic_or_fetch(&rt->g.gap_reasons, 1u << reason, __ATOMIC_RELAXED);
     inc_atomic(&rt->g.gap_quiesces);
     {
         u64 zero = 0;
-        (void)__atomic_compare_exchange_n(&rt->g.gap_first_at, &zero, rt->ops->now ? max64(rt_now(rt), 1u) : 1u, false,
-                                          __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+        (void)__atomic_compare_exchange_n(&rt->g.gap_first_at, &zero, now, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+        zero = 0;
+        if (hv_sdzg_covers_tick(reason, cpu, __atomic_load_n(&rt->g.tick_cpu, __ATOMIC_RELAXED)) &&
+            __atomic_compare_exchange_n(&rt->g.gap_cover_at, &zero, now, false, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED))
+            __atomic_store_n(&rt->g.gap_cover_reason, reason, __ATOMIC_SEQ_CST);
     }
-    __atomic_add_fetch(&rt->seq, 1, __ATOMIC_SEQ_CST);
+    rt_publish(rt, reason, detail);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     rt_pin_low(rt);
     if (hv_sdzg_rt_enter(rt, cpu))
@@ -1172,18 +1258,45 @@ void hv_apple_audio_guard_psci_latch(void)
     hv_apple_audio_guard_quiesce(HV_SDZG_QUIESCE_PSCI, 0);
 }
 
+void hv_apple_audio_guard_cpu_leaving(void)
+{
+    hv_sdzg_rt_cpu_leaving(&rt, (u32)smp_id());
+}
+
+void hv_apple_audio_guard_clear_max(void)
+{
+    if (rt.ops) /* not prepared: nothing to clear */
+        hv_sdzg_clear_max(&rt.g);
+}
+
+/* One register value as the page would read it now (no side effect; receipts only). */
+static u32 report_reg(u64 offset, u64 now)
+{
+    u64 v = 0;
+
+    return read_reg(&rt.g, offset, now, &v) ? (u32)v : 0;
+}
+
 void hv_apple_audio_guard_report(void)
 {
     const struct hv_sdzg *g = &rt.g;
+    u64 now = rt.ops ? get_ticks() : 0;
     u32 r, i, n;
 
-    printf("HV: audio SDZ guard status=0x%08x facts=0x%08x gen=%u tick gap_max=%uus long=%u covered_max=%uus "
-           "covered_long=%u inhibits_cleared=%u skips=%u timeouts=%u violations=%u link_faults=%u expiries=%u "
-           "aborted=%u denials=%u coalesced=%u\n",
-           hv_sdzg_status(g), hv_sdzg_facts_word(g), g->generation, hv_sdzg_ticks_to_us(g, g->tick_gap_max),
-           g->tick_gaps_long, hv_sdzg_ticks_to_us(g, g->tick_gap_max_covered), g->tick_gaps_long_covered,
+    /* B2: the tick figures include the open interval, as TICK_GAP_MAX_US / TICK_GAPS_LONG do. */
+    printf("HV: audio SDZ guard status=0x%08x facts_last=0x%08x gen=%u tick gap_max=%uus gap_max_clr=%uus long=%u "
+           "covered_max=%uus covered_long=%u inhibits_cleared=%u skips=%u timeouts=%u violations=%u link_faults=%u "
+           "expiries=%u aborted=%u denials=%u coalesced=%u\n",
+           hv_sdzg_status(g), hv_sdzg_facts_word(g), g->generation, report_reg(HV_SDZG_REG_TICK_GAP_MAX_US, now),
+           report_reg(HV_SDZG_REG_TICK_GAP_MAX_READ_US, now), report_reg(HV_SDZG_REG_TICK_GAPS_LONG, now),
+           report_reg(HV_SDZG_REG_TICK_GAP_MAX_COVERED_US, now), report_reg(HV_SDZG_REG_TICK_GAPS_LONG_COVERED, now),
            g->inhibits_cleared, g->tick_skips, g->access_timeouts, g->gpio_violations, g->link_faults, g->expiries,
            rt.raises_aborted, g->denials, rt.pending_dropped);
+    printf("HV: audio SDZ guard covered_max_by_reason:");
+    for (r = 0; r < HV_SDZG_QUIESCE_COUNT; r++)
+        if (g->covered_max_by_reason[r])
+            printf(" %u=%uus", r, report_reg(HV_SDZG_REG_COVERED_GAP_MAX_US(r), now));
+    printf("\n");
     printf("HV: audio SDZ guard serdes(no grant) reads=%u faults=%u last=0x%08x quiesces=%u last=0x%x "
            "revokes/idle:",
            g->measure_reads, g->measure_faults, g->measure_last, g->quiesces, g->last_quiesce);
@@ -1194,16 +1307,19 @@ void hv_apple_audio_guard_report(void)
         if (g->deny[r])
             printf(" %u=%u", r, g->deny[r]);
     printf("\n");
-    printf("HV: audio SDZ guard poll_gap_us (uncovered/since-clear/covered, nested):");
+    printf("HV: audio SDZ guard poll_gap_us (uncovered/since-clear/covered,nested):");
     for (i = 0; i < HV_SDZG_MAX_CPUS; i++)
-        printf(" %u/%u/%u,%u", hv_sdzg_ticks_to_us(g, g->poll[i].gap_max), hv_sdzg_ticks_to_us(g, g->poll[i].gap_max_read),
-               hv_sdzg_ticks_to_us(g, g->poll[i].gap_max_covered), g->poll[i].nested);
+        printf(" %u/%u/%u,%u", report_reg(HV_SDZG_REG_POLL_GAP_MAX_US(i), now),
+               report_reg(HV_SDZG_REG_POLL_GAP_MAX_READ_US(i), now),
+               report_reg(HV_SDZG_REG_POLL_GAP_MAX_COVERED_US(i), now), g->poll[i].nested);
     printf("\n");
     n = g->long_gaps_seen < HV_SDZG_LONG_GAP_SLOTS ? g->long_gaps_seen : HV_SDZG_LONG_GAP_SLOTS;
     for (i = g->long_gaps_seen - n; i < g->long_gaps_seen; i++) {
         const struct hv_sdzg_long_gap *e = &g->long_gap[i % HV_SDZG_LONG_GAP_SLOTS];
-        printf("HV: audio SDZ guard long gap %u: %uus reasons=0x%x quiesces=%u first_quiesce=%dus\n", i,
-               hv_sdzg_ticks_to_us(g, e->duration), e->reasons, e->quiesces,
+        printf("HV: audio SDZ guard long gap %u: %uus uncovered=%uus cover=%d reasons=0x%x quiesces=%u "
+               "first_quiesce=%dus\n",
+               i, hv_sdzg_ticks_to_us(g, e->duration), hv_sdzg_ticks_to_us(g, e->uncovered),
+               e->cover_reason == HV_SDZG_NO_COVER_REASON ? -1 : (int)e->cover_reason, e->reasons, e->quiesces,
                e->first_offset == ~0ull ? -1 : (int)hv_sdzg_ticks_to_us(g, e->first_offset));
     }
     n = rt.transitions < HV_SDZG_TRANSITIONS ? rt.transitions : HV_SDZG_TRANSITIONS;
