@@ -121,13 +121,24 @@ assert "hv_apple_audio_guard_psci_latch();" in body(audio, "void hv_apple_audio_
 assert "hv_apple_audio_guard_quiesce(HV_SDZG_QUIESCE_PSCI, 0);" in body(guard, "void hv_apple_audio_guard_psci_latch(void)")
 for sig in ("void hv_apple_audio_guard_quiesce(u32 reason, u32 detail);", "void hv_apple_audio_guard_poll(void);",
             "void hv_apple_audio_guard_tick(void);", "void hv_apple_audio_guard_report(void);",
-            "void hv_apple_audio_guard_prepare_runtime(void);", "void hv_apple_audio_guard_psci_latch(void);"):
+            "void hv_apple_audio_guard_prepare_runtime(void);", "void hv_apple_audio_guard_psci_latch(void);",
+            "void hv_apple_audio_guard_cpu_leaving(void);", "void hv_apple_audio_guard_clear_max(void);"):
     assert sig in header, sig
 quiesce = body(guard, "void hv_sdzg_rt_quiesce(struct hv_sdzg_rt *rt, u32 cpu, u32 reason, u32 detail)")
 assert "spin_" not in quiesce and "while" not in quiesce and "for (" not in quiesce
-seq = quiesce.index("__atomic_add_fetch(&rt->seq, 1, __ATOMIC_SEQ_CST);")
-low = quiesce.index("rt_pin_low(rt);")
-assert seq < low < quiesce.index("hv_sdzg_rt_enter(rt, cpu)")
+publish = body(guard, "static void rt_publish(struct hv_sdzg_rt *rt, u32 reason, u32 detail)")
+# the latch, then the pending count, then the sequence (two-CPU order; Part A pins it too)
+assert publish.index("__atomic_store_n(&rt->latched, 1u") < publish.index("add_capped(&rt->pending[reason]") \
+    < publish.index("__atomic_add_fetch(&rt->seq, 1, __ATOMIC_SEQ_CST);")
+assert "spin_" not in publish and "rt_pin_low" not in publish and "hv_sdzg_rt_enter" not in publish
+# B1: a re-entry publishes (latch, pending, sequence) and returns, touching neither pin nor lock
+reentry = quiesce[quiesce.index("if (own->nest) {"):]
+reentry = reentry[:reentry.index("return;") + len("return;")]
+assert "rt_publish(rt, reason, detail);" in reentry and "rt_pin_low" not in reentry and "enter" not in reentry
+main_path = quiesce[quiesce.index("own->nest = 1;"):]
+pub = main_path.index("rt_publish(rt, reason, detail);")
+low = main_path.index("rt_pin_low(rt);")
+assert pub < low < main_path.index("hv_sdzg_rt_enter(rt, cpu)")
 pin_low = body(guard, "static void rt_pin_low(struct hv_sdzg_rt *rt)")
 assert "if (!rt->ops || !rt->ops->write)\n        return;" in pin_low  # only "not armed / not prepared"
 poll = body(guard, "void hv_sdzg_rt_poll(struct hv_sdzg_rt *rt, u32 cpu)")
@@ -152,10 +163,11 @@ assert not re.search(r"\bstatic bool prepared\b|\bprepared\s*=", guard)
 assert quiesce.index("if (!rt->ops)\n        return;") < quiesce.index("__atomic")
 # re-entry bound on the same CPU, released on the way out
 assert "if (own->nest) {" in quiesce and quiesce.rstrip().endswith("own->nest = 0;")
-# A6: the latch is set in the quiesce itself, from the reason
-assert "if (hv_sdzg_quiesce_latches(reason))\n        __atomic_store_n(&rt->latched, 1u, __ATOMIC_SEQ_CST);" in quiesce
+# A6: the latch is set in the quiesce itself (rt_publish), from the reason
+assert "if (hv_sdzg_quiesce_latches(reason))\n        __atomic_store_n(&rt->latched, 1u, __ATOMIC_SEQ_CST);" in publish
 # Fences (equivalent on ARMv8 to the seq_cst accesses around them; pinned here for the C11 model):
-assert "__atomic_add_fetch(&rt->seq, 1, __ATOMIC_SEQ_CST);\n    __atomic_thread_fence(__ATOMIC_SEQ_CST);\n    rt_pin_low(rt);" in quiesce
+assert "rt_publish(rt, reason, detail);\n    __atomic_thread_fence(__ATOMIC_SEQ_CST);\n    rt_pin_low(rt);" in quiesce
+assert publish.rstrip().endswith("__atomic_add_fetch(&rt->seq, 1, __ATOMIC_SEQ_CST);")
 leave = body(guard, "void hv_sdzg_rt_leave(struct hv_sdzg_rt *rt)")
 assert ("__atomic_store_n(&rt->owner, 0u, __ATOMIC_SEQ_CST);\n        __atomic_thread_fence(__ATOMIC_SEQ_CST);" in leave)
 assert leave.index("rt_drain(rt);") < leave.index("__atomic_store_n(&rt->owner, 0u") < leave.index("pending_any")

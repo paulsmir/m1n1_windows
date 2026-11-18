@@ -31,6 +31,7 @@ static int guard_at_serdes = -1;
 static int cpu_id = 2;
 static u32 cpus_online = 8;
 static bool filter_deny = true, amp_refused;
+static unsigned filter_calls, amp_calls;
 static hv_hook_t *hook;
 static u64 hook_base, hook_size;
 static char out[4096];
@@ -112,8 +113,8 @@ u32 hv_boot_tick_rate(void) { return 5000; }
 u32 hv_runtime_tick_rate(void) { return 5000; }
 void hv_apple_audio_release_facts(struct hv_apple_audio_release_facts *o) { *o = launch; }
 u32 hv_online_cpu_count(void) { return cpus_online; }
-bool hv_apgpio_filter_deny_active(void) { return filter_deny; }
-bool hv_apple_audio_amp_bus_refused(void) { return amp_refused; }
+bool hv_apgpio_filter_deny_active(void) { filter_calls++; return filter_deny; }
+bool hv_apple_audio_amp_bus_refused(void) { amp_calls++; return amp_refused; }
 
 /* ---- helpers ---------------------------------------------------------------------------- */
 static u32 page_rd(u64 off)
@@ -161,17 +162,19 @@ int main(void)
     /* prepare: pin word, level, facts, CPU count, the page (finding 15) */
     prepare();
     CHECK(strstr(out, "sdz_word=0x23c1002d4") != NULL);
-    CHECK(strstr(out, "(layout 4, release)") != NULL);
+    CHECK(strstr(out, "(layout 5, release)") != NULL);
     CHECK(strstr(out, "platform=1 armed=1 cadence=1 cpus=8") != NULL);
     CHECK(strstr(out, "tx_serdes=0x238404300") != NULL && strstr(out, "amp_getter=1") != NULL);
     /* the page offset is rebased from the absolute IPA */
-    CHECK(page_rd(HV_SDZG_REG_ID) == HV_SDZG_ID_VALUE && page_rd(HV_SDZG_REG_VERSION) == 4);
+    CHECK(page_rd(HV_SDZG_REG_ID) == HV_SDZG_ID_VALUE && page_rd(HV_SDZG_REG_VERSION) == 5);
     facts = page_rd(HV_SDZG_REG_FACTS);
-    /* FILTER_DENY is judged only at a RELEASE request (under the big lock): clear before the first one */
+    /* FILTER_DENY and AMP_BUS_OK are judged only at a RELEASE request (under the big lock): clear
+     * before the first one, and the getters were not called (B5) */
     CHECK((facts & (HV_SDZG_FACT_RELEASE_LEVEL | HV_SDZG_FACT_PLATFORM | HV_SDZG_FACT_ARMED | HV_SDZG_FACT_CADENCE |
                     HV_SDZG_FACT_AMP_BUS_OK | HV_SDZG_FACT_FILTER_DENY | HV_SDZG_FACT_CPUS_OK)) ==
           (HV_SDZG_FACT_RELEASE_LEVEL | HV_SDZG_FACT_PLATFORM | HV_SDZG_FACT_ARMED | HV_SDZG_FACT_CADENCE |
-           HV_SDZG_FACT_AMP_BUS_OK | HV_SDZG_FACT_CPUS_OK));
+           HV_SDZG_FACT_CPUS_OK));
+    CHECK(amp_calls == 0 && filter_calls == 0);
     CHECK(HV_SDZG_FACT_CPU_COUNT(facts) == 8 && HV_SDZG_FACT_CPUS_ONLINE(facts) == 8);
 
     /* a grant writes the pin word at AP GPIO + 0x2d4, high */
@@ -252,6 +255,9 @@ int main(void)
     CHECK(HV_SDZG_RESULT_CODE(r) == HV_SDZG_RESULT_OK && (pin_word & 1u));
     page_wr(HV_SDZG_REG_CTRL, HV_SDZG_CTRL(HV_SDZG_CTRL_DROP, 0, 14));
 
+    /* B5: the filter and amp getters ran only for the RELEASE requests (7 of them so far), never in
+     * the thousands of executed tick sections, quiesces and polls in between */
+    CHECK(amp_calls == 7 && filter_calls == 7);
     /* the report prints, the tick and poll never do */
     out_n = 0;
     out[0] = 0;
@@ -260,6 +266,30 @@ int main(void)
     CHECK(out_n == 0);
     hv_apple_audio_guard_report();
     CHECK(strstr(out, "HV: audio SDZ guard status=") != NULL && strstr(out, "poll_gap_us") != NULL);
+    CHECK(strstr(out, "covered_max_by_reason:") != NULL && strstr(out, "gap_max_clr=") != NULL);
+
+    /* B2: the report carries the open interval: the tick dead for 60 s reads 60 s and long=1, as
+     * the page registers do; the host clear resets the since-clear maximum (the open interval is
+     * still in it) */
+    out_n = 0;
+    out[0] = 0;
+    now_ticks += 60000ull * (cntfrq / 1000u);
+    hv_apple_audio_guard_report();
+    CHECK(strstr(out, "tick gap_max=60000000us gap_max_clr=60000000us long=1 ") != NULL);
+    advance_ms(1); /* the tick resumes: the 60 s gap is closed */
+    hv_apple_audio_guard_clear_max();
+    out_n = 0;
+    out[0] = 0;
+    hv_apple_audio_guard_report();
+    CHECK(strstr(out, "tick gap_max=60000200us gap_max_clr=0us long=1 ") != NULL);
+    CHECK(page_rd(HV_SDZG_REG_TICK_GAP_MAX_READ_US) == 0u);
+    /* B3: cpu_leaving marks this CPU (smp_id) off; its next poll gap reads covered */
+    hv_apple_audio_guard_poll();
+    hv_apple_audio_guard_clear_max();
+    hv_apple_audio_guard_cpu_leaving();
+    now_ticks += 5000ull * (cntfrq / 1000u);
+    hv_apple_audio_guard_poll();
+    CHECK(page_rd(HV_SDZG_REG_POLL_GAP_MAX_READ_US(2)) == 0u && page_rd(HV_SDZG_REG_POLL_GAP_MAX_COVERED_US(2)) == 5000000u);
 
     /* plan failed_mask set: PLATFORM refused even though the plan said ok */
     launch.failed_mask = 0x4;
