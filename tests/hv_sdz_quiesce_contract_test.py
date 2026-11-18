@@ -358,7 +358,7 @@ for p in tracked("src/*.c") + tracked("src/*.h") + tracked("src/*/*.c") + tracke
         wait_counts[(p, f)] = wait_counts.get((p, f), 0) + 1
 for p in tracked("src/*.S"):
     code = strip_comments((ROOT / p).read_text())
-    for mm in re.finditer(r"^\s*wf[ei]\b", code, re.M):
+    for mm in re.finditer(r"(?<![\w.])wf[ei](?![\w.])", code):  # any position: `1: wfe`, `b.eq x; wfe`
         seen_waits.add((p, "asm"))
 assert {("src/hv.c", "hv_quarantine_park"), ("src/utils.c", "spin_lock"), ("src/hv_sdz_quiesce.h", None)} <= seen_waits, seen_waits
 ASM_WAITS = {("src/start.S", "asm"), ("src/utils_asm.S", "asm"), ("src/gxf_asm.S", "asm"), ("src/hv_asm.S", "asm")}
@@ -372,7 +372,7 @@ WAIT_COUNTS = {("src/hv.c", "hv_quarantine_park"): 1, ("src/utils.c", "cpu_sleep
                ("src/hv_exc.c", None): 1, ("src/smp.c", "smp_secondary_entry"): 1}
 assert wait_counts == WAIT_COUNTS, wait_counts
 ASM_WAIT_COUNTS = {"src/utils_asm.S": 1}  # its wfe helper; none in hv_asm.S, start.S, gxf_asm.S
-ASM_COUNTS = {p_: len(re.findall(r"^\s*wf[ei]\b", strip_comments((ROOT / p_).read_text()), re.M))
+ASM_COUNTS = {p_: len(re.findall(r"(?<![\w.])wf[ei](?![\w.])", strip_comments((ROOT / p_).read_text())))
               for p_ in tracked("src/*.S")}
 assert {k: v for k, v in ASM_COUNTS.items() if v} == ASM_WAIT_COUNTS, ASM_COUNTS
 
@@ -419,6 +419,14 @@ assert es_.index("iss == 1") < es_.index("regs[0] = spsr;") < q_  # after both b
 assert re.search(r"hvc_ret = in_el2\(\) && !in_gl12\(\) && \(spsr & 0xf\) == 5 && ec == 0x16 &&\s*\(mrs\(ESR_EL2\) & 0xffff\) == 0;", es_)
 assert re.search(r"smc_call = in_el3\(\) && ec == 0x17 && \(mrs\(ESR_EL3\) & 0xffff\) == 42;", es_)
 assert re.search(r"if \(!hvc_ret && !smc_call\)\s*HV_SDZ_FATAL_QUIESCE\(EXC_GUARD, ec\);", es_)
+# After the fatal quiesce (EL2_FATAL latches) the only returns are the two clean ones it excludes
+# (HVC #0 -> el1_ret, SMC #42 -> the EL3 call); exc_serr has none before flush_and_reboot.
+after_ = es_[q_:]
+rets_ = [m.start() for m in re.finditer(r"\breturn\b", after_)]
+assert len(rets_) == 2, f"D-SDZ-1: return after the fatal quiesce in exc_sync ({len(rets_)})"
+assert "msr(ELR_EL2, el1_ret);" in after_[:rets_[0]] and "regs[1], regs[2], regs[3], regs[4]);" in after_[rets_[0]:rets_[1]]
+se_ = body_of("src/exception.c", "exc_serr")
+assert not re.search(r"\breturn\b", se_[se_.index("HV_SDZ_FATAL_QUIESCE(EXC_GUARD, 0x2f);"):]), "D-SDZ-1: return after the SError fatal quiesce"
 assert re.search(r"#ifdef HV_APPLE_AUDIO_SDZ_RELEASE\nu8 hv_sdz_fatal_busy\[MAX_CPUS\];",
                  (ROOT / "src/exception.c").read_text())
 
