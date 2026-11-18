@@ -201,9 +201,12 @@ void hv_apgpio_filter_report(void);
 #define HV_APGPIO_REPORT() do { } while (0)
 #define HV_APGPIO_STAGE2_RESET() do { } while (0)
 #endif
+#if defined(HV_APGPIO_FILTER) || defined(HV_APPLE_AUDIO_SDZ_RELEASE)
 /* D5 grant fact (speaker SDZ guard): a linkable symbol in every build that has a caller - the
- * filter module defines it; without the filter hv.c defines it as false. */
+ * filter module defines it; without the filter hv.c defines it as false.  Declared only in those
+ * builds, so flag-off sources preprocess as before. */
 bool hv_apgpio_filter_deny_active(void);
+#endif
 
 /* IRQ_PACE (make flag, EXP2633/EXP2636): storm pacing for routed LEVEL lines; see
  * hv_irq_pace.h.  Off: injection, EOI unmask and tick are unchanged. */
