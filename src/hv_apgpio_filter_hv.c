@@ -23,6 +23,7 @@
 #include "hv_apple_input.generated.h"
 #include "utils.h"
 #include "smp.h"
+#include "hv_stage2_hook_range.h"
 
 extern spinlock_t bhl;
 
@@ -122,6 +123,62 @@ bool hv_apgpio_filter_deny_active(void)
 #else
     return false;
 #endif
+}
+
+/*
+ * Deny proof for L3/B3 (host request, inside a proxy session, under the big lock): take one pin's
+ * config word through the path a guest write takes - the live stage-2 entry for its address, the
+ * hook it names, the filter's decision - and print what happened.  It proves the mapping and the
+ * decision for that pin at that moment; the trap itself is proven by the guest's own accesses to
+ * its pin on the same block, counted in the same boot.  It never writes hardware: the plan admits
+ * only pins of the block other than the guest's own, only values with the data bit clear, and calls
+ * the hook only in a deny build, where every word but the guest's is refused.
+ * Returns action | kind << 8 | refused_delta << 16 | pin_write_delta << 24.
+ */
+u64 hv_apgpio_filter_probe(u32 pin, u32 value)
+{
+    static const char *const kinds[] = {"unmapped", "filter-hook", "other-hook", "hardware", "other-sw"};
+    static const char *const acts[] = {"called-hook", "would-forward", "not-hooked", "refused-pin",
+                                       "refused-guest-pin", "refused-value", "not-installed"};
+#ifdef HV_APGPIO_FILTER_DENY
+    const bool deny = true;
+#else
+    const bool deny = false;
+#endif
+    const bool inst = __atomic_load_n(&installed, __ATOMIC_ACQUIRE);
+    const bool lock = __atomic_load_n(&bhl.lock, __ATOMIC_RELAXED) == (s64)smp_id();
+    const bool in_block = pin < filter.cfg.pin_count;
+    const u64 addr = HV_APPLE_INPUT_AP_GPIO_BASE + (in_block ? hv_apgpio_pin_offset(pin) : 0);
+    int kind = in_block && lock ? hv_stage2_word_kind(addr, apgpio_hook) : HV_S2HR_UNMAPPED;
+    enum hv_apgpio_probe_action act =
+        lock ? hv_apgpio_probe_plan(&filter.cfg, pin, value, inst, deny, kind == HV_S2HR_HOOK)
+             : HV_APGPIO_PROBE_NOT_INSTALLED;
+    if (!lock || !in_block || act == HV_APGPIO_PROBE_REFUSE_GUEST_PIN || act == HV_APGPIO_PROBE_REFUSE_VALUE ||
+        act == HV_APGPIO_PROBE_NOT_INSTALLED) {
+        printf("HV: APGPIO probe pin %u value 0x%x: %s%s\n", pin, value, acts[act],
+               lock ? "" : " (not under the big lock)");
+        return act;
+    }
+
+    u32 refused0 = 0, refused1 = 0;
+    for (u32 r = 0; r < HV_APGPIO_REFUSAL_COUNT; r++)
+        refused0 += filter.refused[r];
+    u32 writes0 = counts.pin_writes[pin];
+    u32 word0 = read32(addr);
+    if (act == HV_APGPIO_PROBE_CALL_HOOK) {
+        u64 v = value;
+        apgpio_hook(NULL, addr, &v, true, 2);
+    }
+    u32 word1 = read32(addr);
+    for (u32 r = 0; r < HV_APGPIO_REFUSAL_COUNT; r++)
+        refused1 += filter.refused[r];
+    u32 writes1 = counts.pin_writes[pin];
+    printf("HV: APGPIO probe mode=%s pin %u off 0x%lx value 0x%x stage2=%s action=%s refused %u->%u "
+           "pin writes %u->%u word 0x%08x->0x%08x%s\n",
+           APGPIO_MODE_NAME, pin, addr - HV_APPLE_INPUT_AP_GPIO_BASE, value, kinds[kind], acts[act],
+           refused0, refused1, writes0, writes1, word0, word1, word0 == word1 ? " (unchanged)" : " (CHANGED)");
+    return (u64)act | ((u64)kind << 8) | ((u64)((refused1 - refused0) & 0xff) << 16) |
+           ((u64)((writes1 - writes0) & 0xff) << 24);
 }
 
 u64 hv_apgpio_filter_stats(void)

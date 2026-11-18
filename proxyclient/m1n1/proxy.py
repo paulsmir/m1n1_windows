@@ -675,6 +675,7 @@ class M1N1Proxy(Reloadable):
     P_HV_APGPIO_FILTER = 0xc48
     P_HV_APGPIO_STATS = 0xc49
     P_HV_SDZG_REPORT = 0xc4b
+    P_HV_APGPIO_PROBE = 0xc4c
 
     P_FB_INIT = 0xd00
     P_FB_SHUTDOWN = 0xd01
@@ -1199,6 +1200,12 @@ class M1N1Proxy(Reloadable):
         return self.request(self.P_HV_APGPIO_FILTER, base, size, pin_count)
     def hv_apgpio_stats(self):
         return self.request(self.P_HV_APGPIO_STATS)
+    def hv_apgpio_probe(self, pin, value=0x2):
+        # APGPIO_FILTER builds: deny proof for one pin's config word (L3/B3). Runs the guest write
+        # path for (pin, value) under the big lock and prints stage-2 kind, decision, counters and
+        # the word before/after. Refuses the guest's pin and any value with the data bit set; never
+        # writes hardware. Returns action | kind << 8 | refused delta << 16 | pin-write delta << 24.
+        return self.request(self.P_HV_APGPIO_PROBE, pin, value)
     def hv_sdzg_report(self, clear=False):
         # SDZ guard builds: print the guard report and the lock-wait receipt; clear=True then
         # resets the guard's since-clear maxima (start of a measurement window).

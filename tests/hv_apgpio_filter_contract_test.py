@@ -72,8 +72,8 @@ vm = (ROOT / "src/hv_vm.c").read_text()
 assert "hv_stage2_state_reset(); HV_APGPIO_STAGE2_RESET();" in vm
 hk = vm[vm.index("bool hv_stage2_range_is_hook(u64 ipa, u64 size, hv_hook_t *hook)"):]
 hk = hk[:hk.index("\n}\n")]
-assert "hv_s2hr_page_is_hook(l3d, sub, a - page, stop - a, h)" in hk
-assert hk.count("hv_s2hr_is_hook(") == 2  # L1 and L2 leaves
+assert "hv_s2hr_page_is_hook(d, sub, a - page, stop - a, h)" in hk  # split page: every subpage entry
+assert "hv_s2hr_is_hook(d, h)" in hk  # an L1/L2/L3 leaf
 assert "hv_pt_walk" not in hk and "hv_stage2_is_hook" not in vm
 assert vm.rindex("#ifdef HV_APGPIO_FILTER") < vm.index("bool hv_stage2_range_is_hook(")  # filter builds only, end of file
 # The pure page check's descriptor encoding equals hv_vm.c's.
@@ -99,4 +99,25 @@ assert re.search(r"#ifndef HV_APGPIO_FILTER\s+(/\*[^*]*\*/\s+)?bool hv_apgpio_fi
 mk = (ROOT / "Makefile").read_text()
 assert re.search(r"CFLAGS \+= -DHV_APGPIO_FILTER=1\nCFG \+= APGPIO_FILTER_BUILD\b", mk)
 assert re.search(r"CFLAGS \+= -DHV_APGPIO_FILTER_DENY=1\nCFG \+= APGPIO_FILTER_DENY_BUILD\n", mk)
+# Deny-proof verb (P_HV_APGPIO_PROBE, L3/B3): filter builds only; the plan decides; the hook is
+# the only way it touches the word, and only for CALL_HOOK (deny build); no other write in it.
+pv = glue[glue.index("u64 hv_apgpio_filter_probe(u32 pin, u32 value)"):]
+pv = pv[:pv.index("\n}\n")]
+assert "hv_apgpio_probe_plan(&filter.cfg, pin, value, inst, deny, kind == HV_S2HR_HOOK)" in pv
+assert "hv_stage2_word_kind(addr, apgpio_hook)" in pv
+assert re.search(r"if \(act == HV_APGPIO_PROBE_CALL_HOOK\) \{\s*u64 v = value;\s*apgpio_hook\(NULL, addr, &v, true, 2\);\s*\}", pv)
+assert pv.count("apgpio_hook(") == 1  # the one call above (the word-kind check passes it by name)
+assert "write32(" not in pv and "hv_pa_rw(" not in pv and "hv_pa_write(" not in pv
+assert "__atomic_load_n(&bhl.lock, __ATOMIC_RELAXED) == (s64)smp_id()" in pv
+pc = proxy_c[proxy_c.index("#ifdef HV_APGPIO_FILTER"):]
+pc = pc[:pc.index("#endif")]
+assert "case P_HV_APGPIO_PROBE:" in pc and "hv_apgpio_filter_probe((u32)request->args[0], (u32)request->args[1])" in pc
+assert "P_HV_APGPIO_PROBE = 0xc4c," in (ROOT / "src/proxy.h").read_text()
+pl = (ROOT / "src/hv_apgpio_filter.c").read_text()
+pp = pl[pl.index("enum hv_apgpio_probe_action hv_apgpio_probe_plan("):]
+pp = pp[:pp.index("\n}\n")]
+order = [pp.index(t) for t in ("HV_APGPIO_PROBE_NOT_INSTALLED", "HV_APGPIO_PROBE_REFUSE_PIN",
+                               "HV_APGPIO_PROBE_REFUSE_GUEST_PIN", "HV_APGPIO_PROBE_REFUSE_VALUE",
+                               "HV_APGPIO_PROBE_NOT_HOOKED")]
+assert order == sorted(order) and "if (value & HV_APGPIO_DATA)" in pp
 print("hv_apgpio_filter_contract_test: PASS")

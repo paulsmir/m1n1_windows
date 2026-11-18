@@ -140,3 +140,19 @@ u32 hv_apgpio_top_pins(const struct hv_apgpio_counts *c, u32 pin_count, u32 *pin
     }
     return n;
 }
+
+enum hv_apgpio_probe_action hv_apgpio_probe_plan(const struct hv_apgpio_cfg *cfg, u32 pin, u32 value,
+                                                 bool installed, bool deny_built, bool hooked)
+{
+    if (!installed)
+        return HV_APGPIO_PROBE_NOT_INSTALLED;
+    if (pin >= cfg->pin_count)
+        return HV_APGPIO_PROBE_REFUSE_PIN;
+    if (pin == cfg->guest_pin)
+        return HV_APGPIO_PROBE_REFUSE_GUEST_PIN;
+    if (value & HV_APGPIO_DATA)
+        return HV_APGPIO_PROBE_REFUSE_VALUE;
+    if (!hooked)
+        return HV_APGPIO_PROBE_NOT_HOOKED;
+    return deny_built ? HV_APGPIO_PROBE_CALL_HOOK : HV_APGPIO_PROBE_WOULD_FORWARD;
+}

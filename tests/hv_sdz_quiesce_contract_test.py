@@ -355,7 +355,8 @@ for p in tracked("src/*.c") + tracked("src/*.h") + tracked("src/*/*.c") + tracke
         f, _ = enclosing(fl, mm.start()) if fl else (None, None)
         assert (p, f) in WAITS, f"D-SDZ-1: wfe/wfi at {p}:{f} not listed"
         seen_waits.add((p, f))
-        wait_counts[(p, f)] = wait_counts.get((p, f), 0) + 1
+        k_ = (p, f, code[mm.start():mm.start() + 3])  # the mnemonic too: a wfi swapped for a wfe fails
+        wait_counts[k_] = wait_counts.get(k_, 0) + 1
 for p in tracked("src/*.S"):
     code = strip_comments((ROOT / p).read_text())
     for mm in re.finditer(r"(?<![\w.])wf[ei](?![\w.])", code):  # any position: `1: wfe`, `b.eq x; wfe`
@@ -365,15 +366,15 @@ ASM_WAITS = {("src/start.S", "asm"), ("src/utils_asm.S", "asm"), ("src/gxf_asm.S
 assert {w for w in seen_waits if w[1] == "asm"} <= ASM_WAITS, seen_waits
 # Exact counts (round-3: a second park inside an already listed function, or in hv_asm.S, failed
 # nothing before).
-WAIT_COUNTS = {("src/hv.c", "hv_quarantine_park"): 1, ("src/utils.c", "cpu_sleep"): 1,
-               ("src/utils.c", "spin_lock"): 1, ("src/hv_sdz_quiesce.h", None): 1,
-               ("src/hv_exc.c", "hv_exc_sync"): 1, ("src/hv_psci.c", "hv_psci_start_cpu_suspend"): 1,
-               ("src/hv_psci.c", "hv_psci_suspend_cpu"): 1, ("src/utils.c", "deep_wfi"): 1,
-               ("src/hv_exc.c", None): 1, ("src/smp.c", "smp_secondary_entry"): 1}
+WAIT_COUNTS = {("src/hv.c", "hv_quarantine_park", "wfe"): 1, ("src/utils.c", "cpu_sleep", "wfi"): 1,
+               ("src/utils.c", "spin_lock", "wfe"): 1, ("src/hv_sdz_quiesce.h", None, "wfe"): 1,
+               ("src/hv_exc.c", "hv_exc_sync", "wfi"): 1, ("src/hv_psci.c", "hv_psci_start_cpu_suspend", "wfi"): 1,
+               ("src/hv_psci.c", "hv_psci_suspend_cpu", "wfi"): 1, ("src/utils.c", "deep_wfi", "wfi"): 1,
+               ("src/hv_exc.c", None, "wfi"): 1, ("src/smp.c", "smp_secondary_entry", "wfe"): 1}
 assert wait_counts == WAIT_COUNTS, wait_counts
-ASM_WAIT_COUNTS = {"src/utils_asm.S": 1}  # its wfe helper; none in hv_asm.S, start.S, gxf_asm.S
-ASM_COUNTS = {p_: len(re.findall(r"(?<![\w.])wf[ei](?![\w.])", strip_comments((ROOT / p_).read_text())))
-              for p_ in tracked("src/*.S")}
+ASM_WAIT_COUNTS = {("src/utils_asm.S", "wfi"): 1}  # _deep_wfi_helper; none in hv_asm.S, start.S, gxf_asm.S
+ASM_COUNTS = {(p_, mn): len(re.findall(r"(?<![\w.])" + mn + r"(?![\w.])", strip_comments((ROOT / p_).read_text())))
+              for p_ in tracked("src/*.S") for mn in ("wfe", "wfi")}
 assert {k: v for k, v in ASM_COUNTS.items() if v} == ASM_WAIT_COUNTS, ASM_COUNTS
 
 # hv_maybe_exit: the quiesce is the statement before hv_exit_guest().

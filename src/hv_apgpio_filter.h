@@ -102,4 +102,22 @@ u32 hv_apgpio_top_pins(const struct hv_apgpio_counts *c, u32 pin_count, u32 *pin
 u64 hv_apgpio_pin_offset(u32 pin);
 u64 hv_apgpio_irq_status_offset(u32 pin, u32 group);
 
+/*
+ * Host-request probe of the filter's deny proof (L3/B3): take one pin's config word through the
+ * path a guest write takes.  The plan decides what the verb may do; it never lets the verb write
+ * hardware: only pins of the block, never the guest's own pin (the one word the filter forwards),
+ * never a value with the data bit set, and in count-only mode no call at all.
+ */
+enum hv_apgpio_probe_action {
+    HV_APGPIO_PROBE_CALL_HOOK = 0,     /* deny build, the hook covers the word: run the guest path */
+    HV_APGPIO_PROBE_WOULD_FORWARD = 1, /* count-only build: the hook would forward; not called */
+    HV_APGPIO_PROBE_NOT_HOOKED = 2,    /* the word is not covered by the filter hook */
+    HV_APGPIO_PROBE_REFUSE_PIN = 3,    /* not a pin of the block */
+    HV_APGPIO_PROBE_REFUSE_GUEST_PIN = 4,
+    HV_APGPIO_PROBE_REFUSE_VALUE = 5,  /* data bit set: the verb never drives a pin high */
+    HV_APGPIO_PROBE_NOT_INSTALLED = 6,
+};
+enum hv_apgpio_probe_action hv_apgpio_probe_plan(const struct hv_apgpio_cfg *cfg, u32 pin, u32 value,
+                                                 bool installed, bool deny_built, bool hooked);
+
 #endif

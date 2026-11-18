@@ -1468,6 +1468,39 @@ bool hv_handle_dabort(struct exc_info *ctx)
  * a leaf at L1/L2/L3, or every 4-byte subpage entry of a split page (round-3 review: one address
  * per page missed the SDZ word of a split page).  Read-only; callers hold the big lock, under which
  * stage 2 changes. */
+/* The stage-2 descriptor that covers address a, at the level it sits: an L1/L2/L3 leaf (sub = NULL)
+ * or an L3 subpage table (sub = its entries).  *next = the end of the region that descriptor
+ * covers (L1/L2 block, or the 16 KiB page). */
+static u64 hv_stage2_cover(u64 a, const u64 **sub, u64 *next)
+{
+    u64 *l2;
+    *sub = NULL;
+    if (vaddr_bits > 36) {
+        u64 l1d = hv_Ltop[a >> VADDR_L1_OFFSET_BITS];
+        if (!L1_IS_TABLE(l1d)) {
+            *next = ALIGN_DOWN(a, BIT(VADDR_L1_OFFSET_BITS)) + BIT(VADDR_L1_OFFSET_BITS);
+            return l1d;
+        }
+        l2 = (u64 *)(l1d & PTE_TARGET_MASK);
+    } else {
+        l2 = hv_Ltop;
+    }
+    u64 l2d = l2[(a >> VADDR_L2_OFFSET_BITS) & MASK(VADDR_L2_INDEX_BITS)];
+    if (!L2_IS_TABLE(l2d)) {
+        *next = ALIGN_DOWN(a, BIT(VADDR_L2_OFFSET_BITS)) + BIT(VADDR_L2_OFFSET_BITS);
+        return l2d;
+    }
+    u64 l3d = ((u64 *)(l2d & PTE_TARGET_MASK))[(a >> VADDR_L3_OFFSET_BITS) & MASK(VADDR_L3_INDEX_BITS)];
+    *next = ALIGN_DOWN(a, BIT(VADDR_L3_OFFSET_BITS)) + BIT(VADDR_L3_OFFSET_BITS);
+    if (L3_IS_TABLE(l3d))
+        *sub = (const u64 *)(l3d & PTE_TARGET_MASK);
+    return l3d;
+}
+
+/* True when every stage-2 entry covering [ipa, ipa + size) is the software hook `hook` right now:
+ * a leaf at L1/L2/L3, or every 4-byte subpage entry of a split page (round-3 review: one address
+ * per page missed the SDZ word of a split page).  Read-only; callers hold the big lock, under which
+ * stage 2 changes. */
 bool hv_stage2_range_is_hook(u64 ipa, u64 size, hv_hook_t *hook)
 {
     const u64 h = (u64)hook;
@@ -1475,35 +1508,30 @@ bool hv_stage2_range_is_hook(u64 ipa, u64 size, hv_hook_t *hook)
     u64 a = ipa;
 
     while (a < end) {
-        u64 *l2;
-        if (vaddr_bits > 36) {
-            u64 l1d = hv_Ltop[a >> VADDR_L1_OFFSET_BITS];
-            if (!L1_IS_TABLE(l1d)) {
-                if (!hv_s2hr_is_hook(l1d, h))
-                    return false;
-                a = ALIGN_DOWN(a, BIT(VADDR_L1_OFFSET_BITS)) + BIT(VADDR_L1_OFFSET_BITS);
-                continue;
-            }
-            l2 = (u64 *)(l1d & PTE_TARGET_MASK);
-        } else {
-            l2 = hv_Ltop;
-        }
-        u64 l2d = l2[(a >> VADDR_L2_OFFSET_BITS) & MASK(VADDR_L2_INDEX_BITS)];
-        if (!L2_IS_TABLE(l2d)) {
-            if (!hv_s2hr_is_hook(l2d, h))
-                return false;
-            a = ALIGN_DOWN(a, BIT(VADDR_L2_OFFSET_BITS)) + BIT(VADDR_L2_OFFSET_BITS);
-            continue;
-        }
-        u64 l3d = ((u64 *)(l2d & PTE_TARGET_MASK))[(a >> VADDR_L3_OFFSET_BITS) & MASK(VADDR_L3_INDEX_BITS)];
+        const u64 *sub;
+        u64 next;
+        u64 d = hv_stage2_cover(a, &sub, &next);
         u64 page = ALIGN_DOWN(a, BIT(VADDR_L3_OFFSET_BITS));
-        u64 page_end = page + BIT(VADDR_L3_OFFSET_BITS);
-        u64 stop = end < page_end ? end : page_end;
-        const u64 *sub = L3_IS_TABLE(l3d) ? (const u64 *)(l3d & PTE_TARGET_MASK) : NULL;
-        if (!hv_s2hr_page_is_hook(l3d, sub, a - page, stop - a, h))
+        if (sub) {
+            u64 stop = end < next ? end : next;
+            if (!hv_s2hr_page_is_hook(d, sub, a - page, stop - a, h))
+                return false;
+        } else if (!hv_s2hr_is_hook(d, h)) {
             return false;
-        a = page_end;
+        }
+        a = next;
     }
     return true;
+}
+
+/* What covers the word at ipa (the AP GPIO probe verb); same walk, same lock rule. */
+int hv_stage2_word_kind(u64 ipa, hv_hook_t *hook)
+{
+    const u64 *sub;
+    u64 next;
+    u64 d = hv_stage2_cover(ipa, &sub, &next);
+    if (sub)
+        return hv_s2hr_word_kind(d, sub, ipa & (BIT(VADDR_L3_OFFSET_BITS) - 1), (u64)hook);
+    return hv_s2hr_leaf_kind(d, (u64)hook);
 }
 #endif

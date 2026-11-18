@@ -593,6 +593,10 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
         case P_HV_APGPIO_STATS:
             reply->retval = hv_apgpio_filter_stats();
             break;
+        case P_HV_APGPIO_PROBE:
+            // args: pin, value (data bit must be 0); inside a proxy session, so under the big lock
+            reply->retval = hv_apgpio_filter_probe((u32)request->args[0], (u32)request->args[1]);
+            break;
 #endif
 #ifdef HV_APPLE_AUDIO_SDZ_RELEASE
         case P_HV_SDZG_REPORT:

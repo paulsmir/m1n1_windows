@@ -61,4 +61,35 @@ static inline bool hv_s2hr_page_is_hook(u64 l3, const u64 *sub, u64 off, u64 len
     return true;
 }
 
+/* What covers one word (the AP GPIO probe verb reports it). */
+enum hv_s2hr_kind {
+    HV_S2HR_UNMAPPED = 0,   /* no entry: the guest access faults */
+    HV_S2HR_HOOK = 1,       /* the expected software hook */
+    HV_S2HR_HOOK_OTHER = 2, /* another software hook */
+    HV_S2HR_HW = 3,         /* a hardware (pass-through) entry: the guest reaches the device */
+    HV_S2HR_SW_OTHER = 4,   /* another software entry (map, proxy hook) */
+};
+
+static inline enum hv_s2hr_kind hv_s2hr_leaf_kind(u64 d, u64 hook)
+{
+    if (!d)
+        return HV_S2HR_UNMAPPED;
+    if (d & HV_S2HR_PTE_VALID)
+        return HV_S2HR_HW;
+    if (((d & HV_S2HR_SPTE_MASK) >> HV_S2HR_SPTE_SHIFT) == HV_S2HR_SPTE_HOOK)
+        return (d & HV_S2HR_TARGET_L4) == hook ? HV_S2HR_HOOK : HV_S2HR_HOOK_OTHER;
+    return HV_S2HR_SW_OTHER;
+}
+
+/* One word at off within the page whose L3 descriptor is l3 (sub: its subpage table, if any). */
+static inline enum hv_s2hr_kind hv_s2hr_word_kind(u64 l3, const u64 *sub, u64 off, u64 hook)
+{
+    if (!hv_s2hr_is_subtable(l3))
+        return hv_s2hr_leaf_kind(l3, hook);
+    u32 i = (u32)(off >> HV_S2HR_SUBPAGE_SHIFT);
+    if (!sub || i >= HV_S2HR_SUBPAGES)
+        return HV_S2HR_UNMAPPED;
+    return hv_s2hr_leaf_kind(sub[i], hook);
+}
+
 #endif
