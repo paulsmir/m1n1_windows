@@ -28,8 +28,9 @@ const u32 hv_apple_audio_power_path_count =
     sizeof(hv_apple_audio_power_paths) / sizeof(hv_apple_audio_power_paths[0]);
 
 #ifndef HV_APPLE_AUDIO_HOST_TEST
-/* The A1 plan maps at most HV_AUDIO_MMIO_COUNT blocks: its launch-contract stage-2 budget. */
-_Static_assert(HV_AUDIO_MMIO_COUNT <= HV_STAGE2_OWNER_AUDIO_MAX, "audio stage-2 budget");
+/* The A1 plan installs no stage-2 mapping (17603938): HV_STAGE2_OWNER_AUDIO_MAX is 0, and
+ * hv_apple_audio_test bounds the plan's MAP and ROUTE actions by the declared budgets. */
+_Static_assert(HV_STAGE2_OWNER_AUDIO_MAX == 0u, "a mapping A1 plan needs its stage-2 budget back");
 #endif
 
 const char *const hv_apple_audio_mmio_paths[HV_AUDIO_MMIO_COUNT] = {

@@ -38,7 +38,7 @@ struct hv_irq_route {
  * combination against the launch contract) and contributes it only under its build flag. */
 #define HV_IRQ_ROUTE_OWNER_APCIE_INTX_MAX 1u /* hv_apcie_ecam.c, one linked wireless port */
 #define HV_IRQ_ROUTE_OWNER_SMC_MAX        1u /* hv_smc_irq.c */
-#define HV_IRQ_ROUTE_OWNER_CAMERA_MAX     2u /* hv_camera_isp.c, ISP + its DART */
+#define HV_IRQ_ROUTE_OWNER_CAMERA_MAX     2u /* hv_camera_isp.c, ISP (AIC 246) + its DART (AIC 251) */
 #define HV_IRQ_ROUTE_OWNER_AUDIO_MAX      2u /* hv_apple_audio.c, ADMAC + codec I2C */
 #ifdef PCIE_WLAN_LINK
 #define HV_IRQ_ROUTE_OWNER_APCIE_INTX  HV_IRQ_ROUTE_OWNER_APCIE_INTX_MAX
