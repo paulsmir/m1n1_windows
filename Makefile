@@ -157,15 +157,29 @@ CFG += HV_APPLE_AUDIO_PLATFORM
 CFLAGS += -DHV_APPLE_AUDIO_HOOKS=1 -DHV_IRQ_ROUTE_OWNER_AUDIO=2u
 OBJECTS_APPLE_AUDIO := hv_apple_audio.o
 endif
-# APPLE_AUDIO_SDZ_RELEASE=1 (default off; requires APPLE_AUDIO_PLATFORM=1): the speaker SDZ
-# release lease page (P2, SPEAKER_STAGE3.md section 4): one EL2-emulated page, the lease
-# check in the HV tick and the PSCI latch.  Without it there is no object, hook or mapping.
+# Speaker SDZ guard page (P2, SPEAKER_STAGE3.md section 4; src/hv_apple_audio_guard.h): two levels,
+# both default off, both requiring APPLE_AUDIO_PLATFORM=1.
+#   APPLE_AUDIO_SDZ_GUARD_PAGE=1  level GUARD: page, tick, poll, quiesce, receipts; every RELEASE is
+#                                 refused and no pin write with level 1 is compiled;
+#   APPLE_AUDIO_SDZ_RELEASE=1     level RELEASE: GUARD + the raise path (implies GUARD_PAGE).
+# HV_APPLE_AUDIO_SDZ_RELEASE marks the guard object at both levels (the call sites use it);
+# HV_APPLE_AUDIO_SDZ_RAISE marks the raise path.  The *_BUILD markers put the level into
+# build_cfg.h, so a level change rebuilds every object.  Without either flag: no object, hook or
+# mapping.
 ifeq ($(APPLE_AUDIO_SDZ_RELEASE),1)
-ifneq ($(APPLE_AUDIO_PLATFORM),1)
-$(error APPLE_AUDIO_SDZ_RELEASE requires APPLE_AUDIO_PLATFORM=1)
+override APPLE_AUDIO_SDZ_GUARD_PAGE := 1
 endif
-CFLAGS += -DHV_APPLE_AUDIO_SDZ_RELEASE=1
+ifeq ($(APPLE_AUDIO_SDZ_GUARD_PAGE),1)
+ifneq ($(APPLE_AUDIO_PLATFORM),1)
+$(error APPLE_AUDIO_SDZ_GUARD_PAGE / APPLE_AUDIO_SDZ_RELEASE require APPLE_AUDIO_PLATFORM=1)
+endif
+CFG += APPLE_AUDIO_SDZ_GUARD_PAGE_BUILD
+CFLAGS += -DHV_APPLE_AUDIO_SDZ_GUARD_PAGE=1 -DHV_APPLE_AUDIO_SDZ_RELEASE=1
 OBJECTS_APPLE_AUDIO += hv_apple_audio_guard.o
+endif
+ifeq ($(APPLE_AUDIO_SDZ_RELEASE),1)
+CFG += APPLE_AUDIO_SDZ_RELEASE_BUILD
+CFLAGS += -DHV_APPLE_AUDIO_SDZ_RAISE=1
 endif
 ifeq ($(HV_CAMERA_ISP),1)
 CFLAGS += -DHV_CAMERA_ISP=1
