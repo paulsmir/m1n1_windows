@@ -2,6 +2,9 @@
 
 #include "exception.h"
 #include "hv_sdz_quiesce.h"
+#ifdef HV_APPLE_AUDIO_SDZ_RELEASE
+u8 hv_sdz_fatal_busy[MAX_CPUS]; /* per-CPU: a fault inside the fatal quiesce does not recurse */
+#endif
 #include "aic.h"
 #include "aic_regs.h"
 #include "cpu_regs.h"
@@ -270,6 +273,8 @@ void exc_sync(u64 *regs)
 #else
 #define EXC_GUARD exc_guard
 #endif
+    /* D-SDZ-1 F1: before any print; an unguarded EL2 exception ends in flush_and_reboot. */
+    HV_SDZ_FATAL_QUIESCE(EXC_GUARD, (esr >> 26) & 0x3f);
 
     if ((spsr & 0xf) == 0 && ((esr >> 26) & 0x3f) == 0x3c && iss == 0) {
         // brk 0
@@ -337,12 +342,6 @@ void exc_sync(u64 *regs)
 
     sysop("isb");
     sysop("dsb sy");
-
-#ifdef HV_APPLE_AUDIO_SDZ_RELEASE
-    /* D-SDZ-1: an unguarded EL2 exception ends in flush_and_reboot below. */
-    if ((EXC_GUARD & GUARD_TYPE_MASK) == GUARD_OFF)
-        HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_EL2_FATAL, (esr >> 26) & 0x3f);
-#endif
 
     if (!(EXC_GUARD & GUARD_SILENT))
         print_regs(regs, el12);
@@ -495,11 +494,8 @@ void exc_serr(u64 *regs)
     //
     // TODO: this handling - right now we're doing the "pray we don't have to implement this" strategy.
     //
-#ifdef HV_APPLE_AUDIO_SDZ_RELEASE
-    /* D-SDZ-1: an unguarded EL2 SError ends in flush_and_reboot below. */
-    if ((EXC_GUARD & GUARD_TYPE_MASK) == GUARD_OFF)
-        HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_EL2_FATAL, 0x2f);
-#endif
+    /* D-SDZ-1 F2: an unguarded EL2 SError ends in flush_and_reboot below. */
+    HV_SDZ_FATAL_QUIESCE(EXC_GUARD, 0x2f);
 
     if (!(EXC_GUARD & GUARD_SILENT))
         printf("Exception: SError\n");

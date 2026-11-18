@@ -4,6 +4,7 @@
 #define HV_H
 
 #include "exception.h"
+#include "hv_sdz_quiesce.h" /* hv_panic() quiesces first (D-SDZ-1 P6) */
 #include "hv_sgi_diag.h"
 #include "iodev.h"
 #include "types.h"
@@ -117,6 +118,7 @@ void hv_do_panic(void);
 
 #define hv_panic(fmt, ...)                                                                         \
     do {                                                                                           \
+        HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_PANIC, 1); /* D-SDZ-1 P6: before the print */             \
         debug_printf("HV panic:" fmt, ##__VA_ARGS__);                                              \
         hv_do_panic();                                                                             \
         flush_and_reboot();                                                                        \

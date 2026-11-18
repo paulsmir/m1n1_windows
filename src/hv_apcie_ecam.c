@@ -554,7 +554,7 @@ static bool bar_diag_forward(struct exc_info *ctx, u64 ipa, u64 pa, u64 *val, bo
     }
     bar_diag_access(pa, val, write, width);
     if (unlocked)
-        HV_BHL_LOCK();
+        spin_lock(&bhl);
     u64 ticks = apcie_bar_diag_end(&bar_diag, cpu, mrs(CNTPCT_EL0), &faulted, &late);
 #ifdef APCIE_BAR_BOUND
     if (bar_bound.tripped && bar_bound.trip_cpu == cpu) {

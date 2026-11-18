@@ -24,7 +24,7 @@ body = hold[hold.index("void hv_psci_off_hold(void)"):]
 # --wdt-cpu watchdog never barks into a second proxy on the same channel.
 # Finding 5: a long SoC watchdog replaces RST-1's 3 s one, so a hold that no host ends
 # still returns to a fresh "Running proxy" (no operator needed).
-order = [body.index(s) for s in ("wdt_arm(HV_PSCI_OFF_HOLD_WDT_TICKS);", "HV_BHL_LOCK();",  # bhl, polling form (D-SDZ-2)
+order = [body.index(s) for s in ("wdt_arm(HV_PSCI_OFF_HOLD_WDT_TICKS);", "spin_lock(&bhl);",  # every lock wait polls (D-SDZ-2)
                                  "hv_wdt_suspend();", "HV POWEROFF hold",
                                  "iodev_console_flush_deadline(", "uartproxy_run(NULL);")]
 assert order == sorted(order), order

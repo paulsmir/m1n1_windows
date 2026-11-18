@@ -360,7 +360,7 @@ static void hv_maybe_switch_cpu(struct exc_info *ctx, uartproxy_boot_reason_t re
             spin_unlock(&bhl);
             while (hv_want_cpu != -1)
                 HV_SDZ_WAIT_RELAX();
-            HV_BHL_LOCK();
+            spin_lock(&bhl);
         }
     }
 }
@@ -381,7 +381,7 @@ void hv_exc_proxy(struct exc_info *ctx, uartproxy_boot_reason_t reason, u32 type
             spin_unlock(&bhl);
             while ((hv_pinned_cpu != -1 && hv_pinned_cpu != smp_id()) || hv_want_cpu != -1)
                 HV_SDZ_WAIT_RELAX();
-            HV_BHL_LOCK();
+            spin_lock(&bhl);
         }
     }
 
@@ -1913,7 +1913,7 @@ static void hv_exc_entry(void)
 
     __atomic_and_fetch(&hv_cpus_in_guest, ~BIT(smp_id()), __ATOMIC_ACQUIRE);
     u64 bhl_request = mrs(CNTPCT_EL0);
-    HV_BHL_LOCK();
+    spin_lock(&bhl);
     hv_wdt_breadcrumb('X');
     exc_entry_time = mrs(CNTPCT_EL0);
     hv_exc_bhl_wait_ticks = exc_entry_time - bhl_request;
@@ -2221,7 +2221,7 @@ void hv_exc_sync(struct exc_info *ctx)
         hv_wdt_breadcrumb('+');
         if (advance_elr)
             ctx->elr += 4;
-    } else {
+    } else { HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_PROXY, HV_SDZG_PROXY_DETAIL(START_EXCEPTION_LOWER, EXC_SYNC)); /* P5 */
         hv_wdt_breadcrumb('-');
         printf("HV UNHANDLED SYNC: cpu=%d ec=0x%x elr=0x%lx esr=0x%lx far=0x%lx "
                "afsr1=0x%lx spsr=0x%lx x0=0x%lx x1=0x%lx x18=0x%lx sp1=0x%lx\n",
@@ -2596,7 +2596,7 @@ void hv_exc_serr(struct exc_info *ctx)
     hv_exc_entry();
 #ifdef PCIE_WLAN_DMA
     {
-        enum hv_serror_action a = hv_serror_decide(&hv_serror_policy);
+        enum hv_serror_action a = hv_serror_decide(&hv_serror_policy); if (a == HV_SERROR_PROXY) HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_PROXY, HV_SDZG_PROXY_DETAIL(START_EXCEPTION_LOWER, EXC_SERROR)); /* P5 */
         if (a != HV_SERROR_INJECT_QUIET)
             hv_apcie_serror_diag(ctx);
         if (a != HV_SERROR_PROXY) {

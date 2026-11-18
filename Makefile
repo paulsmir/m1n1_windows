@@ -716,8 +716,10 @@ build/build_tag.h: FORCE
 # change of its content (any level marker) deletes every object: GNU make 3.81 -j8 rebuilt only
 # part of the tree after a flag change, with the FORCE rule and with parse-time generation alike
 # (-j1 rebuilt all; finding 17, tests/build_cfg_parse_time_contract_test.py).  Unchanged content
-# keeps the objects and the old mtime.
-BUILD_CFG_UPDATE := $(shell mkdir -p build && for i in $(CFG); do echo "\#define $$i"; done > build/build_cfg.tmp && (cmp -s build/build_cfg.h build/build_cfg.tmp 2>/dev/null || (mv -f build/build_cfg.tmp build/build_cfg.h && find build -name '*.o' -delete && echo changed)); rm -f build/build_cfg.tmp)
+# keeps the objects and the old mtime.  '#' comes from a variable: GNU make 3.81 needs the escape
+# inside a function, 4.3 no longer strips it there (round-2 item 7).
+BUILD_CFG_HASH := \#
+BUILD_CFG_UPDATE := $(shell mkdir -p build && for i in $(CFG); do echo "$(BUILD_CFG_HASH)define $$i"; done > build/build_cfg.tmp && (cmp -s build/build_cfg.h build/build_cfg.tmp 2>/dev/null || (mv -f build/build_cfg.tmp build/build_cfg.h && find build -name '*.o' -delete && echo changed)); rm -f build/build_cfg.tmp)
 ifneq ($(BUILD_CFG_UPDATE),)
 $(info   CFG   build/build_cfg.h)
 endif

@@ -350,7 +350,7 @@ bool hv_init(void)
         // Enable physical timer for EL1
         msr(CNTHCTL_EL2, CNTHCTL_EL1PTEN | CNTHCTL_EL1PCTEN);
 
-    }
+    } HV_SDZ_EVENT_STREAM_ON(); /* before secondaries copy CNTHCTL_EL2 */
 
     hv_configure_guest_wfi();
 
@@ -476,7 +476,7 @@ void hv_start(void *entry, u64 regs[4])
     hv_arm_tick(false);
     hv_pinned_cpu = -1;
     hv_want_cpu = -1;
-    hv_cpus_in_guest = BIT(smp_id()); HV_SDZ_ONLINE_UP(); /* D4: boot CPU */
+    hv_cpus_in_guest = BIT(smp_id()); HV_SDZ_ONLINE_SELF_UP(); /* D4: boot CPU, own bit */
 
     u64 adt_base;
     if(chip_id == T8103 || chip_id == T8112)
@@ -489,8 +489,8 @@ void hv_start(void *entry, u64 regs[4])
 
     hv_enter_guest(regs[0], regs[1], regs[2], regs[3], entry);
     HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_EXIT_GUEST, 1); /* D-SDZ-1 X2: main CPU out of the guest */
-    __atomic_and_fetch(&hv_cpus_in_guest, ~BIT(smp_id()), __ATOMIC_ACQUIRE); HV_SDZ_ONLINE_DOWN();
-    HV_BHL_LOCK();
+    __atomic_and_fetch(&hv_cpus_in_guest, ~BIT(smp_id()), __ATOMIC_ACQUIRE); HV_SDZ_ONLINE_SELF_DOWN();
+    spin_lock(&bhl);
 
     hv_wdt_stop();
 
@@ -499,7 +499,7 @@ void hv_start(void *entry, u64 regs[4])
     spin_unlock(&bhl);
     // Wait a bit for the guest CPUs to exit on their own if they are in the process.
     udelay(200000);
-    HV_BHL_LOCK();
+    spin_lock(&bhl);
 
     hv_started_cpus[boot_cpu_idx] = false;
 
@@ -512,7 +512,7 @@ void hv_start(void *entry, u64 regs[4])
             printf("HV: Waiting for CPU %d to exit\n", i);
             spin_unlock(&bhl);
             smp_wait(i);
-            HV_BHL_LOCK();
+            spin_lock(&bhl);
             hv_started_cpus[i] = false;
         }
     }
@@ -577,12 +577,12 @@ static void hv_enter_secondary(struct hv_secondary_launch_context *launch)
     sysop("dmb ish");
     void *entry = launch->entry;
     u64 regs[4];
-    memcpy(regs, launch->regs, sizeof(regs));
+    memcpy(regs, launch->regs, sizeof(regs)); HV_SDZ_ONLINE_SELF_UP(); /* D4: on the target itself */
 
     printf("HV: Secondary %d consumed entry=%p x0=0x%lx\n", smp_id(), entry, regs[0]);
     hv_enter_guest(regs[0], regs[1], regs[2], regs[3], entry);
-    HV_SDZ_ONLINE_DOWN(); /* D4: this secondary left the guest */
-    HV_BHL_LOCK();
+    HV_SDZ_ONLINE_SELF_DOWN(); /* D4: this secondary left the guest, own bit */
+    spin_lock(&bhl);
 
     printf("HV: Exiting from CPU %d\n", smp_id());
 
@@ -593,7 +593,7 @@ static void hv_enter_secondary(struct hv_secondary_launch_context *launch)
 }
 
 void hv_start_secondary(int cpu, void *entry, u64 regs[4])
-{
+{   HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_OTHER, 3); /* D-SDZ-1 S3: prints, flushes, smp waits below */
     if (cpu < 0 || cpu >= MAX_CPUS)
         return;
 
@@ -613,7 +613,7 @@ void hv_start_secondary(int cpu, void *entry, u64 regs[4])
     iodev_console_flush();
 
     printf("HV: Entering guest secondary %d at %p\n", cpu, entry);
-    hv_started_cpus[cpu] = true; HV_SDZ_ONLINE_UP(); /* D4: secondary */
+    hv_started_cpus[cpu] = true;
     __atomic_or_fetch(&hv_cpus_in_guest, BIT(cpu), __ATOMIC_ACQ_REL);
 
     iodev_console_flush();
@@ -1488,14 +1488,15 @@ void hv_quarantine_guest(void)
 }
 
 #ifdef HV_APPLE_AUDIO_SDZ_RELEASE
-/* D4 (rule c): CPUs currently running the guest, for the speaker guard's grant facts.  Incremented
- * when a CPU is started into the guest (boot CPU, hv_start_secondary incl. PSCI CPU_ON), decremented
- * when it leaves (PSCI CPU_OFF, guest exit).  One atomic word, safe to read on any CPU in any context. */
-u32 hv_sdz_online_count;
+/* D4 (rule c): CPUs currently running the guest, for the speaker guard's grant facts.  One bit per
+ * CPU, set and cleared only by that CPU itself (entering the guest; its own CPU_OFF or guest exit),
+ * so a guest CPU_ON of an online or boot CPU cannot inflate it (round-2 review finding 2).  The
+ * getter returns the population count. */
+u64 hv_sdz_online_mask;
 
 u32 hv_online_cpu_count(void)
 {
-    return __atomic_load_n(&hv_sdz_online_count, __ATOMIC_ACQUIRE);
+    return hv_sdz_online_count(__atomic_load_n(&hv_sdz_online_mask, __ATOMIC_ACQUIRE));
 }
 
 #ifndef HV_APGPIO_FILTER

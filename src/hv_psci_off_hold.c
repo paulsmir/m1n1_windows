@@ -37,7 +37,7 @@ extern spinlock_t bhl;
 void hv_psci_off_hold(void)
 {
     wdt_arm(HV_PSCI_OFF_HOLD_WDT_TICKS);
-    HV_BHL_LOCK();
+    spin_lock(&bhl);
     hv_wdt_suspend();
     printf("HV POWEROFF hold cpu=%d: guest PSCI SYSTEM_OFF, no reset; boot-mode proxy "
            "available, the host reboots with p.reboot(); SoC watchdog reset in 150 s\n",

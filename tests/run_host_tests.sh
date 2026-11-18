@@ -138,6 +138,7 @@ hv_apple_audio_guard_test
 hv_apple_audio_guard_page_test
 hv_apple_audio_guard_contract_test
 hv_sdz_quiesce_contract_test
+hv_sdz_online_test
 build_cfg_parse_time_contract_test
 hv_apple_audio_amp_bus_contract_test
 "
@@ -630,6 +631,9 @@ for name in "$@"; do
         hv_usb_pc_test)
             definitions="-DHV_USB_PC_HOST_TEST"
             sources="$sources src/hv_usb_pc.c"
+            ;;
+        hv_sdz_online_test)
+            definitions="-DHV_SDZ_ONLINE_HOST_TEST"
             ;;
         hv_apgpio_filter_test)
             definitions="-DHV_APGPIO_FILTER_HOST_TEST"

@@ -13,7 +13,9 @@ mk = (Path(__file__).resolve().parents[1] / "Makefile").read_text()
 m = re.search(r"^BUILD_CFG_UPDATE := \$\(shell (.*)\)$", mk, re.M)
 assert m, "build_cfg.h must be generated at parse time"
 sh = m.group(1)
-assert 'echo "\\#define $$i"' in sh and "for i in $(CFG)" in sh
+# '#' from a variable defined outside any function: works on GNU make 3.81 and 4.3+ alike
+assert 'echo "$(BUILD_CFG_HASH)define $$i"' in sh and "for i in $(CFG)" in sh and "\\#" not in sh
+assert re.search(r"^BUILD_CFG_HASH := \\#$", mk, re.M)
 assert "cmp -s build/build_cfg.h build/build_cfg.tmp" in sh
 # a changed header removes every object (the mtime comparison alone left stale objects under -j8)
 assert "(mv -f build/build_cfg.tmp build/build_cfg.h && find build -name '*.o' -delete && echo changed)" in sh

@@ -445,6 +445,7 @@ void spin_unlock(spinlock_t *lock);
 
 #define panic(fmt, ...)                                                                            \
     do {                                                                                           \
+        HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_EL2_FATAL, 0x9a); /* D-SDZ-1 F3: before the print */      \
         debug_printf(fmt, ##__VA_ARGS__);                                                          \
         flush_and_reboot();                                                                        \
     } while (0)
@@ -524,5 +525,8 @@ bool supports_arch_retention(void);
 bool supports_gxf(void);
 bool supports_pan(void);
 u64 top_of_memory_alloc(size_t size);
+
+/* panic() quiesces the speaker SDZ guard first (D-SDZ-1 F3); the macro is empty without the flag. */
+#include "hv_sdz_quiesce.h"
 
 #endif
