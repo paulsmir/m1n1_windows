@@ -364,7 +364,7 @@ enum hv_sdzg_effect {
 #define HV_SDZG_FACT_ARMED 0x4u
 #define HV_SDZG_FACT_CADENCE 0x8u
 #define HV_SDZG_FACT_AMP_BUS_OK 0x10u
-#define HV_SDZG_FACT_FILTER_DENY 0x20u
+#define HV_SDZG_FACT_FILTER_DENY 0x20u /* as judged at the last RELEASE request (0 before the first one) */
 #define HV_SDZG_FACT_LATCHED 0x40u
 #define HV_SDZG_FACT_INHIBITED 0x80u
 #define HV_SDZG_FACT_ALIVE 0x100u
@@ -605,7 +605,10 @@ void hv_sdzg_test_point(struct hv_sdzg_rt *rt, enum hv_sdzg_test_point where);
  *
  * The guard reads, through its injected getters (declared in hv_apple_audio_guard.c):
  *   u32 hv_online_cpu_count(void);             hv.c: guest CPUs online (D4)
- *   bool hv_apgpio_filter_deny_active(void);   filter module: AP GPIO filter installed, deny (D5)
+ *   bool hv_apgpio_filter_deny_active(void);   filter module: AP GPIO filter installed, deny (D5).  Called ONLY
+ *                                              at a RELEASE request inside the page access (big lock held):
+ *                                              it walks the AP GPIO stage-2 entries and answers false
+ *                                              without the big lock.  RENEW keeps the RELEASE-time value.
  *   bool hv_apple_audio_amp_bus_refused(void); weak, platform plan (P1): an amp bus was refused (D6);
  *                                              absent = refused (every RELEASE DENIED(AMP_BUS))
  */

@@ -722,7 +722,7 @@ static void rt_refresh_live(struct hv_sdzg_rt *rt, u64 now)
      * (another CPU's tick between the two loads) is alive, not stale (A2). */
     l->alive = tick && (now < tick || now - tick <= ms_ticks(&rt->g, HV_SDZG_ALIVE_MS));
     l->cpus_online = o->guest_cpus_online ? o->guest_cpus_online(o->ctx) : 0;
-    l->filter_deny = o->filter_deny_active ? o->filter_deny_active(o->ctx) : false;
+    /* filter_deny: evaluated only at a RELEASE request (hv_sdzg_rt_access), see there. */
     l->amp_bus_ok = o->amp_bus_refused ? !o->amp_bus_refused(o->ctx) : false;
     /* A11: counted from the last moment the pin was actually high; a later stamp is not ok. */
     l->low_ok = !high_end || (now >= high_end && now - high_end >= ms_ticks(&rt->g, HV_SDZG_MIN_LOW_MS));
@@ -842,6 +842,13 @@ bool hv_sdzg_rt_access(struct hv_sdzg_rt *rt, u32 cpu, bool write, u64 offset, i
     if (!rt->ops || !hv_sdzg_rt_enter(rt, cpu))
         return false;
     now = rt_now(rt);
+    /* D5 filter fact: only here, for a RELEASE.  The page access runs under the big lock, and the m1n1 getter
+     * walks every stage-2 entry of the AP GPIO block (up to 64 pages / 4096 subpage entries) and answers
+     * false without the big lock, so the tick, quiesce, poll and RENEW never call it; RENEW keeps the value
+     * judged at its RELEASE (the filter mode is fixed at launch).  FACTS bit 5 shows the last judged value. */
+    if (write && offset == HV_SDZG_REG_CTRL && !(*value >> 32) &&
+        HV_SDZG_CTRL_OP(*value) == HV_SDZG_CTRL_RELEASE)
+        rt->g.live.filter_deny = rt->ops->filter_deny_active ? rt->ops->filter_deny_active(rt->ops->ctx) : false;
     if (write)
         hv_sdzg_rt_apply(rt, hv_sdzg_write(&rt->g, offset, width, *value, now));
     else

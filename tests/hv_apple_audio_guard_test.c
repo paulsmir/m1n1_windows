@@ -1281,6 +1281,7 @@ static void test_quiesce_lock_held(void)
     hv_sdzg_rt_quiesce(&rt, 3, HV_SDZG_QUIESCE_PROXY, 0);
     CHECK(f.level == 0);
     f.highs = 0;
+    rt.g.live.filter_deny = true; /* as judged by hv_sdzg_rt_access at this RELEASE (white box bypasses it) */
     hv_sdzg_rt_apply(&rt, hv_sdzg_write(&rt.g, HV_SDZG_REG_CTRL, 2, ctrl_word(HV_SDZG_CTRL_RELEASE), f.now));
     CHECK(f.level == 0 && f.highs == 0);
     hv_sdzg_rt_leave(&rt);
@@ -1297,6 +1298,7 @@ static void test_quiesce_lock_held(void)
     CHECK(rt.g.state == HV_SDZG_LOW);
     rt.g.live.inhibited = false; /* as if refreshed before the quiesce */
     rt.g.live.low_ok = true;
+    rt.g.live.filter_deny = true; /* as judged at the RELEASE request */
     f.highs = 0;
     hv_sdzg_rt_apply(&rt, hv_sdzg_write(&rt.g, HV_SDZG_REG_CTRL, 2, ctrl_word(HV_SDZG_CTRL_RELEASE), f.now));
     CHECK(f.highs == 0 && f.level == 0 && rt.g.state == HV_SDZG_REVOKED);
@@ -1597,9 +1599,16 @@ static void test_protocol_v4(void)
     /* FACTS through the runtime layer */
     rt_setup(&rt, &f, &rt_facts_ok);
     facts = rt_rd(&rt, 0, HV_SDZG_REG_FACTS);
+    /* FILTER_DENY is judged only at a RELEASE request: clear until the first one */
     CHECK((facts & 0x7ffu) == (HV_SDZG_FACT_RELEASE_LEVEL | HV_SDZG_FACT_PLATFORM | HV_SDZG_FACT_ARMED |
-                                HV_SDZG_FACT_CADENCE | HV_SDZG_FACT_AMP_BUS_OK | HV_SDZG_FACT_FILTER_DENY |
+                                HV_SDZG_FACT_CADENCE | HV_SDZG_FACT_AMP_BUS_OK |
                                 HV_SDZG_FACT_ALIVE | HV_SDZG_FACT_LOW_OK | HV_SDZG_FACT_CPUS_OK));
+    CHECK(rt_wr(&rt, 0, HV_SDZG_REG_CTRL, HV_SDZG_CTRL(HV_SDZG_CTRL_RELEASE, 100, 9)));
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_FACTS) & HV_SDZG_FACT_FILTER_DENY);
+    CHECK(rt_wr(&rt, 0, HV_SDZG_REG_CTRL, HV_SDZG_CTRL(HV_SDZG_CTRL_DROP, 0, 10)));
+    rt_run(&rt, &f, MS(20));
+    f.highs = 0;
+    facts = rt_rd(&rt, 0, HV_SDZG_REG_FACTS);
     CHECK(HV_SDZG_FACT_CPUS_ONLINE(facts) == 8 && HV_SDZG_FACT_CPU_COUNT(facts) == 8);
     f.cpus = 0xffffffffu; /* an underflowed count (probe N6) */
     facts = rt_rd(&rt, 0, HV_SDZG_REG_FACTS);
