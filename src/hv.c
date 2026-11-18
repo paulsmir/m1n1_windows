@@ -1497,4 +1497,12 @@ u32 hv_online_cpu_count(void)
 {
     return __atomic_load_n(&hv_sdz_online_count, __ATOMIC_ACQUIRE);
 }
+
+#ifndef HV_APGPIO_FILTER
+/* D5: no AP GPIO filter linked, so the guest is not kept off the SDZ pin: the fact is false. */
+bool hv_apgpio_filter_deny_active(void)
+{
+    return false;
+}
+#endif
 #endif

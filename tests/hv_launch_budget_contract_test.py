@@ -47,16 +47,17 @@ BASE_MAP_SITES = {  # covered by HV_STAGE2_BUDGET_J313_BASE (measured, EXP2495)
 OWNER_MAP_SITES = {
     "src/hv_apcie_ecam.c": define(budget, "HV_STAGE2_OWNER_WLAN_MAX"),  # one map per site
     "src/hv_apgpio_filter_hv.c": 1,  # the block hook (the zone split is the launcher's map pass)
+    "src/hv_apple_audio_guard.c": define(budget, "HV_STAGE2_OWNER_AUDIO_GUARD_MAX"),  # the page hook
 }
 assert maps == {**BASE_MAP_SITES, **OWNER_MAP_SITES}, maps
 assert define(budget, "HV_STAGE2_BUDGET_J313_BASE") == 59
 assert define(budget, "HV_STAGE2_OWNER_CAMERA_MAX") == 0 and "src/hv_camera_isp.c" not in maps
 assert define(budget, "HV_STAGE2_OWNER_SMC_MAX") == 0 and "src/hv_smc_irq.c" not in maps
-# A1 plan maps nothing (17603938); the declared-only owners have no code yet (budget only).
+# A1 plan maps nothing (17603938); the guard page hook is counted once (both SDZ guard levels).
 assert define(budget, "HV_STAGE2_OWNER_AUDIO_MAX") == 0 and "src/hv_apple_audio.c" not in maps
 assert define(budget, "HV_STAGE2_OWNER_AUDIO_GUARD_MAX") == 1
 assert define(budget, "HV_STAGE2_OWNER_APGPIO_FILTER_MAX") == 2  # hook + /arm-io zone split
-assert maps.get("src/hv_apple_audio_guard.c", 0) <= define(budget, "HV_STAGE2_OWNER_AUDIO_GUARD_MAX")
+assert maps["src/hv_apple_audio_guard.c"] == define(budget, "HV_STAGE2_OWNER_AUDIO_GUARD_MAX")
 assert maps.get("src/hv_apgpio_filter_hv.c", 0) == 1  # its only map: the block hook
 
 # IRQ routes: one registration per route except the audio plan executor (bounded in its test).

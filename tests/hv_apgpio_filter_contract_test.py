@@ -59,9 +59,9 @@ ga = ga[:ga.index("\n}\n")]
 assert re.search(r"#ifdef HV_APGPIO_FILTER_DENY\s+return __atomic_load_n\(&installed, __ATOMIC_ACQUIRE\);\s+"
                  r"#else\s+return false;\s+#endif", ga), ga
 assert "installed = r == 0;" not in glue or "__atomic_store_n(&installed, r == 0, __ATOMIC_RELEASE);" in glue
-fl = hv_h[hv_h.index("#ifdef HV_APGPIO_FILTER\n"):]
-fl = fl[:fl.index("#endif")]
-on_, off_ = fl.split("#else")
-assert "bool hv_apgpio_filter_deny_active(void);" in on_
-assert "static inline bool hv_apgpio_filter_deny_active(void)\n{\n    return false;\n}" in off_
+# A real linkable symbol (the guard reads it through an extern): declared once, unconditionally;
+# without the filter hv.c defines it as false in guard builds.
+assert hv_h.count("bool hv_apgpio_filter_deny_active(void);") == 1 and "static inline bool hv_apgpio_filter_deny_active" not in hv_h
+hv_c = (ROOT / "src/hv.c").read_text()
+assert re.search(r"#ifndef HV_APGPIO_FILTER\s+(/\*[^*]*\*/\s+)?bool hv_apgpio_filter_deny_active\(void\)\s*\{\s*return false;\s*\}\s*#endif", hv_c)
 print("hv_apgpio_filter_contract_test: PASS")

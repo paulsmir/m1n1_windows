@@ -192,14 +192,12 @@ bool hv_apgpio_filter_install(u64 base, u64 size, u32 pin_count);
 u64 hv_apgpio_filter_stats(void);
 void hv_apgpio_filter_report(void);
 #define HV_APGPIO_REPORT() hv_apgpio_filter_report()
-bool hv_apgpio_filter_deny_active(void);
 #else
 #define HV_APGPIO_REPORT() do { } while (0)
-static inline bool hv_apgpio_filter_deny_active(void)
-{
-    return false;
-}
 #endif
+/* D5 grant fact (speaker SDZ guard): a linkable symbol in every build that has a caller - the
+ * filter module defines it; without the filter hv.c defines it as false. */
+bool hv_apgpio_filter_deny_active(void);
 
 /* IRQ_PACE (make flag, EXP2633/EXP2636): storm pacing for routed LEVEL lines; see
  * hv_irq_pace.h.  Off: injection, EOI unmask and tick are unchanged. */

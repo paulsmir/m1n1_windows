@@ -181,7 +181,12 @@ mk = (ROOT / "Makefile").read_text()
 plat = mk[mk.index("ifeq ($(APPLE_AUDIO_PLATFORM),1)"):]
 plat = plat[:plat.index("endif")]
 assert "-DHV_APPLE_AUDIO_HOOKS=1" in plat
-assert "APPLE_AUDIO_SDZ_RELEASE requires APPLE_AUDIO_PLATFORM=1" in mk
+assert "APPLE_AUDIO_SDZ_GUARD_PAGE / APPLE_AUDIO_SDZ_RELEASE require APPLE_AUDIO_PLATFORM=1" in mk
+# Both levels define HV_APPLE_AUDIO_SDZ_RELEASE (the call sites' macro); only RELEASE adds the raise.
+gp = mk[mk.index("ifeq ($(APPLE_AUDIO_SDZ_GUARD_PAGE),1)"):]
+gp = gp[:gp.index("\nendif\n", gp.index("CFLAGS +="))]
+assert "-DHV_APPLE_AUDIO_SDZ_RELEASE=1" in gp and "HV_APPLE_AUDIO_SDZ_RAISE" not in gp
+assert "override APPLE_AUDIO_SDZ_GUARD_PAGE := 1" in mk
 
 # (b) funnels quiesce first (the first statement of the function).
 ENTRY = {
@@ -191,7 +196,7 @@ ENTRY = {
                      "HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_PROXY, HV_SDZG_PROXY_DETAIL(reason, type));"},
     "src/hv_wdt.c": {"hv_do_panic": "HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_PANIC,",
                      "hv_wdt_bark": "HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_WDT_BARK,"},
-    "src/iodev.c": {"iodev_console_flush": "HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_OTHER, 0xf1);"},
+    "src/iodev.c": {"iodev_console_flush": "HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_CONSOLE_FLUSH, 0);"},
     "src/utils.c": {"flush_and_reboot": "HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_REBOOT,",
                     "__assert_fail": "HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_EL2_FATAL,"},
     "src/chainload.c": {"chainload_image": "HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_CHAINLOAD,"},
