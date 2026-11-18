@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-
+#include "hv_sdz_quiesce.h" /* D-SDZ-1; kept off its own line: __LINE__ users below */
 // #define DEBUG
 
 #include "hv.h"
@@ -1009,7 +1009,7 @@ static void emit_mmiotrace(u64 pc, u64 addr, u64 *data, u64 width, u64 flags, bo
         evt.data = *data++;
         hv_wdt_suspend();
         uartproxy_send_event(EVT_MMIOTRACE, &evt, sizeof(evt));
-        if (sync) {
+        if (sync) { HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_PROXY, 0xe); /* P8: synchronous mmiotrace */
             iodev_flush(uartproxy_iodev);
         }
         hv_wdt_resume();

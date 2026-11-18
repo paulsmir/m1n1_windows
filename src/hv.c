@@ -476,7 +476,7 @@ void hv_start(void *entry, u64 regs[4])
     hv_arm_tick(false);
     hv_pinned_cpu = -1;
     hv_want_cpu = -1;
-    hv_cpus_in_guest = BIT(smp_id());
+    hv_cpus_in_guest = BIT(smp_id()); HV_SDZ_ONLINE_UP(); /* D4: boot CPU */
 
     u64 adt_base;
     if(chip_id == T8103 || chip_id == T8112)
@@ -488,9 +488,9 @@ void hv_start(void *entry, u64 regs[4])
     hv_map_hw(adt_base, (u64)adt, ALIGN_UP(cur_boot_args.devtree_size, SZ_16K));
 
     hv_enter_guest(regs[0], regs[1], regs[2], regs[3], entry);
-
-    __atomic_and_fetch(&hv_cpus_in_guest, ~BIT(smp_id()), __ATOMIC_ACQUIRE);
-    spin_lock(&bhl);
+    HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_EXIT_GUEST, 1); /* D-SDZ-1 X2: main CPU out of the guest */
+    __atomic_and_fetch(&hv_cpus_in_guest, ~BIT(smp_id()), __ATOMIC_ACQUIRE); HV_SDZ_ONLINE_DOWN();
+    HV_BHL_LOCK();
 
     hv_wdt_stop();
 
@@ -499,7 +499,7 @@ void hv_start(void *entry, u64 regs[4])
     spin_unlock(&bhl);
     // Wait a bit for the guest CPUs to exit on their own if they are in the process.
     udelay(200000);
-    spin_lock(&bhl);
+    HV_BHL_LOCK();
 
     hv_started_cpus[boot_cpu_idx] = false;
 
@@ -512,7 +512,7 @@ void hv_start(void *entry, u64 regs[4])
             printf("HV: Waiting for CPU %d to exit\n", i);
             spin_unlock(&bhl);
             smp_wait(i);
-            spin_lock(&bhl);
+            HV_BHL_LOCK();
             hv_started_cpus[i] = false;
         }
     }
@@ -581,8 +581,8 @@ static void hv_enter_secondary(struct hv_secondary_launch_context *launch)
 
     printf("HV: Secondary %d consumed entry=%p x0=0x%lx\n", smp_id(), entry, regs[0]);
     hv_enter_guest(regs[0], regs[1], regs[2], regs[3], entry);
-
-    spin_lock(&bhl);
+    HV_SDZ_ONLINE_DOWN(); /* D4: this secondary left the guest */
+    HV_BHL_LOCK();
 
     printf("HV: Exiting from CPU %d\n", smp_id());
 
@@ -613,7 +613,7 @@ void hv_start_secondary(int cpu, void *entry, u64 regs[4])
     iodev_console_flush();
 
     printf("HV: Entering guest secondary %d at %p\n", cpu, entry);
-    hv_started_cpus[cpu] = true;
+    hv_started_cpus[cpu] = true; HV_SDZ_ONLINE_UP(); /* D4: secondary */
     __atomic_or_fetch(&hv_cpus_in_guest, BIT(cpu), __ATOMIC_ACQ_REL);
 
     iodev_console_flush();
@@ -1419,6 +1419,10 @@ static void hv_sample_pc(struct exc_info *ctx)
 
 void hv_tick(struct exc_info *ctx)
 {
+#ifdef HV_APPLE_AUDIO_SDZ_RELEASE
+    /* T2: first, before everything in the tick that can block (host proxy, console flush). */
+    hv_apple_audio_guard_tick();
+#endif
     hv_wdt_pet();
     struct hv_diag_sample_v1 diag_sample;
     if (hv_diag_tick(ctx, &diag_sample) && hv_runtime_diag_enabled())
@@ -1428,6 +1432,8 @@ void hv_tick(struct exc_info *ctx)
     hv_sample_pc(ctx);
     iodev_handle_events(uartproxy_iodev);
     if (iodev_can_read(uartproxy_iodev)) {
+        /* P1: the dump and the flush below come before hv_exc_proxy. */
+        HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_PROXY, HV_SDZG_PROXY_DETAIL(START_HV, HV_USER_INTERRUPT));
         /*
          * Publish diagnostics before entering uartproxy.  A wedged secondary
          * may make the later time-stealing rendezvous fail, but these records
@@ -1446,10 +1452,6 @@ void hv_tick(struct exc_info *ctx)
 #endif
     hv_fb_stream_tick(&hv_framebuffer_stream);
     hv_cppc_tick();
-#ifdef HV_APPLE_AUDIO_SDZ_RELEASE
-    /* Lease deadline every tick, speaker TX SERDES every 10 ms; nothing unless a lease is granted. */
-    hv_apple_audio_guard_tick();
-#endif
 #ifndef HV_SCANOUT_SERVICE_EXIT
     /* EXP2257: one bounded scanout step per HV tick (5 kHz, CPU0) instead of one per
      * slow guest exit (~77k/s idle steps, EXP2256 BROKERLOCK service class). */
@@ -1469,14 +1471,14 @@ bool hv_guest_has_started(void)
     return false;
 }
 void hv_quarantine_park(void)
-{   HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_EL2_FATAL, 0x51); /* D-SDZ-1: parks for good, no reset */
+{   HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_QUARANTINE, 1); /* D-SDZ-1 Q2: parks for good, no reset */
     __atomic_and_fetch(&hv_cpus_in_guest,~BIT(smp_id()),__ATOMIC_ACQ_REL);
     __atomic_or_fetch(&hv_guest_quarantine_observed,BIT(smp_id()),__ATOMIC_ACQ_REL);
     sysop("msr daifset, 15");
     for(;;)sysop("wfe");
 }
 void hv_quarantine_guest(void)
-{
+{   HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_QUARANTINE, 0); /* D-SDZ-1 Q1: before the flag, wdt suspend, IPIs */
     __atomic_store_n(&hv_guest_quarantine_active,1,__ATOMIC_RELEASE);
     __atomic_store_n(&hv_rendezvous_active,true,__ATOMIC_RELEASE);
     hv_wdt_suspend();
@@ -1484,3 +1486,15 @@ void hv_quarantine_guest(void)
         if(i!=(unsigned)smp_id() && hv_started_cpus[i])smp_send_ipi(i);
     hv_quarantine_park();
 }
+
+#ifdef HV_APPLE_AUDIO_SDZ_RELEASE
+/* D4 (rule c): CPUs currently running the guest, for the speaker guard's grant facts.  Incremented
+ * when a CPU is started into the guest (boot CPU, hv_start_secondary incl. PSCI CPU_ON), decremented
+ * when it leaves (PSCI CPU_OFF, guest exit).  One atomic word, safe to read on any CPU in any context. */
+u32 hv_sdz_online_count;
+
+u32 hv_online_cpu_count(void)
+{
+    return __atomic_load_n(&hv_sdz_online_count, __ATOMIC_ACQUIRE);
+}
+#endif

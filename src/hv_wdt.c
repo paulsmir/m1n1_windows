@@ -53,7 +53,7 @@ void hv_do_panic(void)
 void hv_wdt_bark(void)
 {
     /* D-SDZ-1: the CPU watchdog enters the proxy directly (not through hv_exc_proxy). */
-    HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_PROXY, HV_SDZG_PROXY_DETAIL(START_HV, HV_WDT_BARK));
+    HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_WDT_BARK, 0);
     uart_puts("HV watchdog: bark!");
 
     uart_printf("Breadcrumbs: ");

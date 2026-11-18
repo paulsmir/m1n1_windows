@@ -359,8 +359,8 @@ static void hv_maybe_switch_cpu(struct exc_info *ctx, uartproxy_boot_reason_t re
             // Unlock the HV so the target CPU can get into the proxy
             spin_unlock(&bhl);
             while (hv_want_cpu != -1)
-                sysop("dmb sy");
-            spin_lock(&bhl);
+                HV_SDZ_WAIT_RELAX();
+            HV_BHL_LOCK();
         }
     }
 }
@@ -380,8 +380,8 @@ void hv_exc_proxy(struct exc_info *ctx, uartproxy_boot_reason_t reason, u32 type
             // Unlock the HV so the target CPU can get into the proxy
             spin_unlock(&bhl);
             while ((hv_pinned_cpu != -1 && hv_pinned_cpu != smp_id()) || hv_want_cpu != -1)
-                sysop("dmb sy");
-            spin_lock(&bhl);
+                HV_SDZ_WAIT_RELAX();
+            HV_BHL_LOCK();
         }
     }
 
@@ -1730,7 +1730,7 @@ static bool hv_handle_smc(struct exc_info *ctx) {
     // address so the caller can be identified: subtract the FD base (PcdFdBaseAddress,
     // 0x8510B4000) and look the offset up in Build/.../FV/FVMAIN.Fv.map.
     //
-    if (ctx->regs[0] == 0x84000009 || ctx->regs[0] == 0x84000008) {
+    if (ctx->regs[0] == 0x84000009 || ctx->regs[0] == 0x84000008) { HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_PSCI, 0); /* D-SDZ-1 S1 */
         //
         // RST-1: bound the whole reset/off path first.  Both end in a SoC watchdog reset
         // (hv_psci_reset_system and hv_psci_turn_off_system both end in reboot()), so
@@ -1913,7 +1913,7 @@ static void hv_exc_entry(void)
 
     __atomic_and_fetch(&hv_cpus_in_guest, ~BIT(smp_id()), __ATOMIC_ACQUIRE);
     u64 bhl_request = mrs(CNTPCT_EL0);
-    spin_lock(&bhl);
+    HV_BHL_LOCK();
     hv_wdt_breadcrumb('X');
     exc_entry_time = mrs(CNTPCT_EL0);
     hv_exc_bhl_wait_ticks = exc_entry_time - bhl_request;
@@ -2029,7 +2029,7 @@ void hv_exit_census_report(void)
 }
 
 void hv_exc_sync(struct exc_info *ctx)
-{
+{   HV_SDZ_POLL(); /* D-SDZ-2 (a): first statement of every EL2 vector handler */
     hv_wdt_breadcrumb('S');
     hv_get_context(ctx);
     bool handled = false;
@@ -2240,7 +2240,7 @@ void hv_exc_sync(struct exc_info *ctx)
 }
 
 void hv_exc_irq(struct exc_info *ctx)
-{
+{   HV_SDZ_POLL(); /* D-SDZ-2 (a): first statement of every EL2 vector handler */
     hv_exit_count(XC_IRQ);
 #ifdef ENABLE_VGIC_MODULE
     u32 reason = aic_ack();
@@ -2345,7 +2345,7 @@ void hv_exc_irq(struct exc_info *ctx)
 }
 
 void hv_exc_fiq(struct exc_info *ctx)
-{
+{   HV_SDZ_POLL(); /* D-SDZ-2 (a): first statement of every EL2 vector handler */
     hv_exit_count(XC_FIQ);
     bool tick = false;
 
@@ -2590,7 +2590,7 @@ struct hv_serror_policy hv_serror_policy; /* inject set by P_HV_SERROR_POLICY */
 #endif
 
 void hv_exc_serr(struct exc_info *ctx)
-{
+{   HV_SDZ_POLL(); /* D-SDZ-2 (a): first statement of every EL2 vector handler */
     hv_wdt_breadcrumb('E');
     hv_get_context(ctx);
     hv_exc_entry();

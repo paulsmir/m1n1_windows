@@ -9,34 +9,71 @@
  * any CPU).  Without APPLE_AUDIO_SDZ_RELEASE the macro is empty, so no object of any other
  * profile changes.  The list of sites and why each is needed: tests/hv_sdz_quiesce_contract_test.py.
  */
-/* PSCI detail for a CPU_OFF of the tick CPU (the tick does not migrate). */
+/* PSCI details for a CPU_OFF: the tick CPU (the tick does not migrate) / fewer than two left (rule c). */
 #define HV_SDZ_QUIESCE_PSCI_CPU_OFF 1u
+#define HV_SDZ_QUIESCE_PSCI_LAST_TWO 2u
 
 /*
  * Call-site conventions:
- *  - hv_exc_proxy (a): a proxy session on any CPU stops the tick (bhl, rendezvous), and its wait
- *    loop can hold the tick CPU in EL2.  _hv_exc_proxy (b) quiesces too: hv_maybe_switch_cpu
- *    (every FIQ, after a host CPU switch) reaches it directly, and a grant can be renewed while a
- *    CPU waits in hv_exc_proxy with bhl released.
- *  - In hv_exc.c, hv_psci.c and utils.c the include and the calls share existing lines (the
- *    include replaces a blank line, the call sits on the opening-brace line), so __LINE__ of every
- *    assert/panic below is unchanged and flag-off objects stay byte-identical.
- *  - HV_SDZ_QUIESCE_TICK_CPU_OFF(): hv_tick runs only on the tick CPU (the pinned CPU, else the
- *    boot CPU) and does not migrate; a CPU_OFF of that CPU stops it (cpu_sleep).
+ *  - D-SDZ-1 quiesce (a level since D1: only an executed guard tick clears it) on every path that
+ *    stops or suspends the tick: proxy entry and session, panic, bark, EL2 fatal, assert, every
+ *    unbounded console flush (iodev_console_flush), reboot, guest exit, chainload, quarantine,
+ *    PSCI SYSTEM_OFF/RESET before its diagnostics, CPU_OFF.
+ *  - D-SDZ-2 poll (HV_SDZ_POLL, one load when no grant is live, never prints): the first statement
+ *    of the four hv_exc_* handlers, every big-lock acquisition (HV_BHL_LOCK: try-lock loop that
+ *    polls while it waits) and the proxy wait loops (HV_SDZ_WAIT_RELAX).
+ *  - D4 (rule c): HV_SDZ_ONLINE_UP/DOWN keep the count of CPUs in the guest; hv_online_cpu_count()
+ *    is the getter for the guard.  A CPU_OFF that leaves fewer than two quiesces.
+ *  - In files with assert/panic __LINE__ users the include and the calls share existing lines
+ *    (the include replaces the blank line after the SPDX header; a call sits on a brace line or
+ *    replaces a blank line), so flag-off objects stay byte-identical.
+ *  - hv_tick runs only on the tick CPU (the pinned CPU, else the boot CPU) and does not migrate.
  */
 #ifdef HV_APPLE_AUDIO_SDZ_RELEASE
 #include "types.h"
 #include "smp.h"
+#include "utils.h"
 #include "hv_apple_audio_guard.h"
 extern int hv_pinned_cpu;
+extern spinlock_t bhl;
+extern u32 hv_sdz_online_count;
+u32 hv_online_cpu_count(void);
 #define HV_SDZ_QUIESCE(reason, detail) hv_apple_audio_guard_quiesce((u32)(reason), (u32)(detail))
+#define HV_SDZ_POLL() hv_apple_audio_guard_poll()
+#define HV_SDZ_WAIT_RELAX()                                                                        \
+    do {                                                                                           \
+        sysop("dmb sy");                                                                           \
+        HV_SDZ_POLL();                                                                             \
+    } while (0)
+/* The big lock in polling form: a CPU waiting behind a stuck holder keeps polling. */
+static inline void hv_sdz_bhl_lock(void)
+{
+    s64 me = smp_id();
+    for (;;) {
+        s64 owner = __atomic_load_n(&bhl.lock, __ATOMIC_RELAXED);
+        if ((owner == -1 || owner == me) && spin_try_lock(&bhl))
+            return;
+        HV_SDZ_POLL();
+    }
+}
+#define HV_BHL_LOCK() hv_sdz_bhl_lock()
+#define HV_SDZ_ONLINE_UP() ((void)__atomic_add_fetch(&hv_sdz_online_count, 1, __ATOMIC_ACQ_REL))
+#define HV_SDZ_ONLINE_DOWN() ((void)__atomic_sub_fetch(&hv_sdz_online_count, 1, __ATOMIC_ACQ_REL))
 #define HV_SDZ_QUIESCE_TICK_CPU_OFF()                                                              \
     do {                                                                                           \
+        u32 left_ = __atomic_sub_fetch(&hv_sdz_online_count, 1, __ATOMIC_ACQ_REL);                 \
         if (smp_id() == (hv_pinned_cpu != -1 ? hv_pinned_cpu : boot_cpu_idx))                     \
             HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_PSCI, HV_SDZ_QUIESCE_PSCI_CPU_OFF);                     \
+        else if (left_ < 2)                                                                        \
+            HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_PSCI, HV_SDZ_QUIESCE_PSCI_LAST_TWO);                    \
     } while (0)
 #else
 #define HV_SDZ_QUIESCE(reason, detail) do { } while (0)
+#define HV_SDZ_POLL() do { } while (0)
+#define HV_SDZ_WAIT_RELAX() sysop("dmb sy")
+#define HV_BHL_LOCK() spin_lock(&bhl)
+#define HV_SDZ_ONLINE_UP() do { } while (0)
+#define HV_SDZ_ONLINE_DOWN() do { } while (0)
 #define HV_SDZ_QUIESCE_TICK_CPU_OFF() do { } while (0)
 #endif
 

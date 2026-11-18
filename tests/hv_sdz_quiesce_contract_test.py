@@ -135,13 +135,33 @@ m = re.search(r"#ifdef HV_APPLE_AUDIO_SDZ_RELEASE\n(.*?)#else\n(.*?)#endif", hdr
 assert m, "hv_sdz_quiesce.h: flag block"
 assert '#include "hv_apple_audio_guard.h"' in m.group(1)
 assert "#define HV_SDZ_QUIESCE(reason, detail) hv_apple_audio_guard_quiesce(" in m.group(1)
+# Flag off: every macro is empty, or exactly the original statement (byte identity).
 assert m.group(2).strip().splitlines() == [
     "#define HV_SDZ_QUIESCE(reason, detail) do { } while (0)",
+    "#define HV_SDZ_POLL() do { } while (0)",
+    '#define HV_SDZ_WAIT_RELAX() sysop("dmb sy")',
+    "#define HV_BHL_LOCK() spin_lock(&bhl)",
+    "#define HV_SDZ_ONLINE_UP() do { } while (0)",
+    "#define HV_SDZ_ONLINE_DOWN() do { } while (0)",
     "#define HV_SDZ_QUIESCE_TICK_CPU_OFF() do { } while (0)"], m.group(2)
-# Tick CPU going down (CPU_OFF): only the tick CPU, the same choice as hv_exc.c's tick dispatch.
-assert re.search(r"if \(smp_id\(\) == \(hv_pinned_cpu != -1 \? hv_pinned_cpu : boot_cpu_idx\)\)\s*\\\s*"
-                 r"HV_SDZ_QUIESCE\(HV_SDZG_QUIESCE_PSCI, HV_SDZ_QUIESCE_PSCI_CPU_OFF\);", m.group(1)), \
-    "CPU_OFF of the tick CPU"
+on = m.group(1)
+assert "#define HV_SDZ_POLL() hv_apple_audio_guard_poll()" in on
+assert "#define HV_BHL_LOCK() hv_sdz_bhl_lock()" in on
+# The polling lock: never a blocking spin_lock; a try-lock only when the lock looks free or is ours
+# (recursion), else poll and look again.
+bl = on[on.index("static inline void hv_sdz_bhl_lock(void)"):]
+bl = bl[:bl.index("\n}\n")]
+assert "spin_lock(" not in bl and "spin_try_lock(&bhl)" in bl and "HV_SDZ_POLL();" in bl
+assert re.search(r"HV_SDZ_WAIT_RELAX\(\)[^\n]*\\\n[^\n]*\\\n\s*sysop\(\"dmb sy\"\);\s*\\\n\s*HV_SDZ_POLL\(\);", on)
+# CPU_OFF: the online count drops first; the tick CPU (same rule as the tick dispatch) or fewer than
+# two CPUs left (rule c) quiesces.
+off_m = on[on.index("#define HV_SDZ_QUIESCE_TICK_CPU_OFF()"):]
+assert re.search(r"u32 left_ = __atomic_sub_fetch\(&hv_sdz_online_count, 1, __ATOMIC_ACQ_REL\);.*?"
+                 r"if \(smp_id\(\) == \(hv_pinned_cpu != -1 \? hv_pinned_cpu : boot_cpu_idx\)\).*?"
+                 r"HV_SDZ_QUIESCE\(HV_SDZG_QUIESCE_PSCI, HV_SDZ_QUIESCE_PSCI_CPU_OFF\);.*?"
+                 r"else if \(left_ < 2\).*?HV_SDZ_QUIESCE\(HV_SDZG_QUIESCE_PSCI, HV_SDZ_QUIESCE_PSCI_LAST_TWO\);",
+                 off_m, re.S), "CPU_OFF: tick CPU or fewer than two left"
+assert "__atomic_add_fetch(&hv_sdz_online_count, 1" in on and "__atomic_sub_fetch(&hv_sdz_online_count, 1" in on
 guard_h = (ROOT / "src/hv_apple_audio_guard.h").read_text()
 assert "void hv_apple_audio_guard_quiesce(u32 reason, u32 detail);" in guard_h
 for p, c in sources.items():
@@ -170,15 +190,70 @@ ENTRY = {
                      "_hv_exc_proxy":
                      "HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_PROXY, HV_SDZG_PROXY_DETAIL(reason, type));"},
     "src/hv_wdt.c": {"hv_do_panic": "HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_PANIC,",
-                     "hv_wdt_bark": "HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_PROXY,"},
+                     "hv_wdt_bark": "HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_WDT_BARK,"},
+    "src/iodev.c": {"iodev_console_flush": "HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_OTHER, 0xf1);"},
     "src/utils.c": {"flush_and_reboot": "HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_REBOOT,",
                     "__assert_fail": "HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_EL2_FATAL,"},
     "src/chainload.c": {"chainload_image": "HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_CHAINLOAD,"},
-    "src/hv.c": {"hv_quarantine_park": "HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_EL2_FATAL, 0x51);"},
+    "src/hv.c": {"hv_quarantine_park": "HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_QUARANTINE, 1);",
+                 "hv_quarantine_guest": "HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_QUARANTINE, 0);",
+                 "hv_tick": "#ifdef HV_APPLE_AUDIO_SDZ_RELEASE\n    hv_apple_audio_guard_tick();\n#endif\n    hv_wdt_pet();"},
 }
 for p, fns in ENTRY.items():
     for fn, stmt in fns.items():
-        assert body_of(p, fn).startswith(stmt), f"D-SDZ-1: {p}:{fn} must quiesce first"
+        norm = lambda t: re.sub(r"\s+", " ", t)
+        assert norm(body_of(p, fn)).startswith(norm(stmt)), f"D-SDZ-1: {p}:{fn} must quiesce first"
+
+# D-SDZ-2 (a): the poll is the first statement of every EL2 vector handler.
+for fn in ("hv_exc_sync", "hv_exc_irq", "hv_exc_fiq", "hv_exc_serr"):
+    assert body_of("src/hv_exc.c", fn).startswith("HV_SDZ_POLL();"), f"D-SDZ-2: {fn} must poll first"
+# D-SDZ-2 (b): every big-lock acquisition in polling form, the proxy waits poll.
+BHL_SITES = {"src/hv_exc.c": 3, "src/hv.c": 4, "src/hv_apcie_ecam.c": 1, "src/hv_psci_off_hold.c": 1}
+for p, c in sources.items():
+    assert "spin_lock(&bhl)" not in c, f"D-SDZ-2: {p} takes bhl without polling; use HV_BHL_LOCK()"
+    assert c.count("HV_BHL_LOCK();") == BHL_SITES.get(p, 0), (p, c.count("HV_BHL_LOCK();"))
+for fn in ("hv_exc_proxy", "hv_maybe_switch_cpu"):
+    b = body_of("src/hv_exc.c", fn)
+    assert "sysop(\"dmb sy\")" not in b and b.count("HV_SDZ_WAIT_RELAX();") == 1, fn
+# D4: the online count moves only at guest entry/exit of a CPU and at CPU_OFF.
+hvc = sources["src/hv.c"]
+assert hvc.count("HV_SDZ_ONLINE_UP();") == 2 and hvc.count("HV_SDZ_ONLINE_DOWN();") == 2
+assert "hv_cpus_in_guest = BIT(smp_id()); HV_SDZ_ONLINE_UP();" in hvc
+assert "hv_started_cpus[cpu] = true; HV_SDZ_ONLINE_UP();" in hvc
+assert re.search(r"u32 hv_online_cpu_count\(void\)\s*\{\s*return __atomic_load_n\(&hv_sdz_online_count, __ATOMIC_ACQUIRE\);", hvc)
+# X2: the main CPU out of the guest quiesces before anything else after hv_enter_guest.
+assert re.search(r"hv_enter_guest\(regs\[0\], regs\[1\], regs\[2\], regs\[3\], entry\);\s*"
+                 r"HV_SDZ_QUIESCE\(HV_SDZG_QUIESCE_EXIT_GUEST, 1\);", body_of("src/hv.c", "hv_start"))
+# P1: the user-interrupt branch of hv_tick quiesces before its dump and flush.
+tick = body_of("src/hv.c", "hv_tick")
+ui = tick[tick.index("if (iodev_can_read(uartproxy_iodev)) {"):]
+assert ui.index("HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_PROXY") < ui.index("hv_watchdog_snapshot_dump();")
+# S1: PSCI SYSTEM_OFF/RESET quiesces before its diagnostics (watchdog arm, prints, flushes).
+smc = body_of("src/hv_exc.c", "hv_handle_smc")
+br = smc[smc.index("if (ctx->regs[0] == 0x84000009 || ctx->regs[0] == 0x84000008) {"):]
+assert br.index("HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_PSCI, 0);") < br.index("wdt_arm(")
+# Flushes: the unbounded console flush quiesces itself (above); the one direct device flush in a
+# guest-run path (synchronous mmiotrace) quiesces before it.
+vm = body_of("src/hv_vm.c", "emit_mmiotrace")
+assert vm.index("HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_PROXY, 0xe);") < vm.index("iodev_flush(uartproxy_iodev);")
+FLUSH_SITES = {("src/iodev.c", "iodev_console_flush"), ("src/hv_vm.c", "emit_mmiotrace"),
+               ("src/uartproxy.c", "uartproxy_run")}  # inside the proxy session
+for p, c in sources.items():
+    for mm in re.finditer(r"(?<![\w.>])iodev_flush\(", c):
+        f, _ = enclosing(funcs[p], mm.start())
+        if f not in (None, "iodev_flush"):
+            assert (p, f) in FLUSH_SITES, f"D-SDZ-1: unbounded iodev_flush in {p}:{f}"
+# Parks: every endless wfe/wfi loop is listed.
+PARKS = {("src/hv.c", "hv_quarantine_park"): "quiesced first",
+         ("src/utils.c", "cpu_sleep"): "callers: CPU_OFF (TICK_CPU_OFF) and P_SLEEP (proxy)",
+         ("src/smp.c", "smp_secondary_entry"): "pre-guest secondary idle"}
+seen_parks = set()
+for p, c in sources.items():
+    for mm in re.finditer(r"(for\s*\(\s*;\s*;\s*\)|while\s*\(\s*(1|true)\s*\))\s*\{?[^{}]{0,80}?sysop\(\"w(fe|fi)\"\)", c):
+        f, _ = enclosing(funcs[p], mm.start())
+        assert (p, f) in PARKS, f"D-SDZ-1: endless park in {p}:{f}"
+        seen_parks.add((p, f))
+assert ("src/hv.c", "hv_quarantine_park") in seen_parks, seen_parks
 
 # hv_maybe_exit: the quiesce is the statement before hv_exit_guest().
 assert re.search(r"HV_SDZ_QUIESCE\(HV_SDZG_QUIESCE_EXIT_GUEST, 0\);\s*hv_exit_guest\(\);",
@@ -216,19 +291,13 @@ def callers_of(fn):
     return found
 
 
-# Flag-off byte identity: in files that use __LINE__ (assert/panic), the D-SDZ-1 edits add no
-# line; the include replaces the blank line after the SPDX header.
-for p in ("src/hv_exc.c", "src/hv_psci.c", "src/utils.c"):
-    raw = (ROOT / p).read_text()
-    inc = '#include "hv_sdz_quiesce.h"'
-    assert raw.count(inc) == 1
-    line = raw[:raw.index(inc)].count("\n")
-    prev = raw.splitlines()[line - 1]
-    assert prev.rstrip().endswith("*/"), (p, prev)  # took the place of the blank line after it
-    for ln in raw.splitlines():
-        if "HV_SDZ_QUIESCE" in ln:
-            assert ln.startswith(("{   HV_SDZ_QUIESCE", "#include")) or ln.endswith(
-                "{ HV_SDZ_QUIESCE_TICK_CPU_OFF(); /* D-SDZ-1, see the macro */"), (p, ln)
+# Flag-off byte identity: in files with assert/panic __LINE__ users the include takes the blank
+# line after the SPDX header (the build matrix, not this test, proves the objects identical).
+for p in ("src/hv_exc.c", "src/hv_psci.c", "src/utils.c", "src/iodev.c", "src/hv_vm.c",
+          "src/hv_apcie_ecam.c", "src/hv_psci_off_hold.c"):
+    raw = (ROOT / p).read_text().splitlines()
+    i = next(n for n, ln in enumerate(raw) if ln.startswith('#include "hv_sdz_quiesce.h"'))
+    assert raw[i - 1].rstrip().endswith("*/"), (p, raw[i - 1])  # took the blank line after the header
 
 # (c) every terminal call is a known, covered site.
 seen = set()

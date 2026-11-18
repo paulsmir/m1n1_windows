@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-
+#include "hv_sdz_quiesce.h" /* D-SDZ-2; kept off its own line: __LINE__ users below */
 /*
  * Guest ECAM filter for the trained wireless APCIE port (build flag WIFI_PCIE_LINK).
  *
@@ -554,7 +554,7 @@ static bool bar_diag_forward(struct exc_info *ctx, u64 ipa, u64 pa, u64 *val, bo
     }
     bar_diag_access(pa, val, write, width);
     if (unlocked)
-        spin_lock(&bhl);
+        HV_BHL_LOCK();
     u64 ticks = apcie_bar_diag_end(&bar_diag, cpu, mrs(CNTPCT_EL0), &faulted, &late);
 #ifdef APCIE_BAR_BOUND
     if (bar_bound.tripped && bar_bound.trip_cpu == cpu) {

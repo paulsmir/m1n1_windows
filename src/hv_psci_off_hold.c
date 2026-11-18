@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-
+#include "hv_sdz_quiesce.h" /* D-SDZ-2; kept off its own line: __LINE__ users below */
 /*
  * PSCI_OFF_HOLD (power line decision D-OFF-BENCH, option "hold"; make flag, default off).
  * Guest PSCI SYSTEM_OFF does not reset: the host tells a Windows shutdown from a restart by
@@ -37,7 +37,7 @@ extern spinlock_t bhl;
 void hv_psci_off_hold(void)
 {
     wdt_arm(HV_PSCI_OFF_HOLD_WDT_TICKS);
-    spin_lock(&bhl);
+    HV_BHL_LOCK();
     hv_wdt_suspend();
     printf("HV POWEROFF hold cpu=%d: guest PSCI SYSTEM_OFF, no reset; boot-mode proxy "
            "available, the host reboots with p.reboot(); SoC watchdog reset in 150 s\n",
