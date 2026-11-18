@@ -520,6 +520,7 @@ struct fake {
     int level;          /* SDZ as last written */
     unsigned writes;
     unsigned lows;
+    unsigned highs;
     u64 now;
     u32 link;
     int inject_reason;  /* >= 0: a quiesce from CPU 1 lands right after the next high write */
@@ -534,6 +535,8 @@ static void fake_write(void *ctx, bool high)
     f->writes++;
     if (!high)
         f->lows++;
+    else
+        f->highs++;
     if (high && f->inject_reason >= 0) {
         int r = f->inject_reason;
         f->inject_reason = -1;
@@ -716,13 +719,32 @@ static void test_quiesce_lock_held(void)
     CHECK(hv_sdzg_rt_enter(&rt, 0));
     hv_sdzg_rt_quiesce(&rt, 3, HV_SDZG_QUIESCE_PROXY, 0); /* another CPU, between enter and raise */
     CHECK(f.level == 0);
+    f.highs = 0;
     {
         u64 one = HV_SDZG_CTRL_RELEASE;
         hv_sdzg_rt_apply(&rt, hv_sdzg_write(&rt.g, HV_SDZG_REG_CTRL, 2, one, f.now));
     }
-    CHECK(f.level == 0);
+    CHECK(f.level == 0 && f.highs == 0); /* a quiesce seen before the write prevents it */
     hv_sdzg_rt_leave(&rt);
     CHECK(f.level == 0 && rt.g.state == HV_SDZG_REVOKED);
+
+    /* the race between enter's sequence load and its drain: the quiesce was applied while LOW
+     * (drained, white-box emulation of that window), then RELEASE in the same section: the
+     * sequence differs, so the grant is revoked without SDZ ever going high */
+    rt_setup(&rt, &f, &all_ok);
+    CHECK(rt_wr(&rt, 0, HV_SDZG_REG_LEASE_MS, 100));
+    CHECK(hv_sdzg_rt_enter(&rt, 0));
+    hv_sdzg_rt_quiesce(&rt, 1, HV_SDZG_QUIESCE_CHAINLOAD, 0);
+    rt.pending[HV_SDZG_QUIESCE_CHAINLOAD] = 0;
+    rt.pending_any = 0;
+    hv_sdzg_rt_apply(&rt, hv_sdzg_quiesce(&rt.g, HV_SDZG_QUIESCE_CHAINLOAD, 0));
+    CHECK(rt.g.state == HV_SDZG_LOW);
+    f.highs = 0;
+    hv_sdzg_rt_apply(&rt, hv_sdzg_write(&rt.g, HV_SDZG_REG_CTRL, 2, HV_SDZG_CTRL_RELEASE, f.now));
+    CHECK(f.highs == 0 && f.level == 0 && rt.g.state == HV_SDZG_REVOKED);
+    CHECK(rt.g.quiesce_revokes[HV_SDZG_QUIESCE_CHAINLOAD] == 1);
+    hv_sdzg_rt_leave(&rt);
+    CHECK(rt.g.state == HV_SDZG_REVOKED && f.level == 0);
 
     /* a quiesce that lands between the high write and the re-check */
     rt_setup(&rt, &f, &all_ok);
