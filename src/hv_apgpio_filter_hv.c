@@ -54,6 +54,7 @@ static bool apgpio_hook(struct exc_info *ctx, u64 addr, u64 *val, bool write, in
                off, off >> 2, write ? "W" : "R", 1 << width);
     }
 #ifdef HV_APGPIO_FILTER_DENY
+    (void)ctx; /* deny mode never forwards the access */
     {
         const u64 guest = hv_apgpio_pin_offset(filter.cfg.guest_pin);
         const bool word = width == 2 && off == guest;
