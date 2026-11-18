@@ -66,11 +66,9 @@ def preprocess(dest, cfg, host_test):
 
 RESOURCE = subprocess.run([CC, "-print-resource-dir"], capture_output=True, text=True).stdout.strip()
 
-if subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", REF + "^{commit}"], capture_output=True).returncode:
-    sys.exit(f"FAIL: lineage {LINEAGE} reference {REF} is not reachable in this repository")
 for path, blob in REF_BLOBS.items():
-    got = git("rev-parse", "--short=8", f"{REF}:{path}").decode().strip()
-    assert got == blob, (path, got, blob)
+    if subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", blob], capture_output=True).returncode:
+        sys.exit(f"FAIL: lineage {LINEAGE} reference blob {blob} ({REF}:{path}) is not reachable in this repository")
 
 # (the SDZ node path "/arm-io/i2c1/audio-tas5770L-spkr-l" is pre-P1 and stays; the bus path does not)
 AMP_WORDS = re.compile(r'amp_bus|AMP_BUS|AMP_I2C|amp_i2c|amp_addr|decode_i2c_addr|"/arm-io/i2c1"')
@@ -80,7 +78,11 @@ PROFILES = [((), False), (("HV_APPLE_AUDIO_SDZ_GUARD",), False), (("HV_APPLE_AUD
 with tempfile.TemporaryDirectory() as d:
     ref, cur = Path(d) / "ref", Path(d) / "cur"
     ref.mkdir(); cur.mkdir()
-    tree(ref, REF)
+    # Both sides use THIS tree's headers (budget, hv.h, contract ...); only the two audio files come from the
+    # reference blobs, so nothing but the audio source can differ (m1n1 integration merge, sdz-guard-v2).
+    tree(ref, None)
+    for path, blob in REF_BLOBS.items():
+        (ref / path).write_bytes(git("cat-file", "-p", blob))
     tree(cur, None)
     for cfg, host in PROFILES:
         a, b = preprocess(ref, cfg, host), preprocess(cur, cfg, host)
