@@ -323,6 +323,21 @@ static void test_amp_bus(void)
     bad = good(); bad.mmio_base[2] += 0x4000;
     CHECK(hv_apple_audio_plan(&bad, a1 | HV_AUDIO_FLAG_AMP_BUS, &p) == HV_AUDIO_OK);
     CHECK(p.platform_refused == HV_AUDIO_FAIL_MMIO && p.count == 1 && same_actions(&p, &today, 1));
+
+    /* D6 fact for the SDZ guard (hv_apple_audio_amp_bus_refused): the bus is usable only when the plan
+     * carried the I2C1 power action, nothing refused it and the action did not fail or skip. */
+    CHECK(hv_apple_audio_plan(&o, a1 | HV_AUDIO_FLAG_AMP_BUS, &p) == HV_AUDIO_OK);
+    CHECK(hv_apple_audio_amp_bus_ok(&p, 0));
+    CHECK(!hv_apple_audio_amp_bus_ok(&p, 1u << 10));           /* the I2C1 power action failed / skipped */
+    CHECK(hv_apple_audio_amp_bus_ok(&p, 1u << 3));             /* another action's bit does not matter */
+    p.count = 1;                                              /* watchdog refusal keeps action 0 only */
+    CHECK(!hv_apple_audio_amp_bus_ok(&p, 0));
+    CHECK(hv_apple_audio_plan(&o, a1, &p) == HV_AUDIO_OK && !hv_apple_audio_amp_bus_ok(&p, 0)); /* flag off */
+    bad = good(); bad.amp_addr = 0x34;
+    CHECK(hv_apple_audio_plan(&bad, a1 | HV_AUDIO_FLAG_AMP_BUS, &p) == HV_AUDIO_OK && !hv_apple_audio_amp_bus_ok(&p, 0));
+    bad = good(); bad.mmio_base[2] += 0x4000;
+    CHECK(hv_apple_audio_plan(&bad, a1 | HV_AUDIO_FLAG_AMP_BUS, &p) == HV_AUDIO_OK && !hv_apple_audio_amp_bus_ok(&p, 0));
+    CHECK(!hv_apple_audio_amp_bus_ok(NULL, 0));
 }
 
 int main(void)
