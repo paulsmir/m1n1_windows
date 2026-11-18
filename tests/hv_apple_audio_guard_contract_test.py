@@ -228,4 +228,11 @@ assert "\nbool hv_apgpio_filter_deny_active(void);\n" in guard
 assert "bool hv_apple_audio_amp_bus_refused(void) __attribute__((weak));" in guard
 assert "return hv_apple_audio_amp_bus_refused ? hv_apple_audio_amp_bus_refused() : true;" in guard
 
+# Flags-off identity (m1n1 integration merge of b4a82c21 + P1 667313d0): the release-facts interface the guard
+# reads from hv_apple_audio.h exists only in guard builds, so a flags-off hv_apple_audio.c preprocesses to the
+# pre-P2 token stream.
+audio_h = (ROOT / "src/hv_apple_audio.h").read_text()
+for tok in ("struct hv_apple_audio_release_facts {", "void hv_apple_audio_release_facts("):
+    assert ifdef_region(audio_h, audio_h.index(tok), "HV_APPLE_AUDIO_SDZ_RELEASE"), tok
+
 print("hv_apple_audio_guard_contract_test: PASS")
