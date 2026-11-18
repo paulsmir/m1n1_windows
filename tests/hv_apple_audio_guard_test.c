@@ -814,6 +814,24 @@ static void test_getters_and_low_time(void)
     CHECK(rt.g.reason == HV_SDZG_REASON_FILTER && rt.g.state == HV_SDZG_DENIED);
     CHECK((rt_rd(&rt, 0, HV_SDZG_REG_STATUS) >> 4 & 0xfu) == 15u);
 
+    /* The filter fact is evaluated only at a RELEASE request (the page access, under the big lock): never in
+     * the tick, a quiesce, a poll, a read, a DROP or a RENEW (m1n1 call-site review round 3: the getter walks
+     * the stage-2 entries of the AP GPIO block and answers false without the big lock). */
+    rt_setup(&rt, &f, &rt_facts_ok);
+    f.filter_calls = 0;
+    rt_run(&rt, &f, MS(30));
+    hv_sdzg_rt_quiesce(&rt, 1, HV_SDZG_QUIESCE_PROXY, 0);
+    rt_run(&rt, &f, MS(20));
+    (void)rt_rd(&rt, 0, HV_SDZG_REG_FACTS);
+    (void)rt_rd(&rt, 0, HV_SDZG_REG_STATUS);
+    CHECK(rt_wr(&rt, 0, HV_SDZG_REG_CTRL, HV_SDZG_CTRL_DROP));
+    CHECK(f.filter_calls == 0);
+    CHECK(rt_wr(&rt, 0, HV_SDZG_REG_CTRL, HV_SDZG_CTRL(HV_SDZG_CTRL_RELEASE, 250, 7)));
+    CHECK(f.filter_calls == 1 && f.level == 1);
+    rt_run(&rt, &f, MS(5));
+    CHECK(rt_wr(&rt, 0, HV_SDZG_REG_CTRL, HV_SDZG_CTRL(HV_SDZG_CTRL_RENEW, 250, 8)));
+    CHECK(f.filter_calls == 1 && f.level == 1); /* RENEW keeps the RELEASE-time fact */
+
     rt_setup(&rt, &f, &rt_facts_ok);
     f.amp_refused = true;
     CHECK(rt_wr(&rt, 0, HV_SDZG_REG_LEASE_MS, 250));
