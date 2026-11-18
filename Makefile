@@ -712,12 +712,18 @@ build/build_tag.h: FORCE
 	( mv -f build/build_tag.tmp build/build_tag.h && echo "  TAG   build/build_tag.h" )
 	$(QUIET)rm -f build/build_tag.tmp
 
-build/build_cfg.h: FORCE
+# build_cfg.h is written while this Makefile is read, before any target is considered, and a
+# change of its content (any level marker) deletes every object: GNU make 3.81 -j8 rebuilt only
+# part of the tree after a flag change, with the FORCE rule and with parse-time generation alike
+# (-j1 rebuilt all; finding 17, tests/build_cfg_parse_time_contract_test.py).  Unchanged content
+# keeps the objects and the old mtime.
+BUILD_CFG_UPDATE := $(shell mkdir -p build && for i in $(CFG); do echo "\#define $$i"; done > build/build_cfg.tmp && (cmp -s build/build_cfg.h build/build_cfg.tmp 2>/dev/null || (mv -f build/build_cfg.tmp build/build_cfg.h && find build -name '*.o' -delete && echo changed)); rm -f build/build_cfg.tmp)
+ifneq ($(BUILD_CFG_UPDATE),)
+$(info   CFG   build/build_cfg.h)
+endif
+build/build_cfg.h:
 	$(QUIET)mkdir -p build
-	$(QUIET)for i in $(CFG); do echo "#define $$i"; done > build/build_cfg.tmp
-	$(QUIET)cmp -s build/build_cfg.h build/build_cfg.tmp 2>/dev/null || \
-	( mv -f build/build_cfg.tmp build/build_cfg.h && echo "  CFG   build/build_cfg.h" )
-	$(QUIET)rm -f build/build_cfg.tmp
+	$(QUIET)for i in $(CFG); do echo "#define $$i"; done > build/build_cfg.h
 
 build/%.bin: data/%.bin
 	$(QUIET)echo "  IMG   $@"
