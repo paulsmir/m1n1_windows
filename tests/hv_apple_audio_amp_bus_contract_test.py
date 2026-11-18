@@ -18,12 +18,12 @@ hdr = (ROOT / "src/hv_apple_audio.h").read_text()
 gen = (ROOT / "src/hv_apple_audio_j313.generated.h").read_text()
 
 # Makefile: flag block, PLATFORM required, no object of its own.
-m = re.search(r"ifeq \(\$\(APPLE_AUDIO_AMP_BUS\),1\)\n(.*?)\nendif\n(?:endif\n)?", mk, re.S)
-assert m, "APPLE_AUDIO_AMP_BUS block"
-block = m.group(0)
-assert re.search(r"ifneq \(\$\(APPLE_AUDIO_PLATFORM\),1\)\n\$\(error [^\n]*APPLE_AUDIO_PLATFORM", block), block
-assert "CFG += HV_APPLE_AUDIO_AMP_BUS" in block
-assert "OBJECTS_" not in block and "CFLAGS" not in block, block
+m = re.search(r"ifeq \(\$\(APPLE_AUDIO_AMP_BUS\),1\)\n"
+              r"ifneq \(\$\(APPLE_AUDIO_PLATFORM\),1\)\n\$\(error [^\n]*APPLE_AUDIO_PLATFORM[^\n]*\)\nendif\n"
+              r"((?:[^\n]*\n)*?)endif\n", mk)
+assert m, "APPLE_AUDIO_AMP_BUS block with the PLATFORM requirement"
+block = m.group(1)
+assert block == "CFG += HV_APPLE_AUDIO_AMP_BUS\n", block  # nothing else: no object, no CFLAGS
 
 # Flags: only the build flag sets the plan flag.
 assert re.search(r"#define HV_AUDIO_FLAG_AMP_BUS 0x4u", hdr)

@@ -16,12 +16,15 @@
 
 /* ADT nodes whose clock gates carry the audio power domains (ps_audio_p,
  * ps_mca*, ps_sio_adma, ps_sio_cpu, ps_i2c3 in the Asahi DT).  Checkpoint A0
- * records the live gate lists; A1 confirms the domains read as on. */
+ * records the live gate lists; A1 confirms the domains read as on.  The first
+ * HV_AUDIO_PLATFORM_POWER_COUNT are the A1 platform; the last is the P1 amp bus
+ * (ps_i2c1), powered only with HV_AUDIO_FLAG_AMP_BUS. */
 const char *const hv_apple_audio_power_paths[] = {
     "/arm-io/mca-switch",
     "/arm-io/admac-sio",
     "/arm-io/dart-sio",
     "/arm-io/i2c3",
+    HV_APPLE_AUDIO_AMP_I2C_ADT_PATH,
 };
 const u32 hv_apple_audio_power_path_count =
     sizeof(hv_apple_audio_power_paths) / sizeof(hv_apple_audio_power_paths[0]);
@@ -135,6 +138,32 @@ static enum hv_apple_audio_failure platform_check(const struct hv_apple_audio_ob
     return HV_AUDIO_OK;
 }
 
+/* P1 amp bus facts; returns the refusal (HV_AUDIO_OK = all proven).  The bus block is the contract
+ * range, the left amp node sits on it at the contract address, and it is the only child: no other
+ * device the guest could reach through this bus. */
+static enum hv_apple_audio_failure amp_bus_check(const struct hv_apple_audio_observed *obs)
+{
+    if (obs->amp_i2c_base != HV_APPLE_AUDIO_AMP_I2C_BASE || obs->amp_i2c_size != HV_APPLE_AUDIO_AMP_I2C_SIZE)
+        return HV_AUDIO_FAIL_AMP_I2C_ADT;
+    if (!obs->amp_addr_valid || obs->amp_addr != HV_APPLE_AUDIO_AMP_I2C_ADDR || obs->amp_bus_children != 1)
+        return HV_AUDIO_FAIL_AMP_I2C_ADT;
+    return HV_AUDIO_OK;
+}
+
+bool hv_apple_audio_decode_i2c_addr(const void *reg, u32 length, u32 bus_size_cells, u32 *addr)
+{
+    const unsigned char *b = reg;
+    u32 a;
+
+    if (!reg || !addr || length % 4 || length / 4 != bus_size_cells + 1u)
+        return false;
+    a = (u32)b[0] | ((u32)b[1] << 8) | ((u32)b[2] << 16) | ((u32)b[3] << 24);
+    if (a == 0 || a > 0x7f)
+        return false;
+    *addr = a;
+    return true;
+}
+
 bool hv_apple_audio_decode_gpio_function(const void *value, u32 length, u32 *phandle, u32 *pin)
 {
     const unsigned char *b = value;
@@ -157,6 +186,9 @@ enum hv_apple_audio_failure hv_apple_audio_plan(const struct hv_apple_audio_obse
         return HV_AUDIO_FAIL_PLAN;
     plan->count = 0;
     plan->platform_refused = HV_AUDIO_OK;
+    plan->amp_bus_refused = HV_AUDIO_OK;
+    if (!(flags & HV_AUDIO_FLAG_PLATFORM))
+        flags &= ~HV_AUDIO_FLAG_AMP_BUS; /* P1 requires the platform part (Makefile enforces it) */
     if (!flags)
         return HV_AUDIO_OK;
     if (!obs || !obs->target_matches)
@@ -175,7 +207,13 @@ enum hv_apple_audio_failure hv_apple_audio_plan(const struct hv_apple_audio_obse
     if (flags & HV_AUDIO_FLAG_PLATFORM) {
         plan->platform_refused = platform_check(obs);
         if (plan->platform_refused != HV_AUDIO_OK)
-            flags &= ~HV_AUDIO_FLAG_PLATFORM;
+            flags &= ~(HV_AUDIO_FLAG_PLATFORM | HV_AUDIO_FLAG_AMP_BUS);
+    }
+    /* P1: its own all-or-nothing check; a refusal drops only the I2C1 action. */
+    if (flags & HV_AUDIO_FLAG_AMP_BUS) {
+        plan->amp_bus_refused = amp_bus_check(obs);
+        if (plan->amp_bus_refused != HV_AUDIO_OK)
+            flags &= ~HV_AUDIO_FLAG_AMP_BUS;
     }
 
     /* M3: speaker amplifiers held in hardware shutdown before anything else. */
@@ -188,7 +226,7 @@ enum hv_apple_audio_failure hv_apple_audio_plan(const struct hv_apple_audio_obse
          * action names the domain of the block it reaches (needs); the executor skips it when
          * that power action failed.  The GPIO writes reach the always-on gpio / nub-gpio
          * blocks, which are not plan domains. */
-        for (i = 0; i < hv_apple_audio_power_path_count; i++)
+        for (i = 0; i < HV_AUDIO_PLATFORM_POWER_COUNT; i++)
             ok &= push(plan, HV_AUDIO_ACT_POWER, i, 0, 0);
         ok &= push_needs(plan, HV_AUDIO_ACT_MCA_MUXES, power_bit("/arm-io/mca-switch"), 0, 0, 0);
         /* Defined DART state at guest entry: the driver's stream is off (no
@@ -207,6 +245,11 @@ enum hv_apple_audio_failure hv_apple_audio_plan(const struct hv_apple_audio_obse
                          HV_APPLE_AUDIO_ADMAC_AIC_IRQ, HV_APPLE_AUDIO_ADMAC_GUEST_VINTID, 0);
         ok &= push_needs(plan, HV_AUDIO_ACT_ROUTE, power_bit(hv_apple_audio_mmio_paths[4]),
                          HV_APPLE_AUDIO_CODEC_I2C_AIC_IRQ, HV_APPLE_AUDIO_CODEC_I2C_GUEST_VINTID, 0);
+        /* P1: the left speaker amp's bus powered last, so actions 0..9 keep their failed_mask bits.
+         * No map (the /arm-io passthrough covers it, EXP2668) and no route: AppleAudio polls the
+         * bus (IMASK 0), so its AIC line stays unrouted.  Nothing else reaches the block. */
+        if (flags & HV_AUDIO_FLAG_AMP_BUS)
+            ok &= push(plan, HV_AUDIO_ACT_POWER, HV_AUDIO_POWER_AMP_I2C, 0, 0);
     }
     if (!ok) {
         plan->count = 0;
@@ -237,6 +280,9 @@ enum hv_apple_audio_failure hv_apple_audio_plan(const struct hv_apple_audio_obse
  *   - MCA muxes (6 read-modify-writes), DART stream off (poll <= 100 us), two GPIO words, two
  *     route registrations: < 20 ms.
  *   Total <= 1.9 s; with a 5x margin the alarm is 10 s.  The normal case is far below 0.1 s.
+ * With APPLE_AUDIO_AMP_BUS (P1) the plan powers /arm-io/i2c1 as well (gate I2C1: 3 more calls, as
+ * i2c3), 64 pmgr_set_mode calls -> <= 1.28 s; console <= 67 lines -> 0.67 s; the rest as above:
+ *   Total <= 1.97 s, still under the 10 s alarm with a 5x margin.
  */
 #define HV_APPLE_AUDIO_WDT_SECONDS 10U
 #define HV_APPLE_AUDIO_WDT_TICKS (HV_APPLE_AUDIO_WDT_SECONDS * 24000000U)
@@ -369,6 +415,30 @@ static void read_irqs(const char *path, u32 *irqs, u32 *count)
         irqs[i] = value[i];
 }
 
+/* P1 amp bus facts: the bus reg, the amp node's I2C address (decoded with the bus's #size-cells),
+ * and the bus's child count. */
+static void read_amp_bus(struct hv_apple_audio_observed *obs)
+{
+    int bus = adt_path_offset(adt, HV_APPLE_AUDIO_AMP_I2C_ADT_PATH);
+    int amp = adt_path_offset(adt, HV_APPLE_AUDIO_SDZ_ADT_NODE);
+    int child;
+    u32 size_cells, length = 0;
+    const void *reg;
+
+    (void)read_reg(HV_APPLE_AUDIO_AMP_I2C_ADT_PATH, 0, &obs->amp_i2c_base, &obs->amp_i2c_size);
+    if (bus < 0)
+        return;
+    child = bus;
+    ADT_FOREACH_CHILD(adt, child)
+    {
+        obs->amp_bus_children++;
+    }
+    if (amp < 0 || !prop_u32(bus, "#size-cells", &size_cells))
+        return;
+    reg = adt_getprop(adt, amp, "reg", &length);
+    obs->amp_addr_valid = hv_apple_audio_decode_i2c_addr(reg, length, size_cells, &obs->amp_addr);
+}
+
 static u32 enabled_flags(void)
 {
     u32 flags = 0;
@@ -377,6 +447,9 @@ static u32 enabled_flags(void)
 #endif
 #ifdef HV_APPLE_AUDIO_PLATFORM
     flags |= HV_AUDIO_FLAG_SDZ_GUARD | HV_AUDIO_FLAG_PLATFORM;
+#endif
+#ifdef HV_APPLE_AUDIO_AMP_BUS
+    flags |= HV_AUDIO_FLAG_AMP_BUS;
 #endif
     return flags;
 }
@@ -417,6 +490,8 @@ void hv_apple_audio_prepare_runtime(void)
     read_dart_mappers(&obs);
     read_irqs(hv_apple_audio_mmio_paths[2], obs.admac_irqs, &obs.admac_irq_count);
     read_irqs(hv_apple_audio_mmio_paths[4], obs.codec_i2c_irqs, &obs.codec_i2c_irq_count);
+    if (flags & HV_AUDIO_FLAG_AMP_BUS)
+        read_amp_bus(&obs); /* P1: HV_APPLE_AUDIO_AMP_I2C_ADT_PATH and the left amp node */
 
     failure = hv_apple_audio_plan(&obs, flags, &plan);
     if (failure != HV_AUDIO_OK) {
@@ -429,6 +504,11 @@ void hv_apple_audio_prepare_runtime(void)
         printf("HV: audio platform refused (failure=%u codec_fn=%u:%u/%u dart=%u/%u irqs=%u/%u) -> SDZ only\n",
                plan.platform_refused, obs.codec_fn_valid, obs.codec_fn_phandle, obs.codec_fn_pin,
                obs.admac_iommu_parent, obs.dart_mapper_count, obs.admac_irq_count, obs.codec_i2c_irq_count);
+    if (flags & HV_AUDIO_FLAG_AMP_BUS)
+        printf("HV: audio amp bus %s (failure=%u i2c1=0x%lx+0x%lx amp=%u:0x%x children=%u)\n",
+               plan.amp_bus_refused == HV_AUDIO_OK && plan.platform_refused == HV_AUDIO_OK ? "planned" : "refused",
+               plan.amp_bus_refused, obs.amp_i2c_base, obs.amp_i2c_size, obs.amp_addr_valid, obs.amp_addr,
+               obs.amp_bus_children);
 #ifdef HV_APPLE_AUDIO_PLATFORM
     wdt_base = audio_wdt_base();
     if (!wdt_base && plan.count > 1) {

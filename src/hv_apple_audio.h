@@ -9,7 +9,9 @@
  * Build flags (separate hardware checkpoints, one variable each):
  *   APPLE_AUDIO_SDZ_GUARD=1  -> HV_APPLE_AUDIO_SDZ_GUARD  (checkpoint M0)
  *   APPLE_AUDIO_PLATFORM=1   -> HV_APPLE_AUDIO_PLATFORM   (checkpoint A1)
- * Without either flag this module does nothing.
+ *   APPLE_AUDIO_AMP_BUS=1    -> HV_APPLE_AUDIO_AMP_BUS    (P1; requires PLATFORM): powers the
+ *                               left speaker amp's I2C1 bus after proving it from the ADT
+ * Without either of the first two flags this module does nothing.
  */
 #ifndef HV_APPLE_AUDIO_H
 #define HV_APPLE_AUDIO_H
@@ -47,6 +49,10 @@ struct hv_apple_audio_action {
 };
 
 #define HV_AUDIO_MAX_ACTIONS 20u
+/* hv_apple_audio_power_paths: [0, HV_AUDIO_PLATFORM_POWER_COUNT) are the A1 platform domains;
+ * HV_AUDIO_POWER_AMP_I2C is the P1 amp bus, powered only with HV_AUDIO_FLAG_AMP_BUS. */
+#define HV_AUDIO_PLATFORM_POWER_COUNT 4u
+#define HV_AUDIO_POWER_AMP_I2C 4u
 #define HV_AUDIO_MMIO_COUNT 6u
 #define HV_AUDIO_MAX_DART_MAPPERS 8u
 #define HV_AUDIO_MAX_IRQS 8u
@@ -60,6 +66,9 @@ struct hv_apple_audio_plan {
     /* An A1 (platform) refusal does not drop the M0 SDZ hold: the plan falls back to SDZ only and
      * records the refusal here (enum hv_apple_audio_failure, 0 = none; review M0-2). */
     u32 platform_refused;
+    /* P1: an I2C1 refusal (HV_AUDIO_FAIL_AMP_I2C_ADT) drops only the I2C1 action; the platform
+     * plan and the SDZ hold are unchanged (0 = none, or the flag is off). */
+    u32 amp_bus_refused;
     struct hv_apple_audio_action act[HV_AUDIO_MAX_ACTIONS];
 };
 
@@ -94,6 +103,14 @@ struct hv_apple_audio_observed {
     u32 admac_irqs[HV_AUDIO_MAX_IRQS];
     u32 codec_i2c_irq_count;
     u32 codec_i2c_irqs[HV_AUDIO_MAX_IRQS];
+    /* P1 amp bus (read only with HV_AUDIO_FLAG_AMP_BUS): HV_APPLE_AUDIO_AMP_I2C_ADT_PATH reg[0], the
+     * left amp node (HV_APPLE_AUDIO_SDZ_ADT_NODE, a child of that bus) and its I2C address decoded by
+     * hv_apple_audio_decode_i2c_addr(), and the bus's child count (the amp must be the only one). */
+    u64 amp_i2c_base;
+    u64 amp_i2c_size;
+    bool amp_addr_valid;
+    u32 amp_addr;
+    u32 amp_bus_children;
 };
 
 enum hv_apple_audio_failure {
@@ -107,10 +124,12 @@ enum hv_apple_audio_failure {
     HV_AUDIO_FAIL_DART_ADT = 7,  /* ADMAC iommu-parent does not resolve to the contract DART stream */
     HV_AUDIO_FAIL_AIC_ADT = 8,   /* a routed AIC line is not in its node's live interrupts */
     HV_AUDIO_FAIL_WDT = 9,       /* no SoC watchdog to bound the platform part: SDZ only */
+    HV_AUDIO_FAIL_AMP_I2C_ADT = 10, /* /arm-io/i2c1 reg, amp node, address or child set differ: no I2C1 action */
 };
 
 #define HV_AUDIO_FLAG_SDZ_GUARD 0x1u
 #define HV_AUDIO_FLAG_PLATFORM 0x2u
+#define HV_AUDIO_FLAG_AMP_BUS 0x4u /* only together with HV_AUDIO_FLAG_PLATFORM */
 
 extern const char *const hv_apple_audio_power_paths[];
 extern const u32 hv_apple_audio_power_path_count;
@@ -130,6 +149,10 @@ bool hv_apple_audio_action_blocked(const struct hv_apple_audio_action *action, u
 /* ADT GPIO function property: u32 phandle, fourcc "GPIO" (stored little-endian, "OIPG" in
  * memory), u32 pin, ...  Returns false for anything else. */
 bool hv_apple_audio_decode_gpio_function(const void *value, u32 length, u32 *phandle, u32 *pin);
+/* ADT I2C child reg: whole u32 cells; the bus's #size-cells gives the size part, which must leave
+ * exactly one address cell (live J313: 16 bytes [addr, 0x9c4, 0, 0], #size-cells 3), and the
+ * address must be 7-bit.  Returns false for anything else. */
+bool hv_apple_audio_decode_i2c_addr(const void *reg, u32 length, u32 bus_size_cells, u32 *addr);
 
 #ifndef HV_APPLE_AUDIO_HOST_TEST
 /* Launch: read ADT, plan, execute.  Logs one line; never fails the launch. */
