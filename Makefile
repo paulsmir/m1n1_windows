@@ -251,6 +251,7 @@ endif
 # APGPIO_FILTER_DENY=1: only AppleInput's pin 195 config word (mode/data) reaches the guest.
 ifeq ($(APGPIO_FILTER),1)
 CFLAGS += -DHV_APGPIO_FILTER=1
+CFG += APGPIO_FILTER_BUILD # into build_cfg.h: a flag change rebuilds every object
 OBJECTS_APGPIO := hv_apgpio_filter.o hv_apgpio_filter_hv.o
 endif
 ifeq ($(APGPIO_FILTER_DENY),1)
@@ -258,6 +259,7 @@ ifneq ($(APGPIO_FILTER),1)
 $(error APGPIO_FILTER_DENY requires APGPIO_FILTER=1)
 endif
 CFLAGS += -DHV_APGPIO_FILTER_DENY=1
+CFG += APGPIO_FILTER_DENY_BUILD
 endif
 ifeq ($(IRQ_STAT),1)
 CFLAGS += -DHV_IRQ_STAT=1

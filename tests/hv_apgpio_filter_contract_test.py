@@ -64,4 +64,9 @@ assert "installed = r == 0;" not in glue or "__atomic_store_n(&installed, r == 0
 assert hv_h.count("bool hv_apgpio_filter_deny_active(void);") == 1 and "static inline bool hv_apgpio_filter_deny_active" not in hv_h
 hv_c = (ROOT / "src/hv.c").read_text()
 assert re.search(r"#ifndef HV_APGPIO_FILTER\s+(/\*[^*]*\*/\s+)?bool hv_apgpio_filter_deny_active\(void\)\s*\{\s*return false;\s*\}\s*#endif", hv_c)
+# Review finding 17: each level reaches build_cfg.h (every object depends on it), so toggling
+# APGPIO_FILTER or APGPIO_FILTER_DENY rebuilds everything.
+mk = (ROOT / "Makefile").read_text()
+assert re.search(r"CFLAGS \+= -DHV_APGPIO_FILTER=1\nCFG \+= APGPIO_FILTER_BUILD\b", mk)
+assert re.search(r"CFLAGS \+= -DHV_APGPIO_FILTER_DENY=1\nCFG \+= APGPIO_FILTER_DENY_BUILD\n", mk)
 print("hv_apgpio_filter_contract_test: PASS")
