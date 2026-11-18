@@ -268,6 +268,19 @@ enum hv_apple_audio_failure hv_apple_audio_plan(const struct hv_apple_audio_obse
     return HV_AUDIO_OK;
 }
 
+bool hv_apple_audio_amp_bus_ok(const struct hv_apple_audio_plan *plan, u32 failed_mask)
+{
+    u32 i;
+
+    if (!plan || plan->platform_refused != HV_AUDIO_OK || plan->amp_bus_refused != HV_AUDIO_OK)
+        return false;
+    for (i = 0; i < plan->count && i < HV_AUDIO_MAX_ACTIONS; i++) {
+        if (plan->act[i].kind == HV_AUDIO_ACT_POWER && plan->act[i].a == HV_AUDIO_POWER_AMP_I2C)
+            return !(failed_mask & (1u << i));
+    }
+    return false; /* not planned (flag off) or dropped (watchdog truncation) */
+}
+
 #ifndef HV_APPLE_AUDIO_HOST_TEST
 
 
@@ -313,6 +326,12 @@ static u64 audio_wdt_base(void)
 
 static u64 sdz_gpio_base;
 static bool sdz_guard_armed;
+static bool amp_bus_ok; /* set once after the launch plan ran (D6) */
+
+bool hv_apple_audio_amp_bus_refused(void)
+{
+    return !amp_bus_ok;
+}
 static u32 sdz_word_before, sdz_word_after;
 #ifdef HV_APPLE_AUDIO_SDZ_RELEASE
 /* The executed plan's result, for the SDZ release guard (section 4.3). */
@@ -590,6 +609,7 @@ void hv_apple_audio_prepare_runtime(void)
             break;
         }
     }
+    amp_bus_ok = hv_apple_audio_amp_bus_ok(&plan, failed);
 #ifdef HV_APPLE_AUDIO_PLATFORM
     /* Plan returned: back to main.c's state (watchdog off).  Nothing below touches hardware. */
     wdt_disable();

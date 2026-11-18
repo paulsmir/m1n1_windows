@@ -155,8 +155,15 @@ bool hv_apple_audio_decode_gpio_function(const void *value, u32 length, u32 *pha
  * exactly one address cell (live J313: 16 bytes [addr, 0x9c4, 0, 0], #size-cells 3), and the
  * address must be 7-bit.  Returns false for anything else. */
 bool hv_apple_audio_decode_i2c_addr(const void *reg, u32 length, u32 bus_size_cells, u32 *addr);
+/* Pure (D6, SDZ guard grant fact): true only when the executed plan carried the P1 I2C1 power
+ * action, neither the platform nor the amp bus was refused, and that action's failed_mask bit is
+ * clear.  Anything else (flag off, refusal, watchdog truncation, power failure) is "refused". */
+bool hv_apple_audio_amp_bus_ok(const struct hv_apple_audio_plan *plan, u32 failed_mask);
 
 #ifndef HV_APPLE_AUDIO_HOST_TEST
+/* D6 getter for the SDZ guard (hv_apple_audio_guard.c reads it; weak there, absent = refused):
+ * true unless the launch plan powered the amp bus cleanly (hv_apple_audio_amp_bus_ok). */
+bool hv_apple_audio_amp_bus_refused(void);
 /* Launch: read ADT, plan, execute.  Logs one line; never fails the launch. */
 void hv_apple_audio_prepare_runtime(void);
 /* Reset/off paths: drive SDZ low again (no-op unless armed at launch); SDZ only. */
