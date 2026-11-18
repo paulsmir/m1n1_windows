@@ -184,7 +184,9 @@ void hv_apple_audio_prepare_runtime(void);
 /* Reset/off paths: drive SDZ low again (no-op unless armed at launch); SDZ only. */
 void hv_apple_audio_speaker_guard(void);
 
-/* What the launch proved, for the SDZ release guard (hv_apple_audio_guard.c, section 4.3). */
+#ifdef HV_APPLE_AUDIO_SDZ_RELEASE
+/* What the launch proved, for the SDZ release guard (hv_apple_audio_guard.c, section 4.3).  Guard builds
+ * only, so a flags-off hv_apple_audio.c is token-identical to the pre-P2 source. */
 struct hv_apple_audio_release_facts {
     bool platform_ok;      /* A1 plan executed, failed_mask 0, refused 0 */
     bool sdz_armed;        /* the M0 SDZ hold ran on the ADT-proven pin */
@@ -193,6 +195,7 @@ struct hv_apple_audio_release_facts {
     u32 platform_refused;
 };
 void hv_apple_audio_release_facts(struct hv_apple_audio_release_facts *out);
+#endif
 #endif
 
 #endif
