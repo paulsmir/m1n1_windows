@@ -1499,6 +1499,25 @@ u32 hv_online_cpu_count(void)
     return hv_sdz_online_count(__atomic_load_n(&hv_sdz_online_mask, __ATOMIC_ACQUIRE));
 }
 
+struct hv_sdz_lock_wait hv_sdz_lock_waits[MAX_CPUS];
+
+void hv_sdz_lock_wait_report(void)
+{
+    u64 f = mrs(CNTFRQ_EL0) / 1000000;
+#ifdef HV_SDZ_LOCK_WAIT_PAUSE
+    printf("HV: SDZ lock wait mode=pause");
+#else
+    printf("HV: SDZ lock wait mode=sleep+event-stream");
+#endif
+    for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
+        const struct hv_sdz_lock_wait *w = &hv_sdz_lock_waits[cpu];
+        if (w->waits)
+            printf(" cpu%d=%lu/%luus/max%luus", cpu, w->waits, f ? w->ticks / f : 0,
+                   f ? w->max_ticks / f : 0);
+    }
+    printf("\n");
+}
+
 #ifndef HV_APGPIO_FILTER
 /* D5: no AP GPIO filter linked, so the guest is not kept off the SDZ pin: the fact is false. */
 bool hv_apgpio_filter_deny_active(void)

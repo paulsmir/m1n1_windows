@@ -130,7 +130,35 @@ headers = "\n".join((ROOT / h).read_text() for h in tracked("src/*.h"))
 # (a) the macro.
 assert (ROOT / "src/hv_sdz_quiesce.h").exists(), "D-SDZ-1: src/hv_sdz_quiesce.h missing"
 hdr = (ROOT / "src/hv_sdz_quiesce.h").read_text()
-m = re.search(r"#ifdef HV_APPLE_AUDIO_SDZ_RELEASE\n(.*?)#else\n(.*?)#endif", hdr, re.S)
+def top_ifdef(text, macro):
+    """(then, else) bodies of the first `#ifdef macro`, honouring nested #if blocks."""
+    start = text.index(f"#ifdef {macro}\n") + len(f"#ifdef {macro}\n")
+    depth, pos, else_at = 0, start, None
+    for mm in re.finditer(r"^#\s*(if|ifdef|ifndef|else|endif)\b", text[start:], re.M):
+        kind = mm.group(1)
+        if kind in ("if", "ifdef", "ifndef"):
+            depth += 1
+        elif kind == "else" and depth == 0:
+            else_at = start + mm.start()
+        elif kind == "endif":
+            if depth == 0:
+                end = start + mm.start()
+                break
+            depth -= 1
+    then = text[start:else_at if else_at is not None else end]
+    other = text[text.index("\n", else_at) + 1:end] if else_at is not None else ""
+    return then, other
+
+
+class _M:
+    def __init__(self, g):
+        self.g = g
+
+    def group(self, i):
+        return self.g[i - 1]
+
+
+m = _M(top_ifdef(hdr, "HV_APPLE_AUDIO_SDZ_RELEASE"))
 assert m, "hv_sdz_quiesce.h: flag block"
 assert '#include "hv_apple_audio_guard.h"' in m.group(1)
 # Into the guard only with the MMU on (round-2 item 6: its atomics may fault on Device memory).
@@ -232,6 +260,24 @@ assert "__atomic_compare_exchange_n(&lock->lock" in sw and "return true;" in sw
 asm_on = sw[sw.index("HV_SDZ_POLL();"):]
 assert re.search(r'"ldxr\\t%0, %1\\n"\s*"\\tcmn\\t%0, 1\\n"\s*"\\tb\.eq\\t1f\\n"\s*"\\twfe\\n"', asm_on), asm_on
 assert "#define HV_SDZ_SPIN_WAIT(lock, me) hv_sdz_spin_wait((lock), (me))" in on
+# Wait modes (Architect, round 2 item 4): default wfe + event stream; make SDZ_LOCK_WAIT=pause gives
+# a calibrated pause (no wfe, no event stream) for the GUARD-boot A-B.
+pz = sw[sw.index("#ifdef HV_SDZ_LOCK_WAIT_PAUSE"):]
+pause, wfe = pz[:pz.index("#else")], pz[pz.index("#else"):pz.index("#endif")]
+assert "wfe" not in pause and 'sysop("yield")' in pause and "HV_SDZ_PAUSE_TICKS" in pause
+assert "__atomic_load_n(&lock->lock, __ATOMIC_RELAXED) != -1" in pause  # leaves the pause when free
+assert '"\\twfe\\n"' in wfe
+assert re.search(r"#define HV_SDZ_PAUSE_TICKS 12000u", on)  # <= 0.5 ms at 24 MHz: >= 2 kHz polling
+es = on[on.index("#ifdef HV_SDZ_LOCK_WAIT_PAUSE\n#define HV_SDZ_EVENT_STREAM_ON()"):]
+assert es.index("do { } while (0)") < es.index("#else") < es.index("FIELD_PREP(CNTHCTL_EVNTI")
+mk_ = (ROOT / "Makefile").read_text()
+assert re.search(r"ifeq \(\$\(SDZ_LOCK_WAIT\),pause\)\nifneq \(\$\(APPLE_AUDIO_SDZ_GUARD_PAGE\),1\)\n\$\(error[^\n]*\)\nendif\n"
+                 r"CFLAGS \+= -DHV_SDZ_LOCK_WAIT_PAUSE=1\nCFG \+= SDZ_LOCK_WAIT_PAUSE_BUILD\nendif", mk_)
+assert mk_.index("override APPLE_AUDIO_SDZ_GUARD_PAGE := 1") < mk_.index("ifeq ($(SDZ_LOCK_WAIT),pause)")
+# Lock-wait receipt: one 64-byte record per CPU, written only by that CPU; printed by the report op.
+assert re.search(r"struct hv_sdz_lock_wait \{.*?\} __attribute__\(\(aligned\(64\)\)\);", on, re.S)
+assert "struct hv_sdz_lock_wait *w = &hv_sdz_lock_waits[me];" in sw
+assert "struct hv_sdz_lock_wait hv_sdz_lock_waits[MAX_CPUS];" in sources["src/hv.c"]
 assert "HV_BHL_LOCK" not in "".join(sources.values()) + headers
 # CPU waits: the proxy wait loops and smp_call4 / smp_wait poll.
 for fn in ("hv_exc_proxy", "hv_maybe_switch_cpu"):
@@ -435,6 +481,7 @@ proxy_c = sources["src/proxy.c"]
 r = proxy_c.index("case P_HV_SDZG_REPORT:")
 assert proxy_c.rfind("#ifdef HV_APPLE_AUDIO_SDZ_RELEASE", 0, r) > proxy_c.rfind("#endif", 0, r)
 assert "hv_apple_audio_guard_report();" in proxy_c[r:r + 300]
+assert "hv_sdz_lock_wait_report();" in proxy_c[r:r + 300]
 assert "P_HV_SDZG_REPORT = 0xc4b," in (ROOT / "src/proxy.h").read_text()
 assert "P_HV_SDZG_REPORT = 0xc4b\n" in (ROOT / "proxyclient/m1n1/proxy.py").read_text()
 

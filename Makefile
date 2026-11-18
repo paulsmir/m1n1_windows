@@ -712,6 +712,16 @@ build/build_tag.h: FORCE
 	( mv -f build/build_tag.tmp build/build_tag.h && echo "  TAG   build/build_tag.h" )
 	$(QUIET)rm -f build/build_tag.tmp
 
+# SDZ_LOCK_WAIT=pause (speaker SDZ guard builds only): the lock wait polls in a calibrated pause
+# instead of wfe + the EL2 event stream (GUARD-boot A-B, round-2 item 4).  Default: wfe.
+ifeq ($(SDZ_LOCK_WAIT),pause)
+ifneq ($(APPLE_AUDIO_SDZ_GUARD_PAGE),1)
+$(error SDZ_LOCK_WAIT=pause requires APPLE_AUDIO_SDZ_GUARD_PAGE=1 or APPLE_AUDIO_SDZ_RELEASE=1)
+endif
+CFLAGS += -DHV_SDZ_LOCK_WAIT_PAUSE=1
+CFG += SDZ_LOCK_WAIT_PAUSE_BUILD
+endif
+
 # build_cfg.h is written while this Makefile is read, before any target is considered, and a
 # change of its content (any level marker) deletes every object: GNU make 3.81 -j8 rebuilt only
 # part of the tree after a flag change, with the FORCE rule and with parse-time generation alike

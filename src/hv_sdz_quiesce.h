@@ -72,16 +72,51 @@ u32 hv_online_cpu_count(void);
  * (HV_SDZ_EVENT_STREAM_ON, 1.46 kHz) bounds the sleep.  The loop writes no shared line: a CAS only
  * when the lock reads free.  Returns true with the lock taken (spin_lock then counts it).
  */
+/* Lock-wait receipt for the GUARD-boot A-B (both wait modes): one 64-byte record per CPU, written
+ * only by that CPU, so the counters share no line.  Reported by P_HV_SDZG_REPORT. */
+struct hv_sdz_lock_wait {
+    u64 waits;     /* contended acquisitions */
+    u64 ticks;     /* counter ticks spent waiting, total */
+    u64 max_ticks; /* longest single wait */
+    u64 pad[5];
+} __attribute__((aligned(64)));
+extern struct hv_sdz_lock_wait hv_sdz_lock_waits[];
+void hv_sdz_lock_wait_report(void);
+
+#ifdef HV_SDZ_LOCK_WAIT_PAUSE
+/* Fallback (make SDZ_LOCK_WAIT=pause): no wfe and no event stream; between polls the waiter
+ * spins with yield for at most 0.5 ms (12000 ticks at 24 MHz, >= 2 kHz polling) and leaves the
+ * pause as soon as the lock reads free.  It burns the waiting core. */
+#define HV_SDZ_PAUSE_TICKS 12000u
+#endif
+
 static inline bool hv_sdz_spin_wait(spinlock_t *lock, s64 me)
 {
-    s64 tmp;
+    u64 t0 = 0;
     for (;;) {
         s64 expected = -1;
         if (__atomic_load_n(&lock->lock, __ATOMIC_RELAXED) == -1 &&
             __atomic_compare_exchange_n(&lock->lock, &expected, me, false, __ATOMIC_ACQUIRE,
-                                        __ATOMIC_RELAXED))
+                                        __ATOMIC_RELAXED)) {
+            if (t0) {
+                struct hv_sdz_lock_wait *w = &hv_sdz_lock_waits[me];
+                u64 d = mrs(CNTPCT_EL0) - t0;
+                w->waits++;
+                w->ticks += d;
+                if (d > w->max_ticks)
+                    w->max_ticks = d;
+            }
             return true;
+        }
+        if (!t0)
+            t0 = mrs(CNTPCT_EL0);
         HV_SDZ_POLL();
+#ifdef HV_SDZ_LOCK_WAIT_PAUSE
+        u64 until = mrs(CNTPCT_EL0) + HV_SDZ_PAUSE_TICKS;
+        while (__atomic_load_n(&lock->lock, __ATOMIC_RELAXED) != -1 && mrs(CNTPCT_EL0) < until)
+            sysop("yield");
+#else
+        s64 tmp;
         __asm__ volatile("ldxr\t%0, %1\n"
                          "\tcmn\t%0, 1\n"
                          "\tb.eq\t1f\n"
@@ -90,6 +125,7 @@ static inline bool hv_sdz_spin_wait(spinlock_t *lock, s64 me)
                          : "=&r"(tmp)
                          : "Q"(lock->lock)
                          : "cc", "memory");
+#endif
     }
 }
 #define HV_SDZ_SPIN_WAIT(lock, me) hv_sdz_spin_wait((lock), (me))
@@ -103,9 +139,13 @@ static inline bool hv_sdz_spin_wait(spinlock_t *lock, s64 me)
             hv_sdz_fatal_busy[smp_id()] = 0;                                                       \
         }                                                                                          \
     } while (0)
+#ifdef HV_SDZ_LOCK_WAIT_PAUSE
+#define HV_SDZ_EVENT_STREAM_ON() do { } while (0) /* the pause fallback needs no event stream */
+#else
 #define HV_SDZ_EVENT_STREAM_ON()                                                                   \
     reg_mask(CNTHCTL_EL2, CNTHCTL_EVNTI | CNTHCTL_EVNTEN | CNTHCTL_EVNTDIR,                       \
              FIELD_PREP(CNTHCTL_EVNTI, HV_SDZ_EVENT_STREAM_EVNTI) | CNTHCTL_EVNTEN)
+#endif
 #define HV_SDZ_ONLINE_SELF_UP() ((void)hv_sdz_online_up(&hv_sdz_online_mask, (u32)smp_id()))
 #define HV_SDZ_ONLINE_SELF_DOWN() ((void)hv_sdz_online_down(&hv_sdz_online_mask, (u32)smp_id()))
 #define HV_SDZ_QUIESCE_TICK_CPU_OFF()                                                              \
