@@ -18,10 +18,11 @@
  *   APPLE_AUDIO_SDZ_RELEASE=1 (level RELEASE) = GUARD + the raise path (HV_APPLE_AUDIO_SDZ_RAISE).
  * Markers APPLE_AUDIO_SDZ_GUARD_PAGE_BUILD / APPLE_AUDIO_SDZ_RELEASE_BUILD enter build_cfg.h.
  *
- * ---- Wire format, layout 4 ------------------------------------------------------------------
+ * ---- Wire format, layout 5 ------------------------------------------------------------------
  * All registers are 32-bit and aligned; anything else is refused and counted.  No register can
  * read HV_SDZG_DROPPED_READ (0xffffffff): counters and times saturate at 0x7fffffff, and the
- * bit-field registers have fixed zero bits.  No read has a side effect.  A page access that cannot
+ * bit-field registers have fixed zero bits.  No read changes a receipt; a read past the deadline
+ * does end the lease (EXPIRED, pin low), as any access does.  A page access that cannot
  * get the guard lock within 1 ms is dropped: a read returns HV_SDZG_DROPPED_READ, a write is lost;
  * both are counted (ACCESS_TIMEOUTS); the guest must treat 0xffffffff as "access dropped".
  *
@@ -29,15 +30,24 @@
  *   [3:0]   opcode: 0 DROP, 1 RELEASE, 2 RENEW, 3 CLEAR_MAX (clears the since-read maxima)
  *   [11:4]  lease in ms for RELEASE / RENEW: 1..250 (0 or > 250: RELEASE DENIED(LEASE), RENEW
  *           revokes (LEASE)); ignored by DROP and CLEAR_MAX
- *   [27:12] sequence, echoed in RESULT
+ *   [27:12] sequence 1..0xffff, echoed in RESULT.  Sequence 0 is reserved: RESULT reads sequence
+ *           0 before any command, so 0 could not tell a dropped write from a delivered one.  A
+ *           command with sequence 0 is refused (BAD_OPCODE, counted, echoed as 0, nothing else
+ *           happens).  The guest starts at 1, uses a fresh value per command and skips 0 on wrap:
+ *           m1n1 does not judge sequences, so a repeated value cannot tell a dropped write either.
  *   [31:28] must be 0; otherwise the write is refused (BAD_OPCODE)
  *   HV_SDZG_CTRL(op, lease, seq) builds the value.
  * RESULT (0x2c, RO): the outcome of the last CTRL write, in one read.
  *   [15:0]  sequence of that write   [23:16] result code (enum hv_sdzg_result)
- *   [31:24] reason code of the state after the write (enum hv_sdzg_reason, full code)
+ *   [31:24] reason code of the state NOW (enum hv_sdzg_reason, full code), not as of the write:
+ *           a lease that expired after an OK command reads OK with reason EXPIRED.
+ *   RESULT is one register for the whole page: a second writer (another vCPU, a diagnostic tool,
+ *   any CLEAR_MAX) overwrites it, and only the sequence shows that.  One writer per guest.
  * FACTS (0xcc, RO): what the next RELEASE would be judged on, as of this access.
  *   [0] level RELEASE (0 = level GUARD)  [1] platform ok  [2] SDZ hold armed  [3] cadence ok
- *   [4] amp bus ok  [5] AP GPIO filter deny  [6] latched (terminal quiesce)  [7] inhibited
+ *   [4] amp bus ok and [5] AP GPIO filter deny: as judged at the last RELEASE (both getters run
+ *   only at a RELEASE, in the page access under the big lock; RENEW keeps them)
+ *   [6] latched (terminal quiesce)  [7] inhibited
  *   [8] alive (executed guard tick within 40 ms)  [9] SDZ low long enough  [10] CPU count in range
  *   [23:16] guest CPUs online (saturating)  [27:24] CPU count of the machine (saturating at 15)
  *
@@ -48,7 +58,7 @@
  *   0x0c STATUS    [3:0] state, [7:4] reason, [11:8] last revoke reason, [15:12] last result,
  *                  [23:16] revokes (saturating), [31:24] generation (low 8 bits); reason codes >= 15
  *                  read as 15 (REASONS / RESULT carry the full code)
- *   0x10 VERSION (4)  0x14 GENERATION (31 bits)  0x18 REVOKES  0x1c REFUSALS
+ *   0x10 VERSION (5)  0x14 GENERATION (31 bits)  0x18 REVOKES  0x1c REFUSALS
  *   0x20 LAST_QUIESCE  [7:0] reason, [15:8] detail (low 8 bits), [31:16] quiesces applied
  *   0x24 TICK_GAP_MAX_US       largest uncovered stretch between guard tick calls since start,
  *                              the open interval included
@@ -66,19 +76,51 @@
  *   0xdc LONG_GAPS_SEEN    tick gaps > 40 ms recorded in the ring (total)
  *   0x100 + 4c POLL_GAP_MAX_US[c]          (c 0..15) largest uncovered gap between polls on CPU c
  *   0x140 + 4c POLL_GAP_MAX_READ_US[c]     the same since the last CLEAR_MAX
- *   0x180 + 4c POLL_GAP_MAX_COVERED_US[c]  gaps covered by a quiesce on that CPU (CPU_OFF, its own
- *                                          proxy entry, ...) or by a host session (any PROXY)
+ *   0x180 + 4c POLL_GAP_MAX_COVERED_US[c]  full length of the longest gap that was partly covered
  *   0x1c0 + 4r DENY[r]  (r 0..31) RELEASE commands DENIED with reason r
- *   0x240 + 12i LONG_GAP[i] (i 0..7, ring of the last tick gaps > 40 ms, oldest overwritten;
+ *   0x240 + 20i LONG_GAP[i] (i 0..7, ring of the last tick gaps > 40 ms, oldest overwritten;
  *                index = LONG_GAPS_SEEN - 1 is the newest):
  *                +0 duration us; +4 [15:0] reasons quiesced inside the gap (bit r), [30:16]
  *                quiesces inside the gap (saturating); +8 offset of the first quiesce from the gap
- *                start, us (0x7fffffff: none)
+ *                start, us (0x7fffffff: none); +12 uncovered length us; +16 covering reason
+ *                (0xff: none)
+ *   0x300 + 4r COVERED_GAP_MAX_US[r] (r 0..15) longest tick gap covered by reason r (a covered gap
+ *                still records its length, so an absurd one is visible)
  *
- * Tick gaps: a gap is the interval between two guard tick calls (receipt of hv_tick's cadence).
- * Its "uncovered" length is the part before the first quiesce published inside it, if that quiesce
- * came within 40 ms of the gap start; else the whole gap.  So an announced stall (proxy, flush)
- * counts as covered, and a late unrelated quiesce cannot cover a stall it did not announce.
+ * Cover (review rounds 2-3, B3).  A gap is covered only from the moment a quiesce that explains
+ * a stall of that CPU was published; the part before it is uncovered, the part after it covered:
+ *   - tick gaps (the tick CPU): PROXY from any CPU (a host session stops every CPU), a terminal
+ *     reason from any CPU (the system is going down), CPU_OFF or CONSOLE_FLUSH from the tick CPU
+ *     itself.  OTHER (e.g. a CPU_ON flush), EXPIRY and LOCK_STUCK never cover, nor a CPU_OFF or
+ *     flush of another CPU.
+ *   - poll gaps of CPU c: the time inside a host session (from a PROXY quiesce to the next
+ *     executed tick), and the time after CPU c left the guest (a CPU_OFF quiesce on c, or
+ *     hv_apple_audio_guard_cpu_leaving() on c) until its next poll.  So a healthy CPU_OFF then
+ *     CPU_ON reads covered when the m1n1 line calls cpu_leaving on every CPU_OFF.
+ * A quiesce published between the tick's clock read and its exchange of the gap fields is charged
+ * to the gap that closes (a few instructions per tick; review R8): it can make the next stall read
+ * uncovered with reasons 0; judge such an entry by the logged session.
+ *
+ * Reading rule for L5 and the bench (review round 3, 4.6), from the report line:
+ *   1. Take report R0 when the guest is up; run the load with no host session; take R1, then
+ *      after at least 50 ms of guest run R2.  Judge R2 against R0 (the report itself runs in a
+ *      session; its own stall closes in the next report).  "clear" on the report trigger
+ *      (hv_apple_audio_guard_clear_max) resets the since-clear maxima between windows.
+ *   2. Tick gaps: "long" (uncovered, open interval included) must not grow between R0 and R2;
+ *      "gap_max_clr" (uncovered since the clear, open included) must stay <= 40000 us; every new
+ *      ring entry must name a covering reason whose length the logged event explains (PROXY =
+ *      a logged host session; CONSOLE_FLUSH / CPU_OFF of the tick CPU = milliseconds; terminal =
+ *      the run ended); "covered_max_by_reason" shows the longest per reason; "skips" must not
+ *      grow.  More than 8 new ring entries: the window is not judged, repeat with fewer sessions.
+ *   3. Executed ticks: "serdes(no grant) reads" grows by about one per second.
+ *   4. Poll gaps, for CPUs that run the guest: "uncovered" since the clear <= 40000 us; a CPU
+ *      that was turned off and on reads covered if the m1n1 line calls cpu_leaving; "nested" must
+ *      be 0.
+ *   5. Event stream: after a deliberate host session of 2 s or more, each waiting CPU shows a
+ *      lock wait of about that length in the lock-wait receipt and an uncovered poll gap that did
+ *      not grow to that length.
+ *   6. A guest tool reading the page sees the same figures (TICK_GAP_MAX_US / TICK_GAPS_LONG
+ *      include the open interval); it must not run beside the driver (RESULT, one writer).
  *
  * A DENIED or REVOKED state is left only through DROP (-> LOW); only LOW accepts a RELEASE.
  *
@@ -117,7 +159,9 @@
  *       write.  hv_apple_audio_guard_stress_test reproduces (b) deterministically (test point after
  *       the CAS) and shows the pin low when the poll returns.
  * A synchronous fault inside either window enters exception.c, whose EL2_FATAL quiesce drives the
- * pin low.  The host-thread stress runs that saw the windows last 1-52 us were host scheduling;
+ * pin low.  A fault taken while that CPU is already inside the quiesce primitive (B1) does not
+ * touch the pin again, but still latches a terminal reason, publishes the quiesce and bumps the
+ * sequence, so no grant follows and the next section on any CPU revokes the live one.  The host-thread stress runs that saw the windows last 1-52 us were host scheduling;
  * EL2 code is not descheduled.
  */
 #ifndef HV_APPLE_AUDIO_GUARD_H
@@ -155,7 +199,7 @@ typedef uint64_t u64;
 #define HV_APPLE_AUDIO_GUARD_STAGE2_HOOKS 1u
 
 #define HV_SDZG_ID_VALUE 0x475a4453u /* 'S' 'D' 'Z' 'G' as little-endian bytes */
-#define HV_SDZG_LAYOUT_VERSION 4u
+#define HV_SDZG_LAYOUT_VERSION 5u
 #define HV_SDZG_DROPPED_READ 0xffffffffu
 #define HV_SDZG_REG_MAX 0x7fffffffu /* every counter / time register saturates here */
 
@@ -189,7 +233,10 @@ typedef uint64_t u64;
 #define HV_SDZG_REG_POLL_GAP_MAX_READ_US(c) (0x140u + 4u * (c))
 #define HV_SDZG_REG_POLL_GAP_MAX_COVERED_US(c) (0x180u + 4u * (c))
 #define HV_SDZG_REG_DENY(r) (0x1c0u + 4u * (r))
-#define HV_SDZG_REG_LONG_GAP(i) (0x240u + 12u * (i))
+#define HV_SDZG_REG_LONG_GAP(i) (0x240u + 20u * (i))
+#define HV_SDZG_REG_COVERED_GAP_MAX_US(r) (0x300u + 4u * (r))
+#define HV_SDZG_LONG_GAP_WORDS 5u
+#define HV_SDZG_NO_COVER_REASON 0xffu
 #define HV_SDZG_DENY_SLOTS 32u
 #define HV_SDZG_LONG_GAP_SLOTS 8u
 #define HV_SDZG_NO_QUIESCE_OFFSET HV_SDZG_REG_MAX
@@ -224,7 +271,6 @@ typedef uint64_t u64;
 #define HV_SDZG_PIN_CHECK_MS 10u
 #define HV_SDZG_MEASURE_MS 1000u
 #define HV_SDZG_TICK_GAP_LONG_MS 40u
-#define HV_SDZG_COVER_MS 40u        /* a quiesce later than this into a gap does not cover it */
 #define HV_SDZG_ALIVE_MS 40u        /* D2: an executed guard tick within this before RELEASE/RENEW */
 #define HV_SDZG_MIN_GUEST_CPUS 2u   /* D4 */
 #define HV_SDZG_MIN_LOW_MS 10u      /* finding 14 / A11: since SDZ was last actually high */
@@ -398,9 +444,8 @@ struct hv_sdzg_poll_rec {
     u64 last;             /* counter at the last poll (0 = none) */
     u64 gap_max;          /* uncovered */
     u64 gap_max_read;     /* uncovered, since CLEAR_MAX */
-    u64 gap_max_covered;
-    u32 own_quiesce;      /* a quiesce ran on this CPU since its last poll */
-    u32 proxy_epoch;      /* proxy epoch at the last poll */
+    u64 gap_max_covered;  /* full length of the longest partly covered gap */
+    u64 off_at;           /* this CPU left the guest (CPU_OFF quiesce / cpu_leaving); 0 = no */
     u32 nest;             /* this CPU is inside the quiesce primitive (re-entry bound) */
     u32 nested;           /* re-entries refused */
 } __attribute__((aligned(HV_SDZG_LINE)));
@@ -410,6 +455,8 @@ struct hv_sdzg_long_gap {
     u32 reasons;     /* bit r: a quiesce of reason r inside the gap */
     u32 quiesces;
     u64 first_offset; /* counter ticks from the gap start; ~0 = none */
+    u64 uncovered;    /* counter ticks */
+    u32 cover_reason; /* HV_SDZG_NO_COVER_REASON: none */
 };
 
 struct hv_sdzg {
@@ -437,11 +484,17 @@ struct hv_sdzg {
     u32 quiesces;
     u32 quiesce_revokes[HV_SDZG_QUIESCE_COUNT];
     u32 quiesce_idle[HV_SDZG_QUIESCE_COUNT];
-    u32 proxy_epoch;  /* +1 per PROXY quiesce (host sessions) */
-    /* Quiesces inside the current tick gap (written lock-free by the quiesce, taken by the tick) */
-    u32 gap_reasons;
+    /* Host session: from a PROXY quiesce to the next executed tick (poll-gap cover) */
+    u64 sess_start;
+    u64 sess_end;     /* 0 while the session is open */
+    u32 tick_cpu;     /* CPU of the last guard tick call (tick-gap cover) */
+    /* Quiesces inside the current tick gap (written lock-free by the quiesce, taken by the tick;
+     * on their own line, B7) */
+    u32 gap_reasons __attribute__((aligned(HV_SDZG_LINE)));
     u32 gap_quiesces;
     u64 gap_first_at;
+    u64 gap_cover_at;   /* first covering quiesce in the gap (0 = none) */
+    u32 gap_cover_reason;
     /* Tick cadence receipt (written by the tick CPU without the lock; read racily) */
     bool tick_seen;
     u64 tick_last;
@@ -452,6 +505,7 @@ struct hv_sdzg {
     u32 tick_gaps_long_covered;
     u32 tick_skips;
     u32 inhibits_cleared;
+    u64 covered_max_by_reason[HV_SDZG_QUIESCE_COUNT];
     struct hv_sdzg_long_gap long_gap[HV_SDZG_LONG_GAP_SLOTS];
     u32 long_gaps_seen;
     struct hv_sdzg_poll_rec poll[HV_SDZG_MAX_CPUS];
@@ -487,7 +541,12 @@ enum hv_sdzg_effect hv_sdzg_reset(struct hv_sdzg *g);
 enum hv_sdzg_effect hv_sdzg_quiesce(struct hv_sdzg *g, u32 reason, u32 detail);
 /* Tick cadence receipt: one guard tick call at now, with the quiesces published since the
  * previous call (reasons bitmask, count, counter of the first one or 0). */
-void hv_sdzg_tick_gap(struct hv_sdzg *g, u64 now, u32 reasons, u32 quiesces, u64 first_at);
+void hv_sdzg_tick_gap(struct hv_sdzg *g, u64 now, u32 reasons, u32 quiesces, u64 first_at, u64 cover_at,
+                      u32 cover_reason);
+/* B3: does a quiesce of this reason on CPU cpu explain a stall of the tick CPU? */
+bool hv_sdzg_covers_tick(u32 reason, u32 cpu, u32 tick_cpu);
+/* Clear the since-clear maxima (CTRL CLEAR_MAX from the guest, or the host's report trigger). */
+void hv_sdzg_clear_max(struct hv_sdzg *g);
 u32 hv_sdzg_ticks_to_us(const struct hv_sdzg *g, u64 ticks);
 u32 hv_sdzg_status(const struct hv_sdzg *g);
 u32 hv_sdzg_facts_word(const struct hv_sdzg *g);
@@ -538,8 +597,8 @@ struct hv_sdzg_pin_ops {
 struct hv_sdzg_rt {
     struct hv_sdzg g;
     u64 word __attribute__((aligned(HV_SDZG_LINE))); /* D3 published deadline, 0 = no live grant */
-    const struct hv_sdzg_pin_ops *ops __attribute__((aligned(HV_SDZG_LINE)));
-    u32 owner;       /* 0 = free, else cpu + 1 */
+    const struct hv_sdzg_pin_ops *ops __attribute__((aligned(HV_SDZG_LINE))); /* read-only after prepare */
+    u32 owner __attribute__((aligned(HV_SDZG_LINE))); /* 0 = free, else cpu + 1 (B7: not on ops' line) */
     u32 seq;         /* +1 per quiesce, never decreases */
     u32 tick_seq;    /* seq seen by the last executed guard tick (D1: inhibited = seq != tick_seq) */
     u32 section_seq; /* seq when the current section began */
@@ -582,10 +641,15 @@ void hv_sdzg_rt_tick(struct hv_sdzg_rt *rt, u32 cpu);
  * per-CPU gap record (own cache line), one load of the deadline word unless it is past. */
 void hv_sdzg_rt_poll(struct hv_sdzg_rt *rt, u32 cpu);
 /* D-SDZ-1 quiesce: returns at once when the guard is not prepared (no atomics: a pre-MMU assert
- * can reach it) or when this CPU is already inside it (re-entry from a fault in the pin access).
- * Otherwise: latch (terminal reasons), publish (the D1 inhibit), write SDZ low (unconditional),
- * then apply under the lock if it is free, else leave it to the holder.  Never waits. */
+ * can reach it).  A re-entry on the same CPU (a fault taken inside the primitive, whose outer call
+ * never resumes: B1) latches a terminal reason, publishes the quiesce and bumps the sequence, then
+ * returns without touching the pin or the lock.  Otherwise: latch (terminal reasons), publish (the
+ * D1 inhibit), write SDZ low (unconditional), then apply under the lock if it is free, else leave
+ * it to the holder.  Never waits. */
 void hv_sdzg_rt_quiesce(struct hv_sdzg_rt *rt, u32 cpu, u32 reason, u32 detail);
+/* B3: CPU cpu leaves the guest (every PSCI CPU_OFF, guest exit): its poll gap until it polls again
+ * is covered.  No quiesce, no inhibit. */
+void hv_sdzg_rt_cpu_leaving(struct hv_sdzg_rt *rt, u32 cpu);
 
 #ifdef HV_SDZG_TEST_POINTS
 /* Host tests only: called at fixed points of the runtime layer to inject another CPU's action. */
@@ -595,6 +659,7 @@ enum hv_sdzg_test_point {
     HV_SDZG_TP_LEAVE_UNLOCKED, /* leave: after the unlock, before the re-check */
     HV_SDZG_TP_TICK_SEQ,       /* tick section: after loading the sequence, before storing it */
     HV_SDZG_TP_POLL_CLAIMED,   /* poll: after winning the claim CAS, before the low write */
+    HV_SDZG_TP_QUIESCE_PUBLISH, /* quiesce: after the latch and pending, before the sequence */
 };
 void hv_sdzg_test_point(struct hv_sdzg_rt *rt, enum hv_sdzg_test_point where);
 #endif
@@ -610,7 +675,10 @@ void hv_sdzg_test_point(struct hv_sdzg_rt *rt, enum hv_sdzg_test_point where);
  *                                              it walks the AP GPIO stage-2 entries and answers false
  *                                              without the big lock.  RENEW keeps the RELEASE-time value.
  *   bool hv_apple_audio_amp_bus_refused(void); weak, platform plan (P1): an amp bus was refused (D6);
- *                                              absent = refused (every RELEASE DENIED(AMP_BUS))
+ *                                              absent = refused (every RELEASE DENIED(AMP_BUS)).  Like the
+ *                                              filter getter, called only at a RELEASE request (B5).
+ * hv_online_cpu_count() stays in every guard section (it is one atomic load of the online count:
+ * cheap, lock-free, and RENEW must see a CPU that went offline).
  */
 /* hv_init, after hv_apple_audio_prepare_runtime(): facts, state, the page hook; prints the page,
  * the facts, the SDZ pin-word address and the SERDES address. */
@@ -627,6 +695,12 @@ void hv_apple_audio_guard_tick(void);
 void hv_apple_audio_guard_poll(void);
 /* PSCI SYSTEM_OFF / SYSTEM_RESET hook (hv_apple_audio_speaker_guard) = quiesce(PSCI, 0). */
 void hv_apple_audio_guard_psci_latch(void);
+/* B3: call on the CPU that leaves the guest, on every PSCI CPU_OFF (also those that do not quiesce)
+ * and at guest exit, so its poll gap reads covered.  Any context; returns at once before prepare. */
+void hv_apple_audio_guard_cpu_leaving(void);
+/* B2: the host's clear of the since-clear maxima (tick and per-CPU poll), e.g. from the report
+ * proxy command before a judged window.  Lock-free; returns at once before prepare. */
+void hv_apple_audio_guard_clear_max(void);
 /*
  * D-SDZ-1 entry point for every EL2 path that can stop or suspend the guard tick.  reason: enum
  * hv_sdzg_quiesce_reason (others count as OTHER); detail: low 8 bits kept.  A caller may assume:
@@ -634,16 +708,19 @@ void hv_apple_audio_guard_psci_latch(void);
  *     touches nothing), and from an exception taken while the interrupted code holds the guard lock
  *     or is inside this function on the same CPU: it never waits and takes no m1n1 lock;
  *   - on return the SDZ pin word has been written low and the write completed (dsb sy), if the SDZ
- *     hold was armed and the guard prepared, unless this is a re-entry on the same CPU (the outer
- *     call writes it); repeated calls write low again and are harmless;
+ *     hold was armed and the guard prepared, unless this is a re-entry on the same CPU (a fault in
+ *     the primitive: then the pin is not touched again, but a terminal reason still latches and the
+ *     quiesce is published, so the next section on any CPU revokes and writes low); repeated calls
+ *     write low again and are harmless;
  *   - no grant can follow until a guard tick has executed after this call (D1); after a terminal
  *     reason none until re-init; a grant in flight undoes itself;
  *   - a live grant ends REVOKED with the reason and is counted: at once when the lock is free,
  *     otherwise when the holder leaves its section (if the holder never resumes, SDZ stays low).
  */
 void hv_apple_audio_guard_quiesce(u32 reason, u32 detail);
-/* HV log lines: tick receipt and long-gap ring, poll gaps, quiesce and deny counters,
- * measurement, the last transitions.  The only place the guard prints at run time. */
+/* HV log lines: tick receipt with the open interval (as the page registers) and the long-gap ring,
+ * covered maxima per reason, poll gaps, quiesce and deny counters, measurement, the last
+ * transitions.  The only place the guard prints at run time.  Format: see the reading rule. */
 void hv_apple_audio_guard_report(void);
 #endif
 
