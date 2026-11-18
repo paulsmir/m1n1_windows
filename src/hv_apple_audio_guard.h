@@ -25,8 +25,19 @@
  *   0x14 GENERATION  RO  grant generation, +1 per grant
  *   0x18 REVOKES     RO  entries into REVOKED
  *   0x1c REFUSALS    RO  refused accesses and commands (sum of all refusal kinds)
+ * Layout 2 (D-SDZ-1 quiesce, B2 tick cadence):
+ *   0x20 LAST_QUIESCE RO [7:0] reason of the last applied quiesce, [15:8] its detail (low 8 bits),
+ *                        [31:16] quiesces applied (saturating)
+ *   0x24 TICK_GAP_MAX_US RO largest interval between two guard tick calls since start (us,
+ *                        saturating), measured in every state
+ *   0x28 TICK_GAPS_LONG  RO intervals longer than HV_SDZG_TICK_GAP_LONG_MS
+ *   0x40 + 4*r QUIESCE_REVOKES[r] RO grants revoked by a quiesce of reason r (r = 0..7)
+ *   0x60 + 4*r QUIESCE_IDLE[r]    RO quiesces of reason r that found no grant (LOW/DENIED/REVOKED)
  *
  * A DENIED or REVOKED state is left only through DROP (-> LOW); only LOW accepts a RELEASE.
+ *
+ * D-SDZ-1 (architect): SDZ may be high only while the guard's tick runs.  Every EL2 path that can
+ * stop or suspend the tick calls hv_apple_audio_guard_quiesce() first; see there.
  *
  * The state machine below is pure (host-tested with HV_APPLE_AUDIO_GUARD_HOST_TEST); the EL2
  * glue (hook, tick, PSCI latch, the SDZ writes) is the rest of hv_apple_audio_guard.c.
@@ -66,7 +77,7 @@ typedef uint64_t u64;
 #define HV_APPLE_AUDIO_GUARD_STAGE2_HOOKS 1u
 
 #define HV_SDZG_ID_VALUE 0x475a4453u /* 'S' 'D' 'Z' 'G' as little-endian bytes */
-#define HV_SDZG_LAYOUT_VERSION 1u
+#define HV_SDZG_LAYOUT_VERSION 2u
 
 #define HV_SDZG_REG_ID 0x00u
 #define HV_SDZG_REG_CTRL 0x04u
@@ -76,6 +87,14 @@ typedef uint64_t u64;
 #define HV_SDZG_REG_GENERATION 0x14u
 #define HV_SDZG_REG_REVOKES 0x18u
 #define HV_SDZG_REG_REFUSALS 0x1cu
+#define HV_SDZG_REG_LAST_QUIESCE 0x20u
+#define HV_SDZG_REG_TICK_GAP_MAX_US 0x24u
+#define HV_SDZG_REG_TICK_GAPS_LONG 0x28u
+#define HV_SDZG_REG_QUIESCE_REVOKES(r) (0x40u + 4u * (r))
+#define HV_SDZG_REG_QUIESCE_IDLE(r) (0x60u + 4u * (r))
+
+/* B2: a tick interval above this is counted (TICK_GAPS_LONG). */
+#define HV_SDZG_TICK_GAP_LONG_MS 40u
 
 #define HV_SDZG_CTRL_DROP 0u
 #define HV_SDZG_CTRL_RELEASE 1u
@@ -128,7 +147,27 @@ enum hv_sdzg_reason {
     HV_SDZG_REASON_LATE_RENEW = 9, /* RENEW at or after the deadline */
     HV_SDZG_REASON_LINK_OFF = 10, /* speaker TX SERDES stopped after it ran in this grant */
     HV_SDZG_REASON_PROTOCOL = 11, /* RELEASE while GRANTED, or RENEW without a grant */
+    HV_SDZG_REASON_QUIESCE = 12,  /* an EL2 path stopped or suspended the tick (LAST_QUIESCE) */
 };
+
+/* Quiesce reasons (D-SDZ-1): the EL2 paths that stop or suspend the guard tick.  PSCI revokes
+ * with HV_SDZG_REASON_RESET and latches (no grant until the system resets); the others revoke
+ * with HV_SDZG_REASON_QUIESCE and the guest may DROP and RELEASE again. */
+enum hv_sdzg_quiesce_reason {
+    HV_SDZG_QUIESCE_OTHER = 0, /* any value outside 1..7 */
+    HV_SDZG_QUIESCE_PROXY = 1, /* hv_exc_proxy, any reason */
+    HV_SDZG_QUIESCE_EL2_FATAL = 2,
+    HV_SDZG_QUIESCE_PANIC = 3,
+    HV_SDZG_QUIESCE_REBOOT = 4,
+    HV_SDZG_QUIESCE_EXIT_GUEST = 5,
+    HV_SDZG_QUIESCE_CHAINLOAD = 6,
+    HV_SDZG_QUIESCE_PSCI = 7,
+    HV_SDZG_QUIESCE_COUNT = 8,
+};
+
+/* Detail for HV_SDZG_QUIESCE_PROXY: hv_exc_proxy's uartproxy start reason (START_*) and its
+ * type, low 4 bits each (LAST_QUIESCE [15:8]). */
+#define HV_SDZG_PROXY_DETAIL(start_reason, type) (((u32)(start_reason) & 0xfu) | (((u32)(type) & 0xfu) << 4))
 
 /* Result of the last CTRL / LEASE_MS write (STATUS [15:12]). */
 enum hv_sdzg_result {
@@ -188,6 +227,16 @@ struct hv_sdzg {
     u64 deadline;   /* counter value, valid while GRANTED */
     u64 next_check; /* counter value of the next SERDES read, while GRANTED */
     u32 link_checks;
+    /* D-SDZ-1 quiesce accounting */
+    u32 last_quiesce; /* [7:0] reason, [15:8] detail */
+    u32 quiesces;
+    u32 quiesce_revokes[HV_SDZG_QUIESCE_COUNT];
+    u32 quiesce_idle[HV_SDZG_QUIESCE_COUNT];
+    /* B2 tick cadence (written by the tick CPU only, without the lock) */
+    bool tick_seen;
+    u64 tick_last;
+    u64 tick_gap_max; /* counter ticks */
+    u32 tick_gaps_long;
 };
 
 void hv_sdzg_init(struct hv_sdzg *g, const struct hv_sdzg_facts *facts, u64 counter_hz);
@@ -199,8 +248,15 @@ enum hv_sdzg_effect hv_sdzg_read(struct hv_sdzg *g, u64 offset, int width, u64 n
  * speaker TX SERDES status now and pass it to hv_sdzg_link(). */
 enum hv_sdzg_effect hv_sdzg_tick(struct hv_sdzg *g, u64 now, bool *read_link);
 enum hv_sdzg_effect hv_sdzg_link(struct hv_sdzg *g, u64 now, u32 serdes_status);
-/* PSCI reset/off: latches (no grant until the system resets) and drops SDZ. */
+/* PSCI reset/off: latches (no grant until the system resets) and drops SDZ.  Same as
+ * hv_sdzg_quiesce(g, HV_SDZG_QUIESCE_PSCI, 0). */
 enum hv_sdzg_effect hv_sdzg_reset(struct hv_sdzg *g);
+/* D-SDZ-1: GRANTED -> REVOKED (QUIESCE, or RESET for PSCI), counted per reason; any other state
+ * is kept and counted as idle.  Always returns LOWER (idempotent). */
+enum hv_sdzg_effect hv_sdzg_quiesce(struct hv_sdzg *g, u32 reason, u32 detail);
+/* B2: one guard tick call at now; tracks the largest interval and the long ones. */
+void hv_sdzg_tick_gap(struct hv_sdzg *g, u64 now);
+u32 hv_sdzg_tick_gap_max_us(const struct hv_sdzg *g);
 u32 hv_sdzg_status(const struct hv_sdzg *g);
 u32 hv_sdzg_refusals(const struct hv_sdzg *g);
 /* The speaker TX SERDES runs: EN set, not all-ones (a read of an unclocked block). */
@@ -208,14 +264,84 @@ bool hv_sdzg_link_on(u32 serdes_status);
 /* One check period plus one tick period at tick_hz fits HV_SDZG_DROP_BOUND_MS. */
 bool hv_sdzg_cadence_ok(u32 tick_hz);
 
+/*
+ * Runtime layer: the EL2 glue's locking and pin logic, host-testable (the pin write, the link
+ * read and the clock are injected).
+ *
+ * Lock: owner = cpu + 1, taken by one compare-and-swap, never recursive (m1n1's spinlock is
+ * recursive per CPU, which would let an exception inside a locked section re-enter it), never
+ * waited on by the tick or a quiesce.  A section is hv_sdzg_rt_enter() .. hv_sdzg_rt_leave();
+ * both apply pending quiesces, and leave re-checks after the unlock so a quiesce that failed to
+ * take the lock is applied by the holder whichever runs last.
+ *
+ * Raise: SDZ goes high only in hv_sdzg_rt_apply(RAISE) inside a section, only if no quiesce has
+ * been published since the section began; after the write a full fence and a re-read of the
+ * quiesce sequence: if one landed meanwhile, SDZ is written low again and the grant revoked.
+ */
+struct hv_sdzg_pin_ops {
+    void (*write)(void *ctx, bool high); /* SDZ word read-modify-write, completed (NULL: not armed) */
+    u32 (*read_link)(void *ctx);         /* speaker TX SERDES status */
+    u64 (*now)(void *ctx);               /* counter */
+    void *ctx;
+};
+
+struct hv_sdzg_rt {
+    struct hv_sdzg g;
+    const struct hv_sdzg_pin_ops *ops;
+    u32 owner;       /* 0 = free, else cpu + 1 */
+    u32 seq;         /* +1 per quiesce, never decreases */
+    u32 section_seq; /* seq when the current section began */
+    u32 pending_any;
+    u32 pending[HV_SDZG_QUIESCE_COUNT];
+    u32 pending_detail[HV_SDZG_QUIESCE_COUNT];
+    u32 last_reason;     /* reason of the latest published quiesce */
+    u32 raises_aborted;  /* raises undone by a quiesce that landed during the write */
+};
+
+void hv_sdzg_rt_init(struct hv_sdzg_rt *rt, const struct hv_sdzg_facts *facts, u64 counter_hz,
+                     const struct hv_sdzg_pin_ops *ops);
+bool hv_sdzg_rt_enter(struct hv_sdzg_rt *rt, u32 cpu);
+void hv_sdzg_rt_leave(struct hv_sdzg_rt *rt);
+void hv_sdzg_rt_apply(struct hv_sdzg_rt *rt, enum hv_sdzg_effect effect);
+/* One page access in its own section; false (read value 0) when the lock is held. */
+bool hv_sdzg_rt_access(struct hv_sdzg_rt *rt, u32 cpu, bool write, u64 offset, int width, u64 *value);
+/* Guard tick: tick-gap measurement always; lease and link only while GRANTED (or a quiesce is
+ * pending), skipped when the lock is held. */
+void hv_sdzg_rt_tick(struct hv_sdzg_rt *rt, u32 cpu);
+/* D-SDZ-1 quiesce: publish, write SDZ low (unconditional), then apply under the lock if it is
+ * free, else leave it to the holder.  Never waits. */
+void hv_sdzg_rt_quiesce(struct hv_sdzg_rt *rt, u32 cpu, u32 reason, u32 detail);
+
 #ifndef HV_APPLE_AUDIO_GUARD_HOST_TEST
 /* hv_init, after hv_apple_audio_prepare_runtime(): facts, state, the page hook. */
 void hv_apple_audio_guard_prepare_runtime(void);
 /* hv_tick (interruptible CPU). */
 void hv_apple_audio_guard_tick(void);
 /* PSCI reset/off hook (hv_apple_audio_speaker_guard), before its SDZ write: no grant from now
- * on; a raise in flight on another CPU re-checks this latch after its write. */
+ * on; a raise in flight on another CPU re-checks this latch after its write.
+ * = hv_apple_audio_guard_quiesce(HV_SDZG_QUIESCE_PSCI, 0). */
 void hv_apple_audio_guard_psci_latch(void);
+/*
+ * D-SDZ-1 entry point for every EL2 path that can stop or suspend the guard tick (hv_exc_proxy,
+ * EL2 fatal exception, panic, reboot, hv_exit_guest, chainload).  reason: enum
+ * hv_sdzg_quiesce_reason (others count as OTHER); detail: low 8 bits kept (PROXY:
+ * HV_SDZG_PROXY_DETAIL).  A caller may assume:
+ *   - it returns, from any EL2 context on any CPU, also from an exception taken while the
+ *     interrupted code holds the guard lock: it never waits and takes no m1n1 lock;
+ *   - on return the SDZ pin word has been written low and the write completed (dsb sy), if the
+ *     SDZ hold was armed at launch (otherwise the guard never raised it); repeated calls write
+ *     low again and are harmless;
+ *   - no raise that is not already undone can follow: a grant in flight undoes itself, and no
+ *     new grant happens until the guest DROPs and RELEASEs (PSCI: until the system resets);
+ *   - the grant ends REVOKED with the reason and is counted: at once when the lock is free,
+ *     otherwise when the holder leaves its section (if the holder never resumes, the state stays
+ *     as it was but SDZ stays low: nothing can raise without the lock);
+ *   - before hv_apple_audio_guard_prepare_runtime() and without a grant it only counts.
+ * It does not restart anything: the guest must request a new lease.
+ */
+void hv_apple_audio_guard_quiesce(u32 reason, u32 detail);
+/* B2: one HV log line with the tick-gap maximum, the long-gap count and the quiesce counters. */
+void hv_apple_audio_guard_report(void);
 #endif
 
 #endif
