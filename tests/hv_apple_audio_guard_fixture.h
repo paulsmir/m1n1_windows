@@ -29,6 +29,7 @@ struct fake {
     unsigned pin_reads;
     u32 cpus;
     bool filter;
+    unsigned filter_calls; /* m1n1 filter_deny_active walks stage-2 and answers only under bhl */
     bool amp_refused;
     int inject_reason;  /* >= 0: a quiesce from CPU 1 lands right after the next high write */
     unsigned injected;
@@ -86,6 +87,7 @@ static u32 fake_cpus(void *ctx)
 
 static bool fake_filter(void *ctx)
 {
+    ((struct fake *)ctx)->filter_calls++;
     return ((struct fake *)ctx)->filter;
 }
 
