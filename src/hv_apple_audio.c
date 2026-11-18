@@ -13,6 +13,9 @@
 #include "string.h"
 #include "utils.h"
 #include "wdt.h"
+#ifdef HV_APPLE_AUDIO_SDZ_RELEASE
+#include "hv_apple_audio_guard.h"
+#endif
 #endif
 
 /* ADT nodes whose clock gates carry the audio power domains (ps_audio_p,
@@ -265,6 +268,11 @@ static u64 audio_wdt_base(void)
 static u64 sdz_gpio_base;
 static bool sdz_guard_armed;
 static u32 sdz_word_before, sdz_word_after;
+#ifdef HV_APPLE_AUDIO_SDZ_RELEASE
+/* The executed plan's result, for the SDZ release guard (section 4.3). */
+static bool plan_platform_ok;
+static u32 plan_failed_mask, plan_refused;
+#endif
 
 /* First-generation DART registers (m1n1 dart.c DART_T8020_*). */
 #define AUDIO_DART_CONFIG 0x60
@@ -508,6 +516,12 @@ void hv_apple_audio_prepare_runtime(void)
     printf("HV: audio platform watchdog disarmed ctl=0x%x\n",
            wdt_base ? read32(wdt_base + AUDIO_WDT_CTL) : 0xffffffffu);
 #endif
+#ifdef HV_APPLE_AUDIO_SDZ_RELEASE
+    plan_failed_mask = failed;
+    plan_refused = plan.platform_refused;
+    plan_platform_ok = (flags & HV_AUDIO_FLAG_PLATFORM) && plan.platform_refused == HV_AUDIO_OK && failed == 0 &&
+                       plan.count > 1;
+#endif
     /* The SDZ pin word read back before and after the write (the register, not the pad). */
     printf("HV: audio platform flags=%u actions=%u failed_mask=0x%x skipped_mask=0x%x refused=%u "
            "SDZ(pin %u) word 0x%08x->0x%08x\n",
@@ -515,14 +529,30 @@ void hv_apple_audio_prepare_runtime(void)
            sdz_word_before, sdz_word_after);
 }
 
-/* Reset/off hook: SDZ only, one write of the always-on AP GPIO pin word.  It runs under RST-1's
+/* Reset/off hook: SDZ only, one write of the always-on AP GPIO pin word (with
+ * APPLE_AUDIO_SDZ_RELEASE, after latching the release guard so no lease is granted again and a
+ * raise in flight on another CPU undoes itself).  It runs under RST-1's
  * SoC watchdog arm (hv_handle_smc arms 3 s for SYSTEM_OFF/RESET before dispatching); the reset
  * that follows is a SoC watchdog reset, which resets the audio DART as well, so no DART access
  * here (bench review of 6c19e6be). */
 void hv_apple_audio_speaker_guard(void)
 {
+#ifdef HV_APPLE_AUDIO_SDZ_RELEASE
+    hv_apple_audio_guard_psci_latch();
+#endif
     if (sdz_guard_armed)
         gpio_out(sdz_gpio_base, HV_APPLE_AUDIO_SPEAKER_SDZ_AP_GPIO, false);
 }
+
+#ifdef HV_APPLE_AUDIO_SDZ_RELEASE
+void hv_apple_audio_release_facts(struct hv_apple_audio_release_facts *out)
+{
+    out->platform_ok = plan_platform_ok;
+    out->sdz_armed = sdz_guard_armed;
+    out->sdz_gpio_base = sdz_gpio_base;
+    out->failed_mask = plan_failed_mask;
+    out->platform_refused = plan_refused;
+}
+#endif
 
 #endif
