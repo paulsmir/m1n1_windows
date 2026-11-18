@@ -134,6 +134,8 @@ hv_irq_routes_camera_test
 hv_apple_audio_test
 hv_apple_audio_wdt_contract_test
 hv_apple_audio_reset_hook_contract_test
+hv_apple_audio_guard_test
+hv_apple_audio_guard_contract_test
 "
 
 if [ "$#" -eq 0 ]; then
@@ -180,6 +182,11 @@ for name in "$@"; do
     if [ "$name" = hv_apple_audio_reset_hook_contract_test ]; then
         echo "  PYTEST  $name"
         python3 tests/hv_apple_audio_reset_hook_contract_test.py
+        continue
+    fi
+    if [ "$name" = hv_apple_audio_guard_contract_test ]; then
+        echo "  PYTEST  $name"
+        python3 tests/hv_apple_audio_guard_contract_test.py
         continue
     fi
     if [ "$name" = hv_apple_audio_wdt_contract_test ]; then
@@ -277,6 +284,10 @@ for name in "$@"; do
         hv_apple_audio_test)
             definitions="-DHV_APPLE_AUDIO_HOST_TEST -DHV_IRQ_ROUTES_HOST_TEST"
             sources="$sources src/hv_apple_audio.c src/hv_stage2_state.c"
+            ;;
+        hv_apple_audio_guard_test)
+            definitions="-DHV_APPLE_AUDIO_GUARD_HOST_TEST -DHV_APGPIO_FILTER_HOST_TEST"
+            sources="$sources src/hv_apple_audio_guard.c src/hv_apgpio_filter.c"
             ;;
         apcie_ecam_policy_test)
             definitions="-DAPCIE_ECAM_POLICY_HOST_TEST"
