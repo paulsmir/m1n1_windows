@@ -1,0 +1,64 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef HV_STAGE2_HOOK_RANGE_H
+#define HV_STAGE2_HOOK_RANGE_H
+
+/*
+ * Stage-2 hook coverage check, pure part (round-3 call-site review, filter fact): a 16 KiB stage-2
+ * page is either one leaf descriptor or a table of 4096 four-byte subpage entries.  Checking one
+ * address per page saw only word 0 of a split page and never, say, the SDZ pin word at +0x2d4.
+ * hv_s2hr_page_is_hook() checks every entry that covers [off, off + len) of one page.  The
+ * descriptor encoding mirrors hv_vm.c; tests/hv_apgpio_filter_contract_test.py pins that the
+ * constants match, tests/hv_stage2_hook_range_test.c the logic.
+ */
+#ifdef HV_STAGE2_HOOK_RANGE_HOST_TEST
+#include <stdbool.h>
+#include <stdint.h>
+typedef uint32_t u32;
+typedef uint64_t u64;
+#else
+#include "types.h"
+#endif
+
+#define HV_S2HR_PTE_VALID     (1ULL << 0)
+#define HV_S2HR_PTE_TYPE      (1ULL << 1) /* 1 = table (software subpage table at L3) */
+#define HV_S2HR_SPTE_SHIFT    50
+#define HV_S2HR_SPTE_MASK     (7ULL << HV_S2HR_SPTE_SHIFT)
+#define HV_S2HR_SPTE_HOOK     1ULL
+#define HV_S2HR_TARGET_L4     (((1ULL << 50) - 1) & ~3ULL) /* GENMASK(49, 2) */
+#define HV_S2HR_PAGE_SHIFT    14
+#define HV_S2HR_SUBPAGE_SHIFT 2
+#define HV_S2HR_SUBPAGES      (1u << (HV_S2HR_PAGE_SHIFT - HV_S2HR_SUBPAGE_SHIFT))
+
+/* A software (invalid to the MMU) leaf whose type is HOOK and whose target is hook. */
+static inline bool hv_s2hr_is_hook(u64 d, u64 hook)
+{
+    return d && !(d & HV_S2HR_PTE_VALID) &&
+           ((d & HV_S2HR_SPTE_MASK) >> HV_S2HR_SPTE_SHIFT) == HV_S2HR_SPTE_HOOK &&
+           (d & HV_S2HR_TARGET_L4) == hook;
+}
+
+/* A software subpage table at L3. */
+static inline bool hv_s2hr_is_subtable(u64 d)
+{
+    return d && !(d & HV_S2HR_PTE_VALID) && (d & HV_S2HR_PTE_TYPE);
+}
+
+/*
+ * One page: l3 is its L3 descriptor; sub is the subpage table when l3 is one (else unused).
+ * Every entry covering [off, off + len) (offsets within the page, len > 0) must be the hook.
+ */
+static inline bool hv_s2hr_page_is_hook(u64 l3, const u64 *sub, u64 off, u64 len, u64 hook)
+{
+    if (!hv_s2hr_is_subtable(l3))
+        return hv_s2hr_is_hook(l3, hook);
+    u32 first = (u32)(off >> HV_S2HR_SUBPAGE_SHIFT);
+    u32 last = (u32)((off + len - 1) >> HV_S2HR_SUBPAGE_SHIFT);
+    if (!sub || last >= HV_S2HR_SUBPAGES)
+        return false;
+    for (u32 i = first; i <= last; i++)
+        if (!hv_s2hr_is_hook(sub[i], hook))
+            return false;
+    return true;
+}
+
+#endif

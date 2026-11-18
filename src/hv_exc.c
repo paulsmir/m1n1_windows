@@ -300,7 +300,7 @@ void hv_vgic3_drain_irq_queue(void)
 
 static void _hv_exc_proxy(struct exc_info *ctx, uartproxy_boot_reason_t reason, u32 type,
                           void *extra)
-{   HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_PROXY, HV_SDZG_PROXY_DETAIL(reason, type)); /* D-SDZ-1 (b) */
+{   HV_SDZ_LEVEL(HV_SDZG_QUIESCE_PROXY, HV_SDZG_PROXY_DETAIL(reason, type)); /* D-SDZ-1 (b) */
     int from_el = FIELD_GET(SPSR_M, ctx->spsr) >> 2;
 
     hv_wdt_breadcrumb('P');
@@ -366,7 +366,7 @@ static void hv_maybe_switch_cpu(struct exc_info *ctx, uartproxy_boot_reason_t re
 }
 
 void hv_exc_proxy(struct exc_info *ctx, uartproxy_boot_reason_t reason, u32 type, void *extra)
-{   HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_PROXY, HV_SDZG_PROXY_DETAIL(reason, type)); /* D-SDZ-1 (a) */
+{   HV_SDZ_LEVEL(HV_SDZG_QUIESCE_PROXY, HV_SDZG_PROXY_DETAIL(reason, type)); /* D-SDZ-1 (a) */
     /*
      * Wait while another CPU is pinned or being switched to.
      * If a CPU switch is requested, handle it before actually handling the
@@ -1730,7 +1730,7 @@ static bool hv_handle_smc(struct exc_info *ctx) {
     // address so the caller can be identified: subtract the FD base (PcdFdBaseAddress,
     // 0x8510B4000) and look the offset up in Build/.../FV/FVMAIN.Fv.map.
     //
-    if (ctx->regs[0] == 0x84000009 || ctx->regs[0] == 0x84000008) { HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_PSCI, 0); /* D-SDZ-1 S1 */
+    if (ctx->regs[0] == 0x84000009 || ctx->regs[0] == 0x84000008) { HV_SDZ_LATCH(HV_SDZG_QUIESCE_PSCI, 0); /* D-SDZ-1 S1 */
         //
         // RST-1: bound the whole reset/off path first.  Both end in a SoC watchdog reset
         // (hv_psci_reset_system and hv_psci_turn_off_system both end in reboot()), so
@@ -2221,7 +2221,7 @@ void hv_exc_sync(struct exc_info *ctx)
         hv_wdt_breadcrumb('+');
         if (advance_elr)
             ctx->elr += 4;
-    } else { HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_PROXY, HV_SDZG_PROXY_DETAIL(START_EXCEPTION_LOWER, EXC_SYNC)); /* P5 */
+    } else { HV_SDZ_LEVEL(HV_SDZG_QUIESCE_PROXY, HV_SDZG_PROXY_DETAIL(START_EXCEPTION_LOWER, EXC_SYNC)); /* P5 */
         hv_wdt_breadcrumb('-');
         printf("HV UNHANDLED SYNC: cpu=%d ec=0x%x elr=0x%lx esr=0x%lx far=0x%lx "
                "afsr1=0x%lx spsr=0x%lx x0=0x%lx x1=0x%lx x18=0x%lx sp1=0x%lx\n",
@@ -2596,7 +2596,7 @@ void hv_exc_serr(struct exc_info *ctx)
     hv_exc_entry();
 #ifdef PCIE_WLAN_DMA
     {
-        enum hv_serror_action a = hv_serror_decide(&hv_serror_policy); if (a == HV_SERROR_PROXY) HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_PROXY, HV_SDZG_PROXY_DETAIL(START_EXCEPTION_LOWER, EXC_SERROR)); /* P5 */
+        enum hv_serror_action a = hv_serror_decide(&hv_serror_policy); if (a == HV_SERROR_PROXY) HV_SDZ_LEVEL(HV_SDZG_QUIESCE_PROXY, HV_SDZG_PROXY_DETAIL(START_EXCEPTION_LOWER, EXC_SERROR)); /* P5 */
         if (a != HV_SERROR_INJECT_QUIET)
             hv_apcie_serror_diag(ctx);
         if (a != HV_SERROR_PROXY) {

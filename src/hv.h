@@ -118,7 +118,7 @@ void hv_do_panic(void);
 
 #define hv_panic(fmt, ...)                                                                         \
     do {                                                                                           \
-        HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_PANIC, 1); /* D-SDZ-1 P6: before the print */             \
+        HV_SDZ_LATCH(HV_SDZG_QUIESCE_PANIC, 1); /* D-SDZ-1 P6: before the print */             \
         debug_printf("HV panic:" fmt, ##__VA_ARGS__);                                              \
         hv_do_panic();                                                                             \
         flush_and_reboot();                                                                        \
@@ -192,7 +192,7 @@ void hv_irq_stat_report(u64 dt_ms);
 #ifdef HV_APGPIO_FILTER
 bool hv_apgpio_filter_install(u64 base, u64 size, u32 pin_count);
 void hv_apgpio_filter_stage2_reset(void);
-bool hv_stage2_is_hook(u64 ipa, hv_hook_t *hook);
+bool hv_stage2_range_is_hook(u64 ipa, u64 size, hv_hook_t *hook);
 #define HV_APGPIO_STAGE2_RESET() hv_apgpio_filter_stage2_reset()
 u64 hv_apgpio_filter_stats(void);
 void hv_apgpio_filter_report(void);

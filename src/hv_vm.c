@@ -1009,7 +1009,7 @@ static void emit_mmiotrace(u64 pc, u64 addr, u64 *data, u64 width, u64 flags, bo
         evt.data = *data++;
         hv_wdt_suspend();
         uartproxy_send_event(EVT_MMIOTRACE, &evt, sizeof(evt));
-        if (sync) { HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_PROXY, 0xe); /* P8: synchronous mmiotrace */
+        if (sync) { HV_SDZ_LEVEL(HV_SDZG_QUIESCE_PROXY, 0xe); /* P8: synchronous mmiotrace */
             iodev_flush(uartproxy_iodev);
         }
         hv_wdt_resume();
@@ -1463,12 +1463,47 @@ bool hv_handle_dabort(struct exc_info *ctx)
 }
 
 #ifdef HV_APGPIO_FILTER
-/* True when ipa resolves to the software hook `hook` right now (read-only walk; callers hold the
- * big lock, under which stage 2 changes).  Used for the AP GPIO filter's present-state fact. */
-bool hv_stage2_is_hook(u64 ipa, hv_hook_t *hook)
+#include "hv_stage2_hook_range.h"
+/* True when every stage-2 entry covering [ipa, ipa + size) is the software hook `hook` right now:
+ * a leaf at L1/L2/L3, or every 4-byte subpage entry of a split page (round-3 review: one address
+ * per page missed the SDZ word of a split page).  Read-only; callers hold the big lock, under which
+ * stage 2 changes. */
+bool hv_stage2_range_is_hook(u64 ipa, u64 size, hv_hook_t *hook)
 {
-    u64 pte = hv_pt_walk(ipa);
-    return IS_SW(pte) && FIELD_GET(SPTE_TYPE, pte) == SPTE_HOOK &&
-           (pte & PTE_TARGET_MASK_L4) == (u64)hook;
+    const u64 h = (u64)hook;
+    const u64 end = ipa + size;
+    u64 a = ipa;
+
+    while (a < end) {
+        u64 *l2;
+        if (vaddr_bits > 36) {
+            u64 l1d = hv_Ltop[a >> VADDR_L1_OFFSET_BITS];
+            if (!L1_IS_TABLE(l1d)) {
+                if (!hv_s2hr_is_hook(l1d, h))
+                    return false;
+                a = ALIGN_DOWN(a, BIT(VADDR_L1_OFFSET_BITS)) + BIT(VADDR_L1_OFFSET_BITS);
+                continue;
+            }
+            l2 = (u64 *)(l1d & PTE_TARGET_MASK);
+        } else {
+            l2 = hv_Ltop;
+        }
+        u64 l2d = l2[(a >> VADDR_L2_OFFSET_BITS) & MASK(VADDR_L2_INDEX_BITS)];
+        if (!L2_IS_TABLE(l2d)) {
+            if (!hv_s2hr_is_hook(l2d, h))
+                return false;
+            a = ALIGN_DOWN(a, BIT(VADDR_L2_OFFSET_BITS)) + BIT(VADDR_L2_OFFSET_BITS);
+            continue;
+        }
+        u64 l3d = ((u64 *)(l2d & PTE_TARGET_MASK))[(a >> VADDR_L3_OFFSET_BITS) & MASK(VADDR_L3_INDEX_BITS)];
+        u64 page = ALIGN_DOWN(a, BIT(VADDR_L3_OFFSET_BITS));
+        u64 page_end = page + BIT(VADDR_L3_OFFSET_BITS);
+        u64 stop = end < page_end ? end : page_end;
+        const u64 *sub = L3_IS_TABLE(l3d) ? (const u64 *)(l3d & PTE_TARGET_MASK) : NULL;
+        if (!hv_s2hr_page_is_hook(l3d, sub, a - page, stop - a, h))
+            return false;
+        a = page_end;
+    }
+    return true;
 }
 #endif

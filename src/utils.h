@@ -445,7 +445,7 @@ void spin_unlock(spinlock_t *lock);
 
 #define panic(fmt, ...)                                                                            \
     do {                                                                                           \
-        HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_EL2_FATAL, 0x9a); /* D-SDZ-1 F3: before the print */      \
+        HV_SDZ_LATCH(HV_SDZG_QUIESCE_EL2_FATAL, 0x9a); /* D-SDZ-1 F3: before the print */      \
         debug_printf(fmt, ##__VA_ARGS__);                                                          \
         flush_and_reboot();                                                                        \
     } while (0)

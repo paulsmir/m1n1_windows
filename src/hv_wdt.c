@@ -22,7 +22,7 @@ static u64 cpu_dbg_base = 0;
 
 void hv_do_panic(void)
 {
-    HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_PANIC, 0); /* D-SDZ-1: prints, the proxy, then a reboot */
+    HV_SDZ_LATCH(HV_SDZG_QUIESCE_PANIC, 0); /* D-SDZ-1: prints, the proxy, then a reboot */
     printf("Breadcrumbs:\n");
     for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
         if (cpu > 0 && !smp_is_alive(cpu))
@@ -53,7 +53,7 @@ void hv_do_panic(void)
 void hv_wdt_bark(void)
 {
     /* D-SDZ-1: the CPU watchdog enters the proxy directly (not through hv_exc_proxy). */
-    HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_WDT_BARK, 0);
+    HV_SDZ_LATCH(HV_SDZG_QUIESCE_WDT_BARK, 0);
     uart_puts("HV watchdog: bark!");
 
     uart_printf("Breadcrumbs: ");

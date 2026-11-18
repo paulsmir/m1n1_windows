@@ -57,21 +57,35 @@ assert 'if os.environ.get("WOM1_APGPIO_FILTER", "0") == "1":\n            self.m
 ga = glue[glue.index("bool hv_apgpio_filter_deny_active(void)"):]
 ga = ga[:ga.index("\n}\n")]
 # Present state, not a sticky flag (guard review round 2, A8): false after every stage-2 rebuild
-# until the launcher installs the filter again, and at the time it is asked every 16 KiB page of the
-# block (the SDZ pin word included) must still resolve to this hook.
-assert re.search(r"#ifdef HV_APGPIO_FILTER_DENY\s+if \(!__atomic_load_n\(&installed, __ATOMIC_ACQUIRE\)\)\s+return false;\s+"
-                 r"for \(u64 off = 0; off < HV_APPLE_INPUT_AP_GPIO_SIZE; off \+= HV_APGPIO_PAGE\)\s+"
-                 r"if \(!hv_stage2_is_hook\(HV_APPLE_INPUT_AP_GPIO_BASE \+ off, apgpio_hook\)\)\s+return false;\s+"
-                 r"return true;\s+#else\s+return false;\s+#endif", ga), ga
+# until the launcher installs the filter again; evaluated only by the big-lock holder (round 3:
+# stage 2 changes only under it, and quiesces run without it); every stage-2 entry covering the
+# block must be the hook, each subpage entry of a split page included (round 3: one address per
+# page missed the SDZ word at +0x2d4).
+assert re.search(r"#ifdef HV_APGPIO_FILTER_DENY\s+(/\*.*?\*/\s+)?if \(__atomic_load_n\(&bhl\.lock, __ATOMIC_RELAXED\) != \(s64\)smp_id\(\)\)\s+return false;\s+"
+                 r"if \(!__atomic_load_n\(&installed, __ATOMIC_ACQUIRE\)\)\s+return false;\s+"
+                 r"return hv_stage2_range_is_hook\(HV_APPLE_INPUT_AP_GPIO_BASE, HV_APPLE_INPUT_AP_GPIO_SIZE, apgpio_hook\);\s+"
+                 r"#else\s+return false;\s+#endif", ga, re.S), ga
 rs = glue[glue.index("void hv_apgpio_filter_stage2_reset(void)"):]
 rs = rs[:rs.index("\n}\n")]
 assert "__atomic_store_n(&installed, false, __ATOMIC_RELEASE);" in rs
 vm = (ROOT / "src/hv_vm.c").read_text()
 assert "hv_stage2_state_reset(); HV_APGPIO_STAGE2_RESET();" in vm
-hk = vm[vm.index("bool hv_stage2_is_hook(u64 ipa, hv_hook_t *hook)"):]
+hk = vm[vm.index("bool hv_stage2_range_is_hook(u64 ipa, u64 size, hv_hook_t *hook)"):]
 hk = hk[:hk.index("\n}\n")]
-assert "hv_pt_walk(ipa)" in hk and "SPTE_HOOK" in hk and "(pte & PTE_TARGET_MASK_L4) == (u64)hook" in hk
-assert vm.rindex("#ifdef HV_APGPIO_FILTER") < vm.index("bool hv_stage2_is_hook(")  # filter builds only, end of file
+assert "hv_s2hr_page_is_hook(l3d, sub, a - page, stop - a, h)" in hk
+assert hk.count("hv_s2hr_is_hook(") == 2  # L1 and L2 leaves
+assert "hv_pt_walk" not in hk and "hv_stage2_is_hook" not in vm
+assert vm.rindex("#ifdef HV_APGPIO_FILTER") < vm.index("bool hv_stage2_range_is_hook(")  # filter builds only, end of file
+# The pure page check's descriptor encoding equals hv_vm.c's.
+pr = (ROOT / "src/hv_stage2_hook_range.h").read_text()
+assert "#define PTE_VALID BIT(0)" in vm and "#define HV_S2HR_PTE_VALID     (1ULL << 0)" in pr
+assert "#define PTE_TYPE  BIT(1)" in vm and "#define HV_S2HR_PTE_TYPE      (1ULL << 1)" in pr
+assert "#define SPTE_TYPE          GENMASK(52, 50)" in vm and "#define HV_S2HR_SPTE_SHIFT    50" in pr
+assert "#define SPTE_HOOK          1" in vm and "#define HV_S2HR_SPTE_HOOK     1ULL" in pr
+assert "#define PTE_TARGET_MASK_L4  GENMASK(49, VADDR_L4_OFFSET_BITS)" in vm and "#define VADDR_L4_OFFSET_BITS 2" in vm
+assert "#define HV_S2HR_TARGET_L4     (((1ULL << 50) - 1) & ~3ULL)" in pr
+assert "#define VADDR_L3_OFFSET_BITS 14" in vm and "#define HV_S2HR_PAGE_SHIFT    14" in pr
+assert re.search(r"#define L3_IS_TABLE\(pte\)\s+\(IS_SW\(pte\) && FIELD_GET\(PTE_TYPE, pte\) == PTE_TABLE\)", vm)
 assert re.search(r"#define HV_APGPIO_STAGE2_RESET\(\) hv_apgpio_filter_stage2_reset\(\)", hv_h)
 assert re.search(r"#define HV_APGPIO_STAGE2_RESET\(\) do \{ \} while \(0\)", hv_h)
 assert "installed = r == 0;" not in glue or "__atomic_store_n(&installed, r == 0, __ATOMIC_RELEASE);" in glue

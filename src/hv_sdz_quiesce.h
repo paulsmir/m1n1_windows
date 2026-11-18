@@ -47,13 +47,33 @@
 extern int hv_pinned_cpu;
 /* mmu_active() without memory.h (its PTE macros collide with hv_vm.c's own). */
 #define HV_SDZ_MMU_ON() ((mrs(SCTLR_EL1) & SCTLR_M) != 0)
-extern u64 hv_sdz_online_mask;
+/* D4 online set: the mask is static in hv.c; only these functions touch it (round-3 review: no raw
+ * set from the CPU_ON caller can compile outside hv.c). */
+void hv_sdz_online_self_up(void);
+u64 hv_sdz_online_self_down(void);
+void hv_sdz_online_reset(void);
+void hv_sdz_online_keep_self(void);
 extern u8 hv_sdz_fatal_busy[];
 u32 hv_online_cpu_count(void);
-#define HV_SDZ_QUIESCE(reason, detail)                                                             \
+/* Internal: call sites use HV_SDZ_LATCH or HV_SDZ_LEVEL, whose names carry the reason class
+ * (round-3 review): a terminal path latches until re-init, a resuming path takes a level that the
+ * next executed guard tick clears.  A reason of the other class does not compile. */
+#define HV_SDZ_QUIESCE_ANY_(reason, detail)                                                        \
     do {                                                                                           \
         if (HV_SDZ_MMU_ON())                                                                       \
             hv_apple_audio_guard_quiesce((u32)(reason), (u32)(detail));                            \
+    } while (0)
+#define HV_SDZ_LATCH(reason, detail)                                                               \
+    do {                                                                                           \
+        _Static_assert((HV_SDZG_QUIESCE_TERMINAL_MASK >> (reason)) & 1u,                           \
+                       "HV_SDZ_LATCH needs a latching (terminal) reason");                         \
+        HV_SDZ_QUIESCE_ANY_(reason, detail);                                                       \
+    } while (0)
+#define HV_SDZ_LEVEL(reason, detail)                                                               \
+    do {                                                                                           \
+        _Static_assert(!((HV_SDZG_QUIESCE_TERMINAL_MASK >> (reason)) & 1u),                        \
+                       "HV_SDZ_LEVEL needs a level (resuming) reason");                            \
+        HV_SDZ_QUIESCE_ANY_(reason, detail);                                                       \
     } while (0)
 #define HV_SDZ_POLL()                                                                              \
     do {                                                                                           \
@@ -136,7 +156,7 @@ static inline bool hv_sdz_spin_wait(spinlock_t *lock, s64 me)
     do {                                                                                           \
         if (((guard) & GUARD_TYPE_MASK) == GUARD_OFF && !hv_sdz_fatal_busy[smp_id()]) {            \
             hv_sdz_fatal_busy[smp_id()] = 1;                                                       \
-            HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_EL2_FATAL, (detail));                                   \
+            HV_SDZ_LATCH(HV_SDZG_QUIESCE_EL2_FATAL, (detail));                                     \
             hv_sdz_fatal_busy[smp_id()] = 0;                                                       \
         }                                                                                          \
     } while (0)
@@ -147,18 +167,21 @@ static inline bool hv_sdz_spin_wait(spinlock_t *lock, s64 me)
     reg_mask(CNTHCTL_EL2, CNTHCTL_EVNTI | CNTHCTL_EVNTEN | CNTHCTL_EVNTDIR,                       \
              FIELD_PREP(CNTHCTL_EVNTI, HV_SDZ_EVENT_STREAM_EVNTI) | CNTHCTL_EVNTEN)
 #endif
-#define HV_SDZ_ONLINE_SELF_UP() ((void)hv_sdz_online_up(&hv_sdz_online_mask, (u32)smp_id()))
-#define HV_SDZ_ONLINE_SELF_DOWN() ((void)hv_sdz_online_down(&hv_sdz_online_mask, (u32)smp_id()))
+#define HV_SDZ_ONLINE_SELF_UP() hv_sdz_online_self_up()
+#define HV_SDZ_ONLINE_SELF_DOWN() ((void)hv_sdz_online_self_down())
+#define HV_SDZ_ONLINE_RESET() hv_sdz_online_reset()
+#define HV_SDZ_ONLINE_KEEP_SELF() hv_sdz_online_keep_self()
 #define HV_SDZ_QUIESCE_TICK_CPU_OFF()                                                              \
     do {                                                                                           \
-        u64 left_ = hv_sdz_online_down(&hv_sdz_online_mask, (u32)smp_id());                        \
+        u64 left_ = hv_sdz_online_self_down();                                                     \
         if (smp_id() == (hv_pinned_cpu != -1 ? hv_pinned_cpu : boot_cpu_idx))                     \
-            HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_CPU_OFF, HV_SDZ_QUIESCE_PSCI_CPU_OFF);                     \
+            HV_SDZ_LEVEL(HV_SDZG_QUIESCE_CPU_OFF, HV_SDZ_QUIESCE_PSCI_CPU_OFF);                     \
         else if (hv_sdz_online_count(left_) < 2)                                                   \
-            HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_CPU_OFF, HV_SDZ_QUIESCE_PSCI_LAST_TWO);                    \
+            HV_SDZ_LEVEL(HV_SDZG_QUIESCE_CPU_OFF, HV_SDZ_QUIESCE_PSCI_LAST_TWO);                    \
     } while (0)
 #else
-#define HV_SDZ_QUIESCE(reason, detail) do { } while (0)
+#define HV_SDZ_LATCH(reason, detail) do { } while (0)
+#define HV_SDZ_LEVEL(reason, detail) do { } while (0)
 #define HV_SDZ_POLL() do { } while (0)
 #define HV_SDZ_WAIT_RELAX() sysop("dmb sy")
 #define HV_SDZ_SPIN_WAIT(lock, me) 0
@@ -166,6 +189,8 @@ static inline bool hv_sdz_spin_wait(spinlock_t *lock, s64 me)
 #define HV_SDZ_EVENT_STREAM_ON() do { } while (0)
 #define HV_SDZ_ONLINE_SELF_UP() do { } while (0)
 #define HV_SDZ_ONLINE_SELF_DOWN() do { } while (0)
+#define HV_SDZ_ONLINE_RESET() do { } while (0)
+#define HV_SDZ_ONLINE_KEEP_SELF() do { } while (0)
 #define HV_SDZ_QUIESCE_TICK_CPU_OFF() do { } while (0)
 #endif
 

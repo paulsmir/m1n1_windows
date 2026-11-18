@@ -141,7 +141,7 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             put_simd_state((void *)request->args[0]);
             break;
         case P_REBOOT:
-            HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_REBOOT, 1);
+            HV_SDZ_LATCH(HV_SDZG_QUIESCE_REBOOT, 1);
             reboot();
             break;
         case P_SLEEP:
@@ -370,7 +370,7 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             smp_start_secondaries();
             break;
         case P_SMP_STOP_SECONDARIES:
-            smp_stop_secondaries(request->args[0]);
+            smp_stop_secondaries(request->args[0]); HV_SDZ_ONLINE_KEEP_SELF(); /* D4 */
             break;
         case P_SMP_CALL:
             smp_call4(request->args[0], (void *)request->args[1], request->args[2],

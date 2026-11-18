@@ -22,6 +22,9 @@
 #include "hv_apgpio_filter.h"
 #include "hv_apple_input.generated.h"
 #include "utils.h"
+#include "smp.h"
+
+extern spinlock_t bhl;
 
 static struct hv_apgpio_filter filter;
 static struct hv_apgpio_counts counts;
@@ -94,10 +97,11 @@ bool hv_apgpio_filter_install(u64 base, u64 size, u32 pin_count)
 }
 
 /* D5 (guard review): grant fact for the speaker SDZ guard - present state, not a sticky flag (round-2
- * review A8): a deny build, installed since the last stage-2 rebuild, and every 16 KiB page of the
- * block (the SDZ pin word included) still resolves to this hook right now.  The guard asks on a
- * release request; it walks the stage-2 tables (64 pages), which change only under the big lock. */
-#define HV_APGPIO_PAGE 0x4000ULL
+ * review A8): a deny build, installed since the last stage-2 rebuild, and every stage-2 entry that
+ * covers the block (each 4-byte subpage entry of a split page included, so the SDZ pin word at
+ * +0x2d4) still resolves to this hook right now.  Evaluated only by the big-lock holder (stage 2
+ * changes only under it); asked without the lock it answers false.  The guard asks on a release
+ * request. */
 
 /* hv_pt_init: a new stage 2 has no filter hook until the launcher installs it again. */
 void hv_apgpio_filter_stage2_reset(void)
@@ -108,12 +112,13 @@ void hv_apgpio_filter_stage2_reset(void)
 bool hv_apgpio_filter_deny_active(void)
 {
 #ifdef HV_APGPIO_FILTER_DENY
+    /* Only under the big lock (stage 2 changes only under it; round-3 review): asked without it,
+     * the fact is false - the safe answer. */
+    if (__atomic_load_n(&bhl.lock, __ATOMIC_RELAXED) != (s64)smp_id())
+        return false;
     if (!__atomic_load_n(&installed, __ATOMIC_ACQUIRE))
         return false;
-    for (u64 off = 0; off < HV_APPLE_INPUT_AP_GPIO_SIZE; off += HV_APGPIO_PAGE)
-        if (!hv_stage2_is_hook(HV_APPLE_INPUT_AP_GPIO_BASE + off, apgpio_hook))
-            return false;
-    return true;
+    return hv_stage2_range_is_hook(HV_APPLE_INPUT_AP_GPIO_BASE, HV_APPLE_INPUT_AP_GPIO_SIZE, apgpio_hook);
 #else
     return false;
 #endif
