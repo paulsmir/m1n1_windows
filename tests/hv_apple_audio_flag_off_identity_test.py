@@ -20,8 +20,17 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-REF = "0ada5024"
-REF_BLOBS = {"src/hv_apple_audio.c": "fbba1f50", "src/hv_apple_audio.h": "b962c369"}
+# The reference is the pre-P1 audio source of the tree's own lineage (m1n1 integration merge 2026-11-19):
+#   v1: 0ada5024 (audio/int-gsiv963, audio/a1-v2-nomap) - the base of audio/p1-i2c1;
+#   v2: c7d01adf (integration/audio-v2, launch contract v2 base 898f6349: hv_apple_audio.c includes
+#       hv_launch_budget.h) - the source of the bench audio image c21d8254f679...
+# The lineage is read from the working tree; the chosen reference must be reachable in this repository.
+LINEAGES = {
+    "v1": ("0ada5024", {"src/hv_apple_audio.c": "fbba1f50", "src/hv_apple_audio.h": "b962c369"}),
+    "v2": ("c7d01adf", {"src/hv_apple_audio.c": "17ff772e", "src/hv_apple_audio.h": "b962c369"}),
+}
+LINEAGE = "v2" if '#include "hv_launch_budget.h"' in (ROOT / "src/hv_apple_audio.c").read_text() else "v1"
+REF, REF_BLOBS = LINEAGES[LINEAGE]
 CC = os.environ.get("HOSTCC", "cc")
 
 
@@ -57,6 +66,8 @@ def preprocess(dest, cfg, host_test):
 
 RESOURCE = subprocess.run([CC, "-print-resource-dir"], capture_output=True, text=True).stdout.strip()
 
+if subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", REF + "^{commit}"], capture_output=True).returncode:
+    sys.exit(f"FAIL: lineage {LINEAGE} reference {REF} is not reachable in this repository")
 for path, blob in REF_BLOBS.items():
     got = git("rev-parse", "--short=8", f"{REF}:{path}").decode().strip()
     assert got == blob, (path, got, blob)
@@ -86,4 +97,4 @@ with tempfile.TemporaryDirectory() as d:
         assert word in on, word
     assert '"/arm-io/i2c1"' in on
 
-print("hv_apple_audio_flag_off_identity_test: PASS")
+print(f"hv_apple_audio_flag_off_identity_test: PASS (lineage {LINEAGE}, reference {REF})")
