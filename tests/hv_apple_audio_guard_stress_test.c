@@ -7,16 +7,22 @@
  *   - the tick storing a re-loaded sequence (a quiesce after the tick's load would be cleared);
  *   - enter draining before its sequence snapshot, or not draining at all;
  *   - leave without its pre-unlock drain, or without the re-check after the unlock;
+ *   - the latch stored before the sequence increment;
+ *   - a fault inside the quiesce primitive before its sequence increment (review B1, probe R1a);
  * and reproduce the "pin high with deadline word 0" window of a claiming poller.
  * The fence mutants (leave, quiesce) are not observable on ARMv8, where the seq_cst accesses are
  * acquire/release (RCsc) or LSE read-modify-writes; hv_apple_audio_guard_contract_test pins them.
+ * The two-CPU ORDERINGS rest on Part A and the contract test, not on Part B.
  *
- * Part B, threaded: real pthreads for a ticker (under a "big lock"), pollers, a guest that renews
- * at the deadline, a quiescer and a monitor that checks the invariants continuously:
- *   - the pin is never high more than 50 ms past a published deadline (host scheduling slack;
- *     EL2 code is not descheduled);
- *   - the pin is never high with the deadline word 0 for more than 50 ms;
- *   - when the guest and the tick stop, the pin is low within the lease plus the slack.
+ * Part B, threaded (review round 3, B4): what it can fail on is the lease bound by the polls
+ * alone.  Real pthreads for a ticker (under a "big lock"), pollers, two guests that renew at the
+ * deadline, a quiescer and a monitor.  Forty times, guests and ticker are frozen together at a
+ * random point (mid-lease when a grant is live); then, with only the pollers running, the pin must
+ * be low 20 ms after the published deadline.  Shown to fail for: a poll that never expires, a word
+ * that is never published, a claim that does not lower the pin or quiesce.  The monitor checks
+ * continuously, with 50 ms of host-scheduling slack (EL2 code is not descheduled), that the pin is
+ * never high past a published deadline and never high with word 0.  It is not evidence for the
+ * memory orderings: host threads on one machine rarely hit those windows.
  */
 #include <pthread.h>
 #include <stdint.h>
@@ -69,6 +75,21 @@ static void check_at_claim(struct hv_sdzg_rt *rt)
 {
     claim_level = claim_fake->level;
     claim_word_zero = rt->word == 0;
+}
+
+static int latched_at_publish;
+static void check_latch_at_publish(struct hv_sdzg_rt *rt)
+{
+    latched_at_publish = (int)rt->latched;
+}
+
+#include <setjmp.h>
+static jmp_buf r1a_jmp;
+static void fault_before_sequence(struct hv_sdzg_rt *rt)
+{
+    /* exc_sync on CPU 3 while its CONSOLE_FLUSH quiesce had not bumped the sequence yet */
+    hv_sdzg_rt_quiesce(rt, 3, HV_SDZG_QUIESCE_EL2_FATAL, 0x25);
+    longjmp(r1a_jmp, 1);
 }
 
 static void grant(struct hv_sdzg_rt *rt, struct fake *f, u32 lease)
@@ -135,6 +156,28 @@ static void test_points(void)
     hv_sdzg_rt_poll(&rt, 3);
     CHECK(tp_hits == 1 && claim_level == 1 && claim_word_zero);
     CHECK(f.level == 0 && rt.g.state == HV_SDZG_REVOKED && rt.g.reason == HV_SDZG_REASON_EXPIRED);
+    /* the latch is stored before the sequence increment of the same quiesce */
+    rt_setup(&rt, &f, &rt_facts_ok);
+    arm(HV_SDZG_TP_QUIESCE_PUBLISH, check_latch_at_publish);
+    hv_sdzg_rt_quiesce(&rt, 2, HV_SDZG_QUIESCE_PANIC, 0);
+    CHECK(tp_hits == 1 && latched_at_publish == 1);
+    /* probe R1a: a grant is live; CPU 3 takes a fatal exception inside its CONSOLE_FLUSH quiesce
+     * before the sequence increment, and the outer call never resumes.  The re-entry latches and
+     * publishes: the next executed tick revokes and lowers the pin; no later grant. */
+    rt_setup(&rt, &f, &rt_facts_ok);
+    grant(&rt, &f, 250);
+    arm(HV_SDZG_TP_QUIESCE_PUBLISH, fault_before_sequence);
+    if (!setjmp(r1a_jmp))
+        hv_sdzg_rt_quiesce(&rt, 3, HV_SDZG_QUIESCE_CONSOLE_FLUSH, 0);
+    CHECK(tp_hits == 1 && rt.latched == 1 && rt.g.poll[3].nest == 1);
+    rt_run(&rt, &f, US(200));
+    CHECK(f.level == 0 && rt.g.state == HV_SDZG_REVOKED && rt.g.reason == HV_SDZG_REASON_LATCHED);
+    CHECK(rt_wr(&rt, 0, HV_SDZG_REG_CTRL, HV_SDZG_CTRL_DROP));
+    rt_run(&rt, &f, MS(11));
+    CHECK(rt_wr(&rt, 0, HV_SDZG_REG_CTRL, HV_SDZG_CTRL_RELEASE));
+    CHECK(f.level == 0 && rt.g.reason == HV_SDZG_REASON_LATCHED);
+    tp_where = -1;
+
     /* the grant window: the word is published right after the raise survived its re-check, so a
      * poll in between can only see 0 with a deadline at least 1 ms ahead: nothing to expire */
     tp_where = -1;
@@ -143,7 +186,9 @@ static void test_points(void)
 /* ---- Part B ------------------------------------------------------------------------------- */
 static struct hv_sdzg_rt srt;
 static pthread_mutex_t bhl = PTHREAD_MUTEX_INITIALIZER;
-static volatile int stop, tick_on = 1, guest_on = 1;
+static volatile int stop, tick_on = 1, guest_on = 1, frozen;
+static volatile unsigned paused_tick, paused_guests;
+static unsigned long freezes_live, freeze_failures;
 static int slevel;
 static u64 high_since;
 static unsigned long viol_past, viol_noword, grants, renews;
@@ -192,6 +237,13 @@ static void *ticker(void *arg)
 {
     (void)arg;
     while (!stop) {
+        if (frozen) {
+            paused_tick = 1;
+            while (frozen && !stop)
+                usleep(50);
+            paused_tick = 0;
+            continue;
+        }
         if (tick_on) {
             hv_sdzg_rt_poll(&srt, 0);
             pthread_mutex_lock(&bhl);
@@ -211,7 +263,7 @@ static void *quiescer(void *arg)
                                 HV_SDZG_QUIESCE_CPU_OFF};
     while (!stop) {
         usleep(20000 + rnd(&s) % 60000);
-        if (guest_on)
+        if (guest_on && !frozen)
             hv_sdzg_rt_quiesce(&srt, cpu, level[rnd(&s) % 4], 1);
     }
     return NULL;
@@ -233,13 +285,22 @@ static void *guest(void *arg)
     u32 cpu = (u32)(uintptr_t)arg, seq = 0;
     unsigned s = cpu * 31337u;
     while (!stop) {
-        unsigned lease = 2 + rnd(&s) % 4, k, n = rnd(&s) % 6;
+        unsigned lease = 2 + rnd(&s) % 40, k, n = rnd(&s) % 6;
+        if (frozen) {
+            __atomic_add_fetch(&paused_guests, 1, __ATOMIC_SEQ_CST);
+            while (frozen && !stop)
+                usleep(50);
+            __atomic_sub_fetch(&paused_guests, 1, __ATOMIC_SEQ_CST);
+            continue;
+        }
         if (!guest_on) {
             usleep(1000);
             continue;
         }
         acc(cpu, HV_SDZG_REG_CTRL, HV_SDZG_CTRL(HV_SDZG_CTRL_DROP, 0, ++seq));
         usleep(10500 + rnd(&s) % 1000);
+        if (frozen)
+            continue;
         acc(cpu, HV_SDZG_REG_CTRL, HV_SDZG_CTRL(HV_SDZG_CTRL_RELEASE, lease, ++seq));
         if (__atomic_load_n(&srt.g.state, __ATOMIC_SEQ_CST) != HV_SDZG_GRANTED)
             continue;
@@ -248,8 +309,10 @@ static void *guest(void *arg)
             u64 d = __atomic_load_n(&srt.word, __ATOMIC_SEQ_CST);
             if (!d)
                 break;
-            while (clock_ticks() + 100 < d && !stop) /* aim the RENEW at the deadline */
+            while (clock_ticks() + 100 < d && !stop && !frozen) /* aim the RENEW at the deadline */
                 ;
+            if (frozen)
+                break;
             acc(cpu, HV_SDZG_REG_CTRL, HV_SDZG_CTRL(HV_SDZG_CTRL_RENEW, lease, ++seq));
             if (__atomic_load_n(&srt.g.state, __ATOMIC_SEQ_CST) != HV_SDZG_GRANTED)
                 break;
@@ -294,20 +357,40 @@ static void test_threads(void)
     pthread_create(&t[4], NULL, guest, (void *)(uintptr_t)4);
     pthread_create(&t[5], NULL, guest, (void *)(uintptr_t)5);
     pthread_create(&t[6], NULL, monitor, NULL);
-    usleep(1200000);
-    tick_on = 0; /* the tick dies with no quiesce: only the polls bound the lease */
     usleep(300000);
+    for (i = 0; i < 40; i++) {
+        u64 d, until;
+        u64 wait_until = clock_ticks() + MS(200);
+        usleep((i * 7919u) % 5000);
+        while (!__atomic_load_n(&srt.word, __ATOMIC_SEQ_CST) && clock_ticks() < wait_until)
+            usleep(20); /* freeze while a grant is live */
+        frozen = 1;
+        while ((!paused_tick || paused_guests < 2) && !stop)
+            usleep(20);
+        d = __atomic_load_n(&srt.word, __ATOMIC_SEQ_CST);
+        if (d) {
+            freezes_live++;
+            until = d + MS(20);
+            while (clock_ticks() < until)
+                usleep(100);
+            if (__atomic_load_n(&slevel, __ATOMIC_SEQ_CST))
+                freeze_failures++;
+        }
+        frozen = 0;
+    }
     guest_on = 0;
     usleep(100000);
-    CHECK(__atomic_load_n(&slevel, __ATOMIC_SEQ_CST) == 0);
     stop = 1;
     for (i = 0; i < 7; i++)
         pthread_join(t[i], NULL);
     CHECK(viol_past == 0);
     CHECK(viol_noword == 0);
     CHECK(grants > 10);
-    printf("hv_apple_audio_guard_stress_test: threads grants=%lu renews=%lu expiries=%u revokes=%u aborted=%u\n",
-           grants, renews, srt.g.expiries, srt.g.revokes, srt.raises_aborted);
+    CHECK(freezes_live >= 10 && freeze_failures == 0);
+    CHECK(__atomic_load_n(&slevel, __ATOMIC_SEQ_CST) == 0);
+    printf("hv_apple_audio_guard_stress_test: threads grants=%lu renews=%lu expiries=%u revokes=%u "
+           "freezes_with_grant=%lu (pin low by the polls alone in each)\n",
+           grants, renews, srt.g.expiries, srt.g.revokes, freezes_live);
 }
 
 int main(void)

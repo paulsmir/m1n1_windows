@@ -106,7 +106,9 @@ static u32 cur_lease, cur_seq;
 
 static __attribute__((unused)) u32 ctrl_word(u32 op)
 {
-    return HV_SDZG_CTRL(op, cur_lease > 0xffu ? 0u : cur_lease, ++cur_seq);
+    if ((++cur_seq & 0xffffu) == 0) /* sequence 0 is reserved (B6) */
+        ++cur_seq;
+    return HV_SDZG_CTRL(op, cur_lease > 0xffu ? 0u : cur_lease, cur_seq);
 }
 
 static const struct hv_sdzg_facts rt_facts_ok = {true, true, true, true, 8};

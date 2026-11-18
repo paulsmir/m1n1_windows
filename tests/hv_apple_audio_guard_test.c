@@ -2,6 +2,8 @@
 /* Host test for the speaker SDZ release lease (public_windows SPEAKER_STAGE3.md section 4). */
 /* Level RELEASE: built with HV_APPLE_AUDIO_SDZ_RAISE (tests/run_host_tests.sh). */
 #include "../src/hv_apgpio_filter.h"
+#include <setjmp.h>
+
 #include "hv_apple_audio_guard_fixture.h"
 
 #ifndef HV_APPLE_AUDIO_SDZ_RAISE
@@ -70,7 +72,7 @@ static void test_id_and_layout(void)
     id = rd(&g, HV_SDZG_REG_ID, 0);
     CHECK(id == HV_SDZG_ID_VALUE);
     CHECK(memcmp(&id, "SDZG", 4) == 0); /* little-endian guest read of the bytes */
-    CHECK(rd(&g, HV_SDZG_REG_VERSION, 0) == HV_SDZG_LAYOUT_VERSION && HV_SDZG_LAYOUT_VERSION == 4u);
+    CHECK(rd(&g, HV_SDZG_REG_VERSION, 0) == HV_SDZG_LAYOUT_VERSION && HV_SDZG_LAYOUT_VERSION == 5u);
     CHECK(rd(&g, HV_SDZG_REG_LEASE_MS, 0) == 0);
     CHECK(rd(&g, HV_SDZG_REG_CTRL, 0) == 0);
     CHECK(rd(&g, HV_SDZG_REG_STATUS, 0) == 0); /* LOW, no reason, nothing counted */
@@ -362,9 +364,9 @@ static void test_refusals(void)
 
     granted(&g, 100, 0);
     /* Unknown offsets: read 0, write ignored, both counted; state untouched. */
-    CHECK(rd(&g, 0x2a0, 0) == 0);
+    CHECK(rd(&g, 0x2e0, 0) == 0);
     CHECK(rd(&g, 0xffc, 0) == 0);
-    CHECK(wr(&g, 0x300, 1, 0) == HV_SDZG_EFFECT_NONE);
+    CHECK(wr(&g, 0x340, 1, 0) == HV_SDZG_EFFECT_NONE);
     CHECK(wr(&g, 0x800, 1, 0) == HV_SDZG_EFFECT_NONE);
     CHECK(g.refused[HV_SDZG_REFUSED_OFFSET] == 4);
     /* Outside the page (the hook covers exactly 4 KiB). */
@@ -463,7 +465,8 @@ static void test_fuzz(void)
             }
             case 7: {
                 /* a raw write; at CTRL a random 32-bit command word */
-                bool at_ctrl = ((op >> 4) % 0x40) == HV_SDZG_REG_CTRL, valid = !(op & HV_SDZG_CTRL_RESERVED);
+                bool at_ctrl = ((op >> 4) % 0x40) == HV_SDZG_REG_CTRL,
+                     valid = !(op & HV_SDZG_CTRL_RESERVED) && HV_SDZG_CTRL_SEQ(op) != 0;
                 e = wr(&g, (op >> 4) % 0x40, op, now);
                 raise_allowed = before == HV_SDZG_LOW && at_ctrl && valid && HV_SDZG_CTRL_OP(op) == HV_SDZG_CTRL_RELEASE;
                 if (at_ctrl && valid && HV_SDZG_CTRL_OP(op) == HV_SDZG_CTRL_DROP)
@@ -1282,6 +1285,7 @@ static void test_quiesce_lock_held(void)
     CHECK(f.level == 0);
     f.highs = 0;
     rt.g.live.filter_deny = true; /* as judged by hv_sdzg_rt_access at this RELEASE (white box bypasses it) */
+    rt.g.live.amp_bus_ok = true;
     hv_sdzg_rt_apply(&rt, hv_sdzg_write(&rt.g, HV_SDZG_REG_CTRL, 2, ctrl_word(HV_SDZG_CTRL_RELEASE), f.now));
     CHECK(f.level == 0 && f.highs == 0);
     hv_sdzg_rt_leave(&rt);
@@ -1299,6 +1303,7 @@ static void test_quiesce_lock_held(void)
     rt.g.live.inhibited = false; /* as if refreshed before the quiesce */
     rt.g.live.low_ok = true;
     rt.g.live.filter_deny = true; /* as judged at the RELEASE request */
+    rt.g.live.amp_bus_ok = true;
     f.highs = 0;
     hv_sdzg_rt_apply(&rt, hv_sdzg_write(&rt.g, HV_SDZG_REG_CTRL, 2, ctrl_word(HV_SDZG_CTRL_RELEASE), f.now));
     CHECK(f.highs == 0 && f.level == 0 && rt.g.state == HV_SDZG_REVOKED);
@@ -1421,7 +1426,7 @@ static void test_tick_receipt(void)
     struct fake f;
     u32 seen, i;
 
-    CHECK(HV_SDZG_TICK_GAP_LONG_MS == 40u && HV_SDZG_COVER_MS == 40u);
+    CHECK(HV_SDZG_TICK_GAP_LONG_MS == 40u);
     rt_setup(&rt, &f, &rt_facts_ok);
     f.now += MS(45);
     hv_sdzg_rt_tick(&rt, 0); /* uncovered 45 ms */
@@ -1499,8 +1504,9 @@ static void test_tick_receipt(void)
     CHECK(hv_sdzg_ticks_to_us(&rt.g, 0x7fffffffffffffffull) == HV_SDZG_REG_MAX);
 }
 
-/* A5: per-CPU poll gaps: uncovered since start and since CLEAR_MAX; gaps in which the CPU
- * quiesced (CPU_OFF ...) or the host held a session (PROXY) are counted apart. */
+/* A5 / B3: per-CPU poll gaps: uncovered since start and since CLEAR_MAX.  Covered is only the
+ * part inside a host session (PROXY quiesce to the next executed tick) or after the CPU left the
+ * guest (its CPU_OFF quiesce, or cpu_leaving); the rest of the gap stays uncovered. */
 static void test_poll_gaps(void)
 {
     struct hv_sdzg_rt rt;
@@ -1517,28 +1523,59 @@ static void test_poll_gaps(void)
     CHECK(rt_wr(&rt, 0, HV_SDZG_REG_CTRL, HV_SDZG_CTRL_CLEAR_MAX));
     CHECK(rt_rd(&rt, 0, HV_SDZG_REG_POLL_GAP_MAX_READ_US(3)) == 0u);
     CHECK(rt_rd(&rt, 0, HV_SDZG_REG_POLL_GAP_MAX_US(3)) == 25000u);
-    /* CPU 3 goes off (its own quiesce), 2 s later it polls again: covered */
+    /* CPU 3 goes off (its own CPU_OFF quiesce), 2 s later it polls again: covered */
+    f.now += MS(3);
     hv_sdzg_rt_quiesce(&rt, 3, HV_SDZG_QUIESCE_CPU_OFF, 1);
     f.now += MS(2000);
     hv_sdzg_rt_poll(&rt, 3);
     CHECK(rt_rd(&rt, 0, HV_SDZG_REG_POLL_GAP_MAX_US(3)) == 25000u);
-    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_POLL_GAP_MAX_COVERED_US(3)) == 2000000u);
-    /* a host session (a PROXY quiesce on CPU 0) covers CPU 4's gap too */
-    hv_sdzg_rt_poll(&rt, 4);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_POLL_GAP_MAX_READ_US(3)) == 3000u); /* the 3 ms before it left */
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_POLL_GAP_MAX_COVERED_US(3)) == 2003000u);
+    rt_run(&rt, &f, MS(1));
+    /* R6a: a CPU_OFF that does not quiesce, CPU_ON 30 s later: covered through cpu_leaving, and no
+     * inhibit (it is not a quiesce) */
+    hv_sdzg_rt_poll(&rt, 5);
+    hv_sdzg_rt_cpu_leaving(&rt, 5);
+    CHECK(!(rt_rd(&rt, 0, HV_SDZG_REG_FACTS) & HV_SDZG_FACT_INHIBITED));
+    f.now += MS(30000);
+    hv_sdzg_rt_poll(&rt, 5);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_POLL_GAP_MAX_US(5)) == 0u);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_POLL_GAP_MAX_COVERED_US(5)) == 30000000u);
+    rt.tick_exec_at = f.now; /* keep the guard alive for the next checks (white box) */
+    /* R6b: CPU 6 stalls 5 s unannounced; a host session starts elsewhere 1 ms before its next
+     * poll: only that 1 ms is covered */
+    hv_sdzg_rt_poll(&rt, 6);
+    f.now += MS(5000);
     hv_sdzg_rt_quiesce(&rt, 0, HV_SDZG_QUIESCE_PROXY, 0);
-    f.now += MS(700);
+    f.now += MS(1);
+    hv_sdzg_rt_poll(&rt, 6);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_POLL_GAP_MAX_US(6)) == 5000000u);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_POLL_GAP_MAX_COVERED_US(6)) == 5001000u);
+    /* R6c: the session CPU polls once inside its own session (a lock wait); the session reads
+     * covered up to its end, the next executed tick */
+    hv_sdzg_rt_poll(&rt, 7);
+    f.now += MS(2000);
+    rt_run(&rt, &f, US(200)); /* the session ends at this executed tick */
+    f.now += MS(1);
+    hv_sdzg_rt_poll(&rt, 7);
+    CHECK(rt.g.sess_end != 0);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_POLL_GAP_MAX_US(7)) == 1000u);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_POLL_GAP_MAX_COVERED_US(7)) == 2001200u);
+    /* a closed session covers nothing later; an unrelated quiesce (console flush on CPU 5) does
+     * not cover CPU 4's gap */
     hv_sdzg_rt_poll(&rt, 4);
-    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_POLL_GAP_MAX_US(4)) == 0u);
-    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_POLL_GAP_MAX_COVERED_US(4)) == 700000u);
-    /* an unrelated quiesce (console flush on CPU 5) does not cover CPU 4's next gap */
     hv_sdzg_rt_quiesce(&rt, 5, HV_SDZG_QUIESCE_CONSOLE_FLUSH, 0);
     f.now += MS(60);
     hv_sdzg_rt_poll(&rt, 4);
     CHECK(rt_rd(&rt, 0, HV_SDZG_REG_POLL_GAP_MAX_US(4)) == 60000u);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_POLL_GAP_MAX_COVERED_US(4)) == 0u);
     hv_sdzg_rt_poll(&rt, 99); /* out of range: no record, no fault */
-    /* A13: each record on its own 128-byte line, the word on its own */
+    hv_sdzg_rt_cpu_leaving(&rt, 99);
+    /* A13 / B7: each record on its own 128-byte line, the word on its own, ops not on the line
+     * the lock holder and the quiesce write */
     CHECK(sizeof(struct hv_sdzg_poll_rec) % 128u == 0 && ((uintptr_t)&rt.g.poll[1] % 128u) == 0);
     CHECK(((uintptr_t)&rt.word % 128u) == 0 && ((uintptr_t)&rt.ops - (uintptr_t)&rt.word) >= 128u);
+    CHECK(((uintptr_t)&rt.owner - (uintptr_t)&rt.ops) >= 128u && ((uintptr_t)&rt.g.gap_reasons % 128u) == 0);
 }
 
 /* Finding 16 at layout 4: a 64-bit store at 0x04 arrives as CTRL then 0x08; CTRL carries the whole
@@ -1599,12 +1636,12 @@ static void test_protocol_v4(void)
     /* FACTS through the runtime layer */
     rt_setup(&rt, &f, &rt_facts_ok);
     facts = rt_rd(&rt, 0, HV_SDZG_REG_FACTS);
-    /* FILTER_DENY is judged only at a RELEASE request: clear until the first one */
+    /* FILTER_DENY and AMP_BUS_OK are judged only at a RELEASE request: clear until the first one */
     CHECK((facts & 0x7ffu) == (HV_SDZG_FACT_RELEASE_LEVEL | HV_SDZG_FACT_PLATFORM | HV_SDZG_FACT_ARMED |
-                                HV_SDZG_FACT_CADENCE | HV_SDZG_FACT_AMP_BUS_OK |
-                                HV_SDZG_FACT_ALIVE | HV_SDZG_FACT_LOW_OK | HV_SDZG_FACT_CPUS_OK));
+                                HV_SDZG_FACT_CADENCE | HV_SDZG_FACT_ALIVE | HV_SDZG_FACT_LOW_OK | HV_SDZG_FACT_CPUS_OK));
     CHECK(rt_wr(&rt, 0, HV_SDZG_REG_CTRL, HV_SDZG_CTRL(HV_SDZG_CTRL_RELEASE, 100, 9)));
     CHECK(rt_rd(&rt, 0, HV_SDZG_REG_FACTS) & HV_SDZG_FACT_FILTER_DENY);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_FACTS) & HV_SDZG_FACT_AMP_BUS_OK);
     CHECK(rt_wr(&rt, 0, HV_SDZG_REG_CTRL, HV_SDZG_CTRL(HV_SDZG_CTRL_DROP, 0, 10)));
     rt_run(&rt, &f, MS(20));
     f.highs = 0;
@@ -1735,6 +1772,252 @@ static void test_unprepared_and_reentry(void)
     CHECK(rt.g.quiesce_revokes[HV_SDZG_QUIESCE_PROXY] == 1);
 }
 
+/* B1: a fault taken inside the quiesce primitive whose outer call never resumes (exc_sync ends in
+ * flush_and_reboot): the re-entries still latch and publish; no grant follows. */
+static jmp_buf fatal_jmp;
+static struct hv_sdzg_rt *fatal_rt;
+static int fatal_armed;
+static void fatal_write(void *ctx, bool high)
+{
+    fake_write(ctx, high);
+    if (!high && fatal_armed) {
+        fatal_armed = 0;
+        /* exc_sync on this CPU: EL2_FATAL, then flush_and_reboot's REBOOT and the flush */
+        hv_sdzg_rt_quiesce(fatal_rt, 3, HV_SDZG_QUIESCE_EL2_FATAL, 0x25);
+        hv_sdzg_rt_quiesce(fatal_rt, 3, HV_SDZG_QUIESCE_REBOOT, 0);
+        hv_sdzg_rt_quiesce(fatal_rt, 3, HV_SDZG_QUIESCE_CONSOLE_FLUSH, 0);
+        longjmp(fatal_jmp, 1); /* the outer call never resumes */
+    }
+}
+
+static void test_reentry_fault_latches(void)
+{
+    struct hv_sdzg_rt rt;
+    struct fake f;
+    struct hv_sdzg_pin_ops ops;
+    u32 seq0;
+
+    rt_setup(&rt, &f, &rt_facts_ok);
+    rt_grant(&rt, &f, 250);
+    ops = fake_ops;
+    ops.write = fatal_write;
+    rt.ops = &ops;
+    fatal_rt = &rt;
+    fatal_armed = 1;
+    seq0 = rt.seq;
+    f.level = 1; /* the pin is still high when the fault hits (its write is what faults) */
+    if (!setjmp(fatal_jmp))
+        hv_sdzg_rt_quiesce(&rt, 3, HV_SDZG_QUIESCE_CONSOLE_FLUSH, 0); /* outer call, CPU 3 */
+    CHECK(rt.g.poll[3].nest == 1 && rt.g.poll[3].nested == 3);
+    CHECK(rt.latched == 1 && rt.seq == seq0 + 4 && rt.pending_any == 1);
+    CHECK(rt.pending[HV_SDZG_QUIESCE_EL2_FATAL] == 1 && rt.pending[HV_SDZG_QUIESCE_REBOOT] == 1);
+    /* the next section on another CPU revokes the live grant and drives the pin low */
+    rt.ops = &fake_ops;
+    rt_run(&rt, &f, US(200));
+    CHECK(f.level == 0 && rt.g.state == HV_SDZG_REVOKED && rt.g.reason == HV_SDZG_REASON_LATCHED);
+    /* probe R1b: DROP, 11 ms of ticks, RELEASE while CPU 3 is still in its fatal path: denied */
+    CHECK(rt_wr(&rt, 0, HV_SDZG_REG_CTRL, HV_SDZG_CTRL_DROP));
+    rt_run(&rt, &f, MS(11));
+    CHECK(rt_wr(&rt, 0, HV_SDZG_REG_CTRL, HV_SDZG_CTRL_RELEASE));
+    CHECK(f.level == 0 && rt.g.state == HV_SDZG_DENIED && rt.g.reason == HV_SDZG_REASON_LATCHED);
+    /* every later quiesce on CPU 3 still latches and inhibits, without touching the pin */
+    {
+        unsigned w = f.writes;
+        u32 s = rt.seq;
+        hv_sdzg_rt_quiesce(&rt, 3, HV_SDZG_QUIESCE_PROXY, 0);
+        CHECK(f.writes == w && rt.seq == s + 1 && rt.g.poll[3].nested == 4);
+    }
+}
+
+/* B3: tick gaps are covered only by a reason that explains a stall of the tick CPU (CPU 0 here),
+ * from the moment of that quiesce; each covered gap records its length per covering reason. */
+static void test_tick_cover_rules(void)
+{
+    struct hv_sdzg_rt rt;
+    struct fake f;
+
+    CHECK(hv_sdzg_covers_tick(HV_SDZG_QUIESCE_PROXY, 5, 0) && hv_sdzg_covers_tick(HV_SDZG_QUIESCE_REBOOT, 5, 0));
+    CHECK(hv_sdzg_covers_tick(HV_SDZG_QUIESCE_CPU_OFF, 0, 0) && hv_sdzg_covers_tick(HV_SDZG_QUIESCE_CONSOLE_FLUSH, 0, 0));
+    CHECK(!hv_sdzg_covers_tick(HV_SDZG_QUIESCE_CPU_OFF, 5, 0) && !hv_sdzg_covers_tick(HV_SDZG_QUIESCE_CONSOLE_FLUSH, 5, 0));
+    CHECK(!hv_sdzg_covers_tick(HV_SDZG_QUIESCE_OTHER, 0, 0) && !hv_sdzg_covers_tick(HV_SDZG_QUIESCE_EXPIRY, 0, 0) &&
+          !hv_sdzg_covers_tick(HV_SDZG_QUIESCE_LOCK_STUCK, 0, 0));
+
+    /* probe N5b: another CPU's CPU_ON-related quiesce (OTHER) 150 us in, then a 10 s stall of the
+     * tick CPU: uncovered */
+    rt_setup(&rt, &f, &rt_facts_ok);
+    f.now += US(150);
+    hv_sdzg_rt_quiesce(&rt, 4, HV_SDZG_QUIESCE_OTHER, 0);
+    f.now += MS(10000);
+    hv_sdzg_rt_tick(&rt, 0);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_TICK_GAP_MAX_US) == 10000150u && rt_rd(&rt, 0, HV_SDZG_REG_TICK_GAPS_LONG) == 1u);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_TICK_GAPS_LONG_COVERED) == 0u);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_LONG_GAP(0) + 16) == HV_SDZG_NO_COVER_REASON);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_LONG_GAP(0) + 12) == 10000150u);
+    /* a flush and a CPU_OFF of ANOTHER CPU do not cover either; the tick CPU's own flush does,
+     * from its moment: the first quiesce is the other CPU's (offset 1 ms), the cover starts 2 ms */
+    rt_setup(&rt, &f, &rt_facts_ok);
+    f.now += MS(1);
+    hv_sdzg_rt_quiesce(&rt, 4, HV_SDZG_QUIESCE_CPU_OFF, 1);
+    f.now += MS(1);
+    hv_sdzg_rt_quiesce(&rt, 0, HV_SDZG_QUIESCE_CONSOLE_FLUSH, 0);
+    f.now += MS(500);
+    hv_sdzg_rt_tick(&rt, 0);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_TICK_GAP_MAX_US) == 2000u && rt_rd(&rt, 0, HV_SDZG_REG_TICK_GAPS_LONG) == 0u);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_LONG_GAP(0) + 8) == 1000u && rt_rd(&rt, 0, HV_SDZG_REG_LONG_GAP(0) + 12) == 2000u);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_LONG_GAP(0) + 16) == HV_SDZG_QUIESCE_CONSOLE_FLUSH);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_COVERED_GAP_MAX_US(HV_SDZG_QUIESCE_CONSOLE_FLUSH)) == 502000u);
+    /* the next gap starts fresh: no quiesce in it, 45 ms -> uncovered and long */
+    f.now += MS(45);
+    hv_sdzg_rt_tick(&rt, 0);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_TICK_GAPS_LONG) == 1u && rt_rd(&rt, 0, HV_SDZG_REG_TICK_GAP_MAX_US) == 45000u);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_LONG_GAP(1) + 16) == HV_SDZG_NO_COVER_REASON);
+    /* and a gap after a covered one is covered again by its own covering quiesce (the tick resets
+     * the cover time of every gap it closes) */
+    f.now += MS(2);
+    hv_sdzg_rt_quiesce(&rt, 1, HV_SDZG_QUIESCE_PROXY, 0);
+    f.now += MS(300);
+    hv_sdzg_rt_tick(&rt, 0);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_LONG_GAP(2) + 12) == 2000u && rt_rd(&rt, 0, HV_SDZG_REG_LONG_GAP(2) + 16) == HV_SDZG_QUIESCE_PROXY);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_TICK_GAPS_LONG) == 1u);
+    /* EXPIRY and LOCK_STUCK never cover; a terminal reason from any CPU does */
+    rt_setup(&rt, &f, &rt_facts_ok);
+    hv_sdzg_rt_quiesce(&rt, 0, HV_SDZG_QUIESCE_LOCK_STUCK, 0);
+    hv_sdzg_rt_quiesce(&rt, 2, HV_SDZG_QUIESCE_EXPIRY, 0);
+    f.now += MS(100);
+    hv_sdzg_rt_tick(&rt, 0);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_TICK_GAPS_LONG) == 1u);
+    f.now += MS(3);
+    hv_sdzg_rt_quiesce(&rt, 6, HV_SDZG_QUIESCE_WDT_BARK, 0);
+    f.now += MS(97);
+    hv_sdzg_rt_tick(&rt, 0);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_TICK_GAPS_LONG) == 1u && rt_rd(&rt, 0, HV_SDZG_REG_TICK_GAPS_LONG_COVERED) == 1u);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_COVERED_GAP_MAX_US(HV_SDZG_QUIESCE_WDT_BARK)) == 100000u);
+    /* first covering quiesce wins (a second one later does not move the cover start) */
+    rt_setup(&rt, &f, &rt_facts_ok);
+    f.now += MS(5);
+    hv_sdzg_rt_quiesce(&rt, 1, HV_SDZG_QUIESCE_PROXY, 0);
+    f.now += MS(30);
+    hv_sdzg_rt_quiesce(&rt, 0, HV_SDZG_QUIESCE_CONSOLE_FLUSH, 0);
+    f.now += MS(65);
+    hv_sdzg_rt_tick(&rt, 0);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_TICK_GAP_MAX_US) == 5000u);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_LONG_GAP(0) + 16) == HV_SDZG_QUIESCE_PROXY);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_LONG_GAP(0) + 4) ==
+          ((1u << HV_SDZG_QUIESCE_PROXY) | (1u << HV_SDZG_QUIESCE_CONSOLE_FLUSH) | (2u << 16)));
+}
+
+/* B6: sequence 0 is reserved and refused. */
+static void test_sequence_zero(void)
+{
+    struct hv_sdzg g;
+    u64 v = 7;
+
+    test_init(&g, &all_ok, HZ);
+    (void)hv_sdzg_read(&g, HV_SDZG_REG_RESULT, 2, 0, &v);
+    CHECK(v == 0); /* before any command: sequence 0, OK, NONE */
+    CHECK(hv_sdzg_write(&g, HV_SDZG_REG_CTRL, 2, HV_SDZG_CTRL(HV_SDZG_CTRL_RELEASE, 100, 0), 0) == HV_SDZG_EFFECT_NONE);
+    CHECK(g.state == HV_SDZG_LOW && g.refused[HV_SDZG_REFUSED_OPCODE] == 1);
+    (void)hv_sdzg_read(&g, HV_SDZG_REG_RESULT, 2, 0, &v);
+    CHECK(v == (HV_SDZG_RESULT_BAD_OPCODE << 16));
+    /* a refused command echoes its sequence */
+    CHECK(hv_sdzg_write(&g, HV_SDZG_REG_CTRL, 2, HV_SDZG_CTRL(9, 0, 0x77), 0) == HV_SDZG_EFFECT_NONE);
+    (void)hv_sdzg_read(&g, HV_SDZG_REG_RESULT, 2, 0, &v);
+    CHECK(HV_SDZG_RESULT_SEQ(v) == 0x77 && HV_SDZG_RESULT_CODE(v) == HV_SDZG_RESULT_BAD_OPCODE);
+    /* RESULT's reason is the current one: OK, then EXPIRED with no command (probe R2j) */
+    CHECK(hv_sdzg_write(&g, HV_SDZG_REG_CTRL, 2, HV_SDZG_CTRL(HV_SDZG_CTRL_RELEASE, 5, 0x78), 0) == HV_SDZG_EFFECT_RAISE);
+    (void)hv_sdzg_read(&g, HV_SDZG_REG_RESULT, 2, MS(11), &v);
+    CHECK(HV_SDZG_RESULT_SEQ(v) == 0x78 && HV_SDZG_RESULT_CODE(v) == HV_SDZG_RESULT_OK &&
+          HV_SDZG_RESULT_REASON(v) == HV_SDZG_REASON_EXPIRED);
+    /* a refused write still sees a due expiry */
+    test_init(&g, &all_ok, HZ);
+    CHECK(hv_sdzg_write(&g, HV_SDZG_REG_CTRL, 2, HV_SDZG_CTRL(HV_SDZG_CTRL_RELEASE, 5, 1), 0) == HV_SDZG_EFFECT_RAISE);
+    CHECK(hv_sdzg_write(&g, HV_SDZG_REG_CTRL, 2, HV_SDZG_CTRL(12, 0, 2), MS(5)) == HV_SDZG_EFFECT_LOWER);
+    CHECK(g.state == HV_SDZG_REVOKED && g.reason == HV_SDZG_REASON_EXPIRED);
+}
+
+/* Round-3 surviving mutants that are not equivalent. */
+static void test_round3_survivors(void)
+{
+    struct hv_sdzg_rt rt;
+    struct fake f;
+    u32 seq0, i;
+
+    /* a coalesced quiesce (17th of one reason) still publishes, bumps the sequence and writes low */
+    rt_setup(&rt, &f, &rt_facts_ok);
+    CHECK(hv_sdzg_rt_enter(&rt, 6));
+    for (i = 0; i < 16; i++)
+        hv_sdzg_rt_quiesce(&rt, 1, HV_SDZG_QUIESCE_CONSOLE_FLUSH, 0);
+    CHECK(rt.pending[HV_SDZG_QUIESCE_CONSOLE_FLUSH] == HV_SDZG_PENDING_MAX && rt.pending_dropped == 0);
+    for (i = 0; i < 4; i++) {
+        f.level = 1;
+        seq0 = rt.seq;
+        hv_sdzg_rt_quiesce(&rt, 1, HV_SDZG_QUIESCE_CONSOLE_FLUSH, 0);
+        CHECK(f.level == 0 && rt.seq == seq0 + 1);
+    }
+    CHECK(rt.pending[HV_SDZG_QUIESCE_CONSOLE_FLUSH] == HV_SDZG_PENDING_MAX && rt.pending_dropped == 4);
+    hv_sdzg_rt_leave(&rt);
+    CHECK(rt.pending_any == 0 && rt.g.quiesce_idle[HV_SDZG_QUIESCE_CONSOLE_FLUSH] == 16);
+
+    /* LOCK_STUCK: a successful entry resets the run; an abandoned lock quiesces every 1 ms */
+    rt_setup(&rt, &f, &rt_facts_ok);
+    rt_grant(&rt, &f, 200);
+    CHECK(hv_sdzg_rt_enter(&rt, 6));
+    f.now += US(200);
+    hv_sdzg_rt_tick(&rt, 0); /* skip */
+    hv_sdzg_rt_leave(&rt);
+    f.now += US(600);
+    hv_sdzg_rt_tick(&rt, 0); /* executed */
+    CHECK(hv_sdzg_rt_enter(&rt, 6));
+    f.now += US(600);
+    hv_sdzg_rt_tick(&rt, 0); /* skip, 1.4 ms after the first skip */
+    hv_sdzg_rt_leave(&rt);
+    CHECK(f.level == 1 && rt.g.quiesce_revokes[HV_SDZG_QUIESCE_LOCK_STUCK] == 0);
+    CHECK(hv_sdzg_rt_enter(&rt, 6));
+    seq0 = rt.seq;
+    for (i = 0; i < 26; i++) { /* 5.2 ms */
+        f.now += US(200);
+        hv_sdzg_rt_tick(&rt, 0);
+    }
+    CHECK(rt.seq - seq0 >= 4 && f.level == 0);
+    hv_sdzg_rt_leave(&rt);
+
+    /* the tick stamps its own clock: 40 ms + 1 counter tick after it is stale */
+    rt_setup(&rt, &f, &rt_facts_ok);
+    f.now += MS(40) + 1;
+    CHECK(rt_wr(&rt, 0, HV_SDZG_REG_LEASE_MS, 100));
+    CHECK(rt_wr(&rt, 0, HV_SDZG_REG_CTRL, HV_SDZG_CTRL_RELEASE));
+    CHECK(rt.g.reason == HV_SDZG_REASON_TICK_STALE);
+    /* a low-time stamp later than the section's clock is not "low long enough" */
+    rt_setup(&rt, &f, &rt_facts_ok);
+    rt.high_end_at = f.now + 1;
+    CHECK(rt_wr(&rt, 0, HV_SDZG_REG_LEASE_MS, 100));
+    CHECK(rt_wr(&rt, 0, HV_SDZG_REG_CTRL, HV_SDZG_CTRL_RELEASE));
+    CHECK(rt.g.reason == HV_SDZG_REASON_LOW_TIME);
+    /* the CPU count is capped at HV_SDZG_MAX_CPUS */
+    CHECK(hv_sdzg_launch_facts(true, 0, 0, true, 5000, 5000, 24).cpu_count == HV_SDZG_MAX_CPUS);
+    /* while LOW with nothing due and no inhibit the tick does not even try the lock */
+    rt_setup(&rt, &f, &rt_facts_ok);
+    CHECK(hv_sdzg_rt_enter(&rt, 6));
+    f.now += US(200);
+    hv_sdzg_rt_tick(&rt, 0);
+    hv_sdzg_rt_leave(&rt);
+    CHECK(rt.g.tick_skips == 0);
+    /* a clock reading of 0 still stamps an executed tick (and a poll) */
+    memset(&f, 0, sizeof(f));
+    f.rt = &rt;
+    f.inject_reason = -1;
+    f.cpus = 8;
+    f.filter = true;
+    fake_ops.ctx = &f;
+    hv_sdzg_rt_init(&rt, &rt_facts_ok, HZ, &fake_ops);
+    hv_sdzg_rt_tick(&rt, 0);
+    hv_sdzg_rt_poll(&rt, 2);
+    CHECK(rt.tick_exec_at != 0 && rt.g.poll[2].last != 0);
+    cur_lease = 100;
+    CHECK(rt_wr(&rt, 0, HV_SDZG_REG_CTRL, HV_SDZG_CTRL_RELEASE));
+    CHECK(f.level == 1);
+}
+
 int main(void)
 {
     test_id_and_layout();
@@ -1764,6 +2047,10 @@ int main(void)
     test_low_time_since_high();
     test_lock_stuck_consecutive();
     test_unprepared_and_reentry();
+    test_reentry_fault_latches();
+    test_tick_cover_rules();
+    test_sequence_zero();
+    test_round3_survivors();
     test_quiesce_reasons();
     test_quiesce_idempotent_and_idle();
     test_quiesce_lock_held();
