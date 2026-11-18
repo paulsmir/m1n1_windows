@@ -1469,7 +1469,7 @@ bool hv_guest_has_started(void)
     return false;
 }
 void hv_quarantine_park(void)
-{
+{   HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_EL2_FATAL, 0x51); /* D-SDZ-1: parks for good, no reset */
     __atomic_and_fetch(&hv_cpus_in_guest,~BIT(smp_id()),__ATOMIC_ACQ_REL);
     __atomic_or_fetch(&hv_guest_quarantine_observed,BIT(smp_id()),__ATOMIC_ACQ_REL);
     sysop("msr daifset, 15");

@@ -23,7 +23,8 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(os.environ.get("M1N1_ROOT", Path(__file__).resolve().parents[1]))
-TERMINALS = ("uartproxy_run", "reboot", "flush_and_reboot", "hv_exit_guest", "chainload_image")
+TERMINALS = ("uartproxy_run", "reboot", "flush_and_reboot", "hv_exit_guest", "chainload_image",
+             "hv_quarantine_guest", "hv_quarantine_park", "cpu_sleep")
 QUIESCE = "HV_SDZ_QUIESCE("
 GUARD_HOOK = "HV_APPLE_AUDIO_GUARD_HOOK();"
 
@@ -33,7 +34,9 @@ GUARD_HOOK = "HV_APPLE_AUDIO_GUARD_HOOK();"
 #   "guard_hook"    HV_APPLE_AUDIO_GUARD_HOOK(); appears in the function before the call
 #   "via:<fn>"      the enclosing function is reached only from <fn>, which quiesces (or runs the
 #                   guard hook) before reaching it
-#   "exempt:<why>"  no guest or no C context; reason recorded for the reviewer
+#   "tick_cpu_off"  HV_SDZ_QUIESCE_TICK_CPU_OFF(); before the call (only the tick CPU going down
+#                   stops the tick; any other CPU's sleep does not)
+#   "exempt:<why>"  no guest, no C context, or inside a quiesced session; reason recorded
 SITES = {
     # _hv_exc_proxy: reached from hv_exc_proxy and from hv_maybe_switch_cpu (every FIQ, host CPU
     # switch), so it quiesces itself.
@@ -54,15 +57,22 @@ SITES = {
     ("src/hv_psci.c", "hv_psci_reset_system", "reboot"): "guard_hook",
     ("src/hv_psci.c", "hv_psci_turn_off_system", "reboot"): "guard_hook",
     ("src/hv_psci_off_hold.c", "hv_psci_off_hold", "uartproxy_run"): "via:hv_psci_turn_off_system",
+    # Terminal DMA containment (ANS): every CPU parks in wfe with DAIF masked, forever, no reset.
+    ("src/hv.c", "hv_quarantine_guest", "hv_quarantine_park"): "quiesced",
+    ("src/hv_ans_platform.c", "*", "hv_quarantine_guest"): "quiesced",
+    ("src/hv_exc.c", "hv_exc_sync", "hv_quarantine_guest"): "quiesced",
+    ("src/hv_psci.c", "hv_psci_turn_off_cpu", "cpu_sleep"): "tick_cpu_off",
+    ("src/proxy.c", "proxy_process", "cpu_sleep"): "exempt:P_SLEEP host command inside a proxy session (quiesced by hv_exc_proxy)",
     ("src/main.c", "*", "uartproxy_run"): "exempt:boot-mode proxy before any guest runs",
     ("src/hv_autonomous_boot_runtime.c", "runtime_proxy", "uartproxy_run"):
         "exempt:standalone bootstrap hands to the proxy before the guest is entered",
 }
 # Bad-vector fallbacks: print "Exc..!" and branch to reboot with no usable C context; the SoC
 # reset follows immediately (no host wait).
-ASM_SITES = {("src/start.S", "reboot"): 1, ("src/gxf_asm.S", "reboot"): 1}
+ASM_SITES = {("src/start.S", "reboot"): 1, ("src/gxf_asm.S", "reboot"): 1,
+             ("src/hv_asm.S", "hv_quarantine_park"): 2}  # ERET checks; the callee quiesces first
 # Callees that quiesce at their own entry, so any caller is covered.
-SELF_QUIESCED = {"flush_and_reboot", "chainload_image"}
+SELF_QUIESCED = {"flush_and_reboot", "chainload_image", "hv_quarantine_guest", "hv_quarantine_park"}
 
 
 def strip_comments(text):
@@ -164,6 +174,7 @@ ENTRY = {
     "src/utils.c": {"flush_and_reboot": "HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_REBOOT,",
                     "__assert_fail": "HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_EL2_FATAL,"},
     "src/chainload.c": {"chainload_image": "HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_CHAINLOAD,"},
+    "src/hv.c": {"hv_quarantine_park": "HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_EL2_FATAL, 0x51);"},
 }
 for p, fns in ENTRY.items():
     for fn, stmt in fns.items():
@@ -236,6 +247,8 @@ for p, code in sources.items():
         before = code[body_start:m.start()]
         if cov == "quiesced":
             assert QUIESCE in before or callee in SELF_QUIESCED, f"D-SDZ-1: no quiesce before {key}"
+        elif cov == "tick_cpu_off":
+            assert "HV_SDZ_QUIESCE_TICK_CPU_OFF();" in before, key
         elif cov == "guard_hook":
             assert GUARD_HOOK in before, key
         elif cov.startswith("via:"):
@@ -255,7 +268,7 @@ assert not missing, f"stale SITES entries (site removed or renamed): {sorted(mis
 asm_seen = {}
 for p in tracked("src/*.S"):
     code = strip_comments((ROOT / p).read_text())
-    for m in re.finditer(r"^\s*bl?\s+(" + "|".join(TERMINALS) + r")\b", code, re.M):
+    for m in re.finditer(r"^\s*(?:bl?|cbn?z\s+\w+,)\s+(" + "|".join(TERMINALS) + r")\b", code, re.M):
         asm_seen[(p, m.group(1))] = asm_seen.get((p, m.group(1)), 0) + 1
 assert asm_seen == ASM_SITES, f"D-SDZ-1: assembly terminal sites changed: {asm_seen}"
 
