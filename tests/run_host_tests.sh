@@ -114,6 +114,7 @@ hv_usb_port_test
 tps6598x_cmd_test
 hv_usb_dma_policy_test
 hv_apgpio_filter_test
+hv_apgpio_filter_contract_test
 hv_usb_observe_test
 hv_usb_pc_test
 hv_i2c_async_test
@@ -149,6 +150,11 @@ for name in "$@"; do
     if [ "$name" = hv_irq_stat_contract_test ]; then
         echo "  PYTEST  $name"
         python3 tests/hv_irq_stat_contract_test.py
+        continue
+    fi
+    if [ "$name" = hv_apgpio_filter_contract_test ]; then
+        echo "  PYTEST  $name"
+        python3 tests/hv_apgpio_filter_contract_test.py
         continue
     fi
     if [ "$name" = hv_launch_proxy_probe_test ]; then

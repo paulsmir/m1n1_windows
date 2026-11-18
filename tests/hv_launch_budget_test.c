@@ -67,7 +67,7 @@ int main(void)
     /* EXP2668: the pre-17603938 A1 plan mapped 6 blocks; 61 + 6 > 64 refused checkpoint 2 */
     assert(N(wifi_post_maps) + 6 > 64);
     assert(maps_of(O_WLAN | O_AUDIO) == 61);           /* the A1 plan maps nothing now */
-    assert(maps_of(O_ALL) == 63);                     /* + SDZ guard page + AP GPIO filter */
+    assert(maps_of(O_ALL) == 64);                     /* + SDZ guard page (1) + AP GPIO filter (2) */
     assert(fits(O_WLAN | O_AUDIO | O_GUARD | O_APGPIO, 64, 16));
     assert(routes_of(O_WLAN | O_AUDIO | O_CAMERA) == 17); /* audio + camera > 16 */
     assert(routes_of(O_ALL) == 18);

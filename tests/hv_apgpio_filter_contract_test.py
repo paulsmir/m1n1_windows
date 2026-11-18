@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""R3 AP GPIO filter: build-flag isolation and the fail-safe properties of the EL2 glue.
+
+- objects, proxy ops and the census hook exist only with APGPIO_FILTER;
+- deny mode touches the hardware only for AppleInput's pin word (read32 of that word, write32
+  only after hv_apgpio_filter_write accepted the value);
+- count mode forwards through hv_pa_rw and denies nothing;
+- the launcher reserves the block before asking for the hook and stops on a refusal.
+"""
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+mk = (ROOT / "Makefile").read_text()
+glue = (ROOT / "src/hv_apgpio_filter_hv.c").read_text()
+proxy_c = (ROOT / "src/proxy.c").read_text()
+hv_h = (ROOT / "src/hv.h").read_text()
+hvpy = (ROOT / "proxyclient/m1n1/hv/__init__.py").read_text()
+
+assert "OBJECTS_APGPIO := hv_apgpio_filter.o hv_apgpio_filter_hv.o" in mk
+block = mk[mk.index("ifeq ($(APGPIO_FILTER),1)"):mk.index("ifeq ($(IRQ_STAT),1)")]
+assert "$(error APGPIO_FILTER_DENY requires APGPIO_FILTER=1)" in block
+assert glue.count("#ifdef HV_APGPIO_FILTER\n") == 1 and glue.rstrip().endswith("#endif")
+
+case = proxy_c[proxy_c.index("#ifdef HV_APGPIO_FILTER"):]
+case = case[:case.index("#endif")]
+assert "case P_HV_APGPIO_FILTER:" in case and "case P_HV_APGPIO_STATS:" in case
+assert "#define HV_APGPIO_REPORT() do { } while (0)" in hv_h
+
+hook = glue[glue.index("static bool apgpio_hook("):glue.index("bool hv_apgpio_filter_install(")]
+deny = hook[hook.index("#ifdef HV_APGPIO_FILTER_DENY"):hook.index("#else")]
+count = hook[hook.index("#else"):hook.index("#endif")]
+# deny: hardware only for the guest pin word, writes only after the filter accepted them
+assert re.search(r"const bool word = width == 2 && off == guest;", deny)
+assert deny.count("read32(") == 2 and all(m.group(0).startswith("word ? read32(addr)")
+                                           for m in re.finditer(r"word \? read32\(addr\)[^;]*", deny))
+assert deny.count("write32(") == 1
+assert "if (hv_apgpio_filter_write(&filter, off, width, *val, word ? read32(addr) : 0, &out))\n            write32(addr, out);" in deny
+assert "hv_pa_rw" not in deny
+# count: forward only, never refuse
+assert "return hv_pa_rw(ctx, addr, val, write, width);" in count
+assert "hv_apgpio_filter_write" not in count and "hv_apgpio_filter_read" not in count
+# install: only AppleInput's contract block, guest pin from AppleInput's generated contract
+inst = glue[glue.index("bool hv_apgpio_filter_install("):glue.index("u64 hv_apgpio_filter_stats(")]
+assert "base != HV_APPLE_INPUT_AP_GPIO_BASE || size != HV_APPLE_INPUT_AP_GPIO_SIZE" in inst
+assert ".guest_pin = (u32)HV_APPLE_INPUT_AP_GPIO_PIN" in inst
+assert inst.count("hv_map_hook(") == 1
+
+# launcher: reserve first, then install, and stop on a refusal
+m = hvpy[hvpy.index("    def map_apgpio_filter(self):"):hvpy.index("    def map_pci(self):")]
+assert m.index('TraceMode.RESERVED') < m.index("self.p.hv_apgpio_filter(")
+assert 'raise RuntimeError("m1n1 refused the AP GPIO filter' in m
+assert 'if os.environ.get("WOM1_APGPIO_FILTER", "0") == "1":\n            self.map_apgpio_filter()' in hvpy
+print("hv_apgpio_filter_contract_test: PASS")

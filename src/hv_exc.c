@@ -2001,6 +2001,7 @@ void hv_exit_census_report(void)
         used += snprintf(line + used, sizeof(line) - used, " %s=%u", xc_names[c], total[c]);
     printf("%s\n", line);
     HV_IRQ_STAT_REPORT(hv_exit_report_last ? ticks_to_msecs(now - hv_exit_report_last) : 0);
+    HV_APGPIO_REPORT();
     hv_exit_report_last = now;
 
     u32 mk[64], mc[64], n = 0, ovf = 0;

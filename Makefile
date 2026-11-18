@@ -222,6 +222,19 @@ ifeq ($(IRQ_PACE),1)
 CFLAGS += -DHV_IRQ_PACE=1
 OBJECTS_IRQ_PACE := hv_irq_pace.o hv_irq_pace_hv.o
 endif
+# APGPIO_FILTER (R3): EL2 owns the AP GPIO block; the launcher installs the filter hook with
+# WOM1_APGPIO_FILTER=1.  Default count-only (every access forwarded and counted per pin);
+# APGPIO_FILTER_DENY=1: only AppleInput's pin 195 config word (mode/data) reaches the guest.
+ifeq ($(APGPIO_FILTER),1)
+CFLAGS += -DHV_APGPIO_FILTER=1
+OBJECTS_APGPIO := hv_apgpio_filter.o hv_apgpio_filter_hv.o
+endif
+ifeq ($(APGPIO_FILTER_DENY),1)
+ifneq ($(APGPIO_FILTER),1)
+$(error APGPIO_FILTER_DENY requires APGPIO_FILTER=1)
+endif
+CFLAGS += -DHV_APGPIO_FILTER_DENY=1
+endif
 ifeq ($(IRQ_STAT),1)
 CFLAGS += -DHV_IRQ_STAT=1
 OBJECTS_IRQ_STAT := hv_irq_stat.o hv_irq_stat_hv.o
@@ -558,7 +571,7 @@ OBJECTS := \
 	hv_launch_contract.o \
 	hv_launch_j313.o hv_launch_transport.o hv_pci_state.o hv_stage2_state.o hv_stage_role.o \
 	hv_launch_snapshot.o hv_launch_preflight.o hv_watchdog_snapshot.o \
-	$(DCP_OBJECTS) $(OBJECTS_PSCI_OFF_HOLD) $(OBJECTS_CAMERA_ISP) $(OBJECTS_APPLE_AUDIO) $(OBJECTS_IRQ_STAT) $(OBJECTS_IRQ_PACE) \
+	$(DCP_OBJECTS) $(OBJECTS_PSCI_OFF_HOLD) $(OBJECTS_CAMERA_ISP) $(OBJECTS_APPLE_AUDIO) $(OBJECTS_IRQ_STAT) $(OBJECTS_IRQ_PACE) $(OBJECTS_APGPIO) \
 	$(MINILZLIB_OBJECTS) $(TINF_OBJECTS) $(DLMALLOC_OBJECTS) $(LIBFDT_OBJECTS) $(RUST_LIB)
 
 FP_OBJECTS := \

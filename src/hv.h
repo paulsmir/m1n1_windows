@@ -187,6 +187,15 @@ void hv_irq_stat_report(u64 dt_ms);
 #define HV_IRQ_STAT_REPORT(dt) do { } while (0)
 #endif
 
+#ifdef HV_APGPIO_FILTER
+bool hv_apgpio_filter_install(u64 base, u64 size, u32 pin_count);
+u64 hv_apgpio_filter_stats(void);
+void hv_apgpio_filter_report(void);
+#define HV_APGPIO_REPORT() hv_apgpio_filter_report()
+#else
+#define HV_APGPIO_REPORT() do { } while (0)
+#endif
+
 /* IRQ_PACE (make flag, EXP2633/EXP2636): storm pacing for routed LEVEL lines; see
  * hv_irq_pace.h.  Off: injection, EOI unmask and tick are unchanged. */
 #ifdef HV_IRQ_PACE

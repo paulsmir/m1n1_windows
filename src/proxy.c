@@ -582,6 +582,16 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
                             hv_launch_j313_publish_descriptor((void *)request->args[0]) &&
                             seal_heap_below_guest((void *)request->args[0]);
             break;
+#ifdef HV_APGPIO_FILTER
+        case P_HV_APGPIO_FILTER:
+            // args: block base, size, ADT #gpio-pins (base/size must equal AppleInput's contract)
+            reply->retval = hv_apgpio_filter_install(request->args[0], request->args[1],
+                                                     (u32)request->args[2]);
+            break;
+        case P_HV_APGPIO_STATS:
+            reply->retval = hv_apgpio_filter_stats();
+            break;
+#endif
         case P_HV_LAUNCH_CAPTURE:
             /* Size probe (contract v2): size 0 asks for the record size and captures nothing.
              * Images built before v2 answer 0 here (their size check fails first). */

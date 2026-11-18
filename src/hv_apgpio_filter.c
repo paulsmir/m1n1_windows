@@ -14,8 +14,10 @@ u64 hv_apgpio_irq_status_offset(u32 pin, u32 group)
 
 bool hv_apgpio_cfg_valid(const struct hv_apgpio_cfg *cfg)
 {
-    return cfg && cfg->pin_count && cfg->guest_pin < cfg->pin_count &&
-           cfg->el2_pin < cfg->pin_count && cfg->guest_pin != cfg->el2_pin &&
+    return cfg && cfg->pin_count && cfg->pin_count <= HV_APGPIO_MAX_PINS &&
+           cfg->guest_pin < cfg->pin_count &&
+           (cfg->el2_pin == HV_APGPIO_NO_PIN ||
+            (cfg->el2_pin < cfg->pin_count && cfg->guest_pin != cfg->el2_pin)) &&
            hv_apgpio_pin_offset(cfg->pin_count) <= cfg->size && cfg->size <= 0x100000000ULL;
 }
 
@@ -86,4 +88,55 @@ u32 hv_apgpio_hpm_pin_config(u32 hw_current, u32 group, bool irq)
     value |= mode << HV_APGPIO_MODE_SHIFT;
     value |= (group << HV_APGPIO_GROUP_SHIFT) & HV_APGPIO_GROUP_MASK;
     return value;
+}
+
+static void bump(u32 *v)
+{
+    if (*v != ~0U)
+        (*v)++;
+}
+
+void hv_apgpio_count(struct hv_apgpio_counts *c, const struct hv_apgpio_cfg *cfg, u64 offset,
+                     int width, bool write)
+{
+    if (!c || !cfg)
+        return;
+    if (width != 2 || (offset & 3) || offset >= cfg->size) {
+        bump(&c->odd);
+        return;
+    }
+    if (offset < hv_apgpio_pin_offset(cfg->pin_count) && cfg->pin_count <= HV_APGPIO_MAX_PINS) {
+        bump(write ? &c->pin_writes[offset >> 2] : &c->pin_reads[offset >> 2]);
+        return;
+    }
+    bump(write ? &c->other_writes : &c->other_reads);
+}
+
+static u64 pin_total(const struct hv_apgpio_counts *c, u32 pin)
+{
+    return (u64)c->pin_reads[pin] + c->pin_writes[pin];
+}
+
+u32 hv_apgpio_top_pins(const struct hv_apgpio_counts *c, u32 pin_count, u32 *pins, u32 max)
+{
+    u32 n = 0;
+
+    if (!c || !pins || pin_count > HV_APGPIO_MAX_PINS)
+        return 0;
+    for (u32 pin = 0; pin < pin_count; pin++) {
+        u64 t = pin_total(c, pin);
+        u32 i;
+        if (!t)
+            continue;
+        /* insertion into the descending list, at most max entries */
+        for (i = n; i > 0 && pin_total(c, pins[i - 1]) < t; i--)
+            if (i < max)
+                pins[i] = pins[i - 1];
+        if (i < max) {
+            pins[i] = pin;
+            if (n < max)
+                n++;
+        }
+    }
+    return n;
 }
