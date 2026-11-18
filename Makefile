@@ -221,6 +221,15 @@ ifeq ($(APPLE_AUDIO_SDZ_RELEASE),1)
 CFG += APPLE_AUDIO_SDZ_RELEASE_BUILD
 CFLAGS += -DHV_APPLE_AUDIO_SDZ_RAISE=1
 endif
+# APPLE_AUDIO_AMP_BUS=1 (P1, docs/drivers/audio/SPEAKER_STAGE3.md 5a): the platform plan also
+# powers the left speaker amp's I2C1 bus after proving /arm-io/i2c1 and the amp node from the ADT
+# (refusal 10 drops only that action).  No map, no route.  Default off.
+ifeq ($(APPLE_AUDIO_AMP_BUS),1)
+ifneq ($(APPLE_AUDIO_PLATFORM),1)
+$(error APPLE_AUDIO_AMP_BUS=1 requires APPLE_AUDIO_PLATFORM=1)
+endif
+CFG += HV_APPLE_AUDIO_AMP_BUS
+endif
 ifeq ($(HV_CAMERA_ISP),1)
 CFLAGS += -DHV_CAMERA_ISP=1
 OBJECTS_CAMERA_ISP := hv_camera_isp.o
