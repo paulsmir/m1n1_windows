@@ -42,7 +42,26 @@ static struct hv_apple_audio_observed good(void)
     o.dart_mapper_phandle[2] = 145; o.dart_mapper_sid[2] = 2;
     o.admac_irq_count = 1; o.admac_irqs[0] = 626;
     o.codec_i2c_irq_count = 1; o.codec_i2c_irqs[0] = 630;
+    /* P1 amp bus, live J313 ADT (EXP2417 dump): /arm-io/i2c1 reg[0] 0x235014000 + 0x4000 (the Asahi
+     * t8103.dtsi i2c1 reg), one child = the left amp node, reg cells [0x31, 0x9c4, 0, 0] under the
+     * bus's #size-cells 3. */
+    o.amp_i2c_base = HV_APPLE_AUDIO_AMP_I2C_BASE; o.amp_i2c_size = HV_APPLE_AUDIO_AMP_I2C_SIZE;
+    o.amp_addr_valid = true; o.amp_addr = 0x31;
+    o.amp_bus_children = 1;
     return o;
+}
+
+static bool same_actions(const struct hv_apple_audio_plan *a, const struct hv_apple_audio_plan *b, u32 count)
+{
+    u32 i;
+
+    if (a->count < count || b->count < count)
+        return false;
+    for (i = 0; i < count; i++)
+        if (a->act[i].kind != b->act[i].kind || a->act[i].needs != b->act[i].needs || a->act[i].a != b->act[i].a ||
+            a->act[i].b != b->act[i].b || a->act[i].c != b->act[i].c)
+            return false;
+    return true;
 }
 
 static u32 power_index(const char *path)
@@ -68,7 +87,9 @@ static void test_actions_depend_on_their_power_domain(void)
     struct hv_apple_audio_plan p;
     u32 i, k, power_at[8];
 
-    CHECK(hv_apple_audio_plan(&o, HV_AUDIO_FLAG_SDZ_GUARD | HV_AUDIO_FLAG_PLATFORM, &p) == HV_AUDIO_OK);
+    CHECK(hv_apple_audio_plan(&o, HV_AUDIO_FLAG_SDZ_GUARD | HV_AUDIO_FLAG_PLATFORM | HV_AUDIO_FLAG_AMP_BUS, &p) ==
+          HV_AUDIO_OK);
+    CHECK(p.count == 11 && p.amp_bus_refused == HV_AUDIO_OK);
     for (k = 0; k < 8; k++)
         power_at[k] = 99;
     for (i = 0; i < p.count; i++) {
@@ -103,7 +124,11 @@ static void test_actions_depend_on_their_power_domain(void)
             if (p.act[i].kind == HV_AUDIO_ACT_POWER || p.act[i].kind == HV_AUDIO_ACT_GPIO_OUT)
                 CHECK(!b);
         }
-        CHECK(blocked == dependents && dependents > 0);
+        /* P1: no plan action reaches I2C1 (no map: /arm-io passthrough; no route: AppleAudio polls). */
+        if (k == HV_AUDIO_POWER_AMP_I2C)
+            CHECK(blocked == 0 && dependents == 0);
+        else
+            CHECK(blocked == dependents && dependents > 0);
     }
     for (i = 0; i < p.count; i++)
         CHECK(!hv_apple_audio_action_blocked(&p.act[i], 0));
@@ -216,6 +241,13 @@ static void test_plan_fits_the_launch_contract(void)
      * nothing of it is recorded in the table. */
     CHECK(hv_stage2_state_snapshot(m, HV_CONTRACT_MAX_MAPPINGS, &count));
     CHECK(count == base); /* the plan adds no stage-2 operation */
+    /* P1 adds a power action only: still no stage-2 operation (no action kind reaches hv_map_hw). */
+    CHECK(hv_apple_audio_plan(&o, HV_AUDIO_FLAG_SDZ_GUARD | HV_AUDIO_FLAG_PLATFORM | HV_AUDIO_FLAG_AMP_BUS, &p) ==
+          HV_AUDIO_OK && p.count == 11);
+    for (i = 0; i < p.count; i++)
+        CHECK(p.act[i].kind != 4u);
+    CHECK(HV_APPLE_AUDIO_AMP_I2C_BASE >= 0x200000000ull &&
+          HV_APPLE_AUDIO_AMP_I2C_BASE + HV_APPLE_AUDIO_AMP_I2C_SIZE <= 0x300000000ull);
 
     /* Why none is needed: both launch profiles pass the whole /arm-io range through as hardware
      * (proxyclient hv/__init__.py "Map MMIO ranges as HW by default"; standalone
@@ -223,6 +255,74 @@ static void test_plan_fits_the_launch_contract(void)
      * J313 /arm-io range 0x200000000..0x300000000 (the first "Mapping MMIO range" of EXP2668). */
     for (i = 0; i < HV_AUDIO_MMIO_COUNT; i++)
         CHECK(o.mmio_base[i] >= 0x200000000ull && o.mmio_base[i] + o.mmio_size[i] <= 0x300000000ull);
+}
+
+/* P1 (APPLE_AUDIO_AMP_BUS), SPEAKER_STAGE3.md 5a: the left amp's I2C1 bus. */
+static void test_amp_bus(void)
+{
+    static const unsigned char amp_reg[16] = {0x31, 0, 0, 0, 0xc4, 0x09, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    static const unsigned char wide_reg[16] = {0x80, 0, 0, 0, 0xc4, 0x09, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    const u32 a1 = HV_AUDIO_FLAG_SDZ_GUARD | HV_AUDIO_FLAG_PLATFORM;
+    struct hv_apple_audio_observed o = good(), bad;
+    struct hv_apple_audio_plan today, p;
+    u32 addr = 0, c, i;
+
+    /* I2C child address: the live reg bytes, decoded by cell layout (bus #size-cells 3 -> one
+     * address cell); every other layout refuses. */
+    CHECK(hv_apple_audio_decode_i2c_addr(amp_reg, sizeof(amp_reg), 3, &addr) && addr == 0x31);
+    CHECK(!hv_apple_audio_decode_i2c_addr(amp_reg, sizeof(amp_reg), 2, &addr));  /* 2 address cells */
+    CHECK(!hv_apple_audio_decode_i2c_addr(amp_reg, 12, 3, &addr));               /* no address cell */
+    CHECK(!hv_apple_audio_decode_i2c_addr(amp_reg, 15, 3, &addr));               /* not whole cells */
+    CHECK(!hv_apple_audio_decode_i2c_addr(wide_reg, sizeof(wide_reg), 3, &addr)); /* not 7-bit */
+    CHECK(!hv_apple_audio_decode_i2c_addr(NULL, 16, 3, &addr));
+    CHECK(HV_AUDIO_FAIL_AMP_I2C_ADT == 10);
+    CHECK(HV_AUDIO_POWER_AMP_I2C == HV_AUDIO_PLATFORM_POWER_COUNT);
+    CHECK(hv_apple_audio_power_path_count == HV_AUDIO_PLATFORM_POWER_COUNT + 1);
+    CHECK(!strcmp(hv_apple_audio_power_paths[HV_AUDIO_POWER_AMP_I2C], HV_APPLE_AUDIO_AMP_I2C_ADT_PATH));
+    CHECK(!strcmp(HV_APPLE_AUDIO_AMP_I2C_ADT_PATH, "/arm-io/i2c1") && HV_APPLE_AUDIO_AMP_I2C_ADDR == 0x31);
+
+    /* Flag off: today's plan, whatever the I2C1 facts say. */
+    CHECK(hv_apple_audio_plan(&o, a1, &today) == HV_AUDIO_OK && today.count == 10 && today.amp_bus_refused == 0);
+    bad = o; bad.amp_i2c_base = 0; bad.amp_addr_valid = false; bad.amp_bus_children = 7;
+    CHECK(hv_apple_audio_plan(&bad, a1, &p) == HV_AUDIO_OK && p.count == 10 && p.amp_bus_refused == 0 &&
+          p.platform_refused == 0 && same_actions(&p, &today, 10));
+    /* AMP_BUS requires PLATFORM: without it, nothing is added and nothing is checked. */
+    CHECK(hv_apple_audio_plan(&bad, HV_AUDIO_FLAG_SDZ_GUARD | HV_AUDIO_FLAG_AMP_BUS, &p) == HV_AUDIO_OK &&
+          p.count == 1 && p.amp_bus_refused == 0 && same_actions(&p, &today, 1));
+
+    /* Flag on: exactly one more action, at the end (indices 0..9 keep today's meaning in
+     * failed_mask): power /arm-io/i2c1, no dependents, no map, no route (AIC 628 unrouted). */
+    CHECK(hv_apple_audio_plan(&o, a1 | HV_AUDIO_FLAG_AMP_BUS, &p) == HV_AUDIO_OK);
+    CHECK(p.count == 11 && p.platform_refused == 0 && p.amp_bus_refused == 0 && same_actions(&p, &today, 10));
+    CHECK(p.act[10].kind == HV_AUDIO_ACT_POWER && p.act[10].a == HV_AUDIO_POWER_AMP_I2C && p.act[10].needs == 0 &&
+          p.act[10].b == 0 && p.act[10].c == 0);
+    for (i = 0; i < p.count; i++) {
+        CHECK(!(p.act[i].kind == HV_AUDIO_ACT_ROUTE && p.act[i].a == 628));
+        CHECK(!(p.act[i].needs & (1u << HV_AUDIO_POWER_AMP_I2C)));
+    }
+
+    /* A failing I2C1 fact refuses only the I2C1 part: the platform plan and the SDZ hold stay. */
+    for (c = 0; c < 8; c++) {
+        bad = good();
+        switch (c) {
+        case 0: bad.amp_i2c_base += 0x4000; break;     /* another block */
+        case 1: bad.amp_i2c_size = 0x8000; break;      /* other size */
+        case 2: bad.amp_i2c_base = 0; bad.amp_i2c_size = 0; break; /* /arm-io/i2c1 or its reg missing */
+        case 3: bad.amp_addr_valid = false; break;     /* amp node missing (or reg undecodable) */
+        case 4: bad.amp_addr = 0x34; break;            /* the node names another address */
+        case 5: bad.amp_bus_children = 2; break;       /* another device on the bus */
+        case 6: bad.amp_bus_children = 0; break;       /* the bus has no child at all */
+        case 7: bad.amp_addr = 0x31 | 0x100; break;    /* not the contract address */
+        }
+        CHECK(hv_apple_audio_plan(&bad, a1 | HV_AUDIO_FLAG_AMP_BUS, &p) == HV_AUDIO_OK);
+        CHECK(p.amp_bus_refused == HV_AUDIO_FAIL_AMP_I2C_ADT && p.platform_refused == 0);
+        CHECK(p.count == 10 && same_actions(&p, &today, 10));
+    }
+
+    /* A platform refusal keeps SDZ only; no I2C1 action without the platform part. */
+    bad = good(); bad.mmio_base[2] += 0x4000;
+    CHECK(hv_apple_audio_plan(&bad, a1 | HV_AUDIO_FLAG_AMP_BUS, &p) == HV_AUDIO_OK);
+    CHECK(p.platform_refused == HV_AUDIO_FAIL_MMIO && p.count == 1 && same_actions(&p, &today, 1));
 }
 
 int main(void)
@@ -235,6 +335,7 @@ int main(void)
     test_actions_depend_on_their_power_domain();
     test_platform_refusal_falls_back_to_sdz_only();
     test_plan_fits_the_launch_contract();
+    test_amp_bus();
 
     /* No flag: nothing at all. */
     CHECK(hv_apple_audio_plan(&o, 0, &p) == HV_AUDIO_OK && p.count == 0);
@@ -263,7 +364,7 @@ int main(void)
         default: CHECK(0);
         }
     }
-    CHECK(powers == hv_apple_audio_power_path_count && muxes_at > last_power && reset_at > muxes_at);
+    CHECK(powers == HV_AUDIO_PLATFORM_POWER_COUNT && muxes_at > last_power && reset_at > muxes_at);
     CHECK(routes == 2 && p.count == 10);
     CHECK(dart_off_at > last_power && dart_off_at < p.count - 2); /* powered, before any route */
     CHECK(p.act[p.count - 2].a == 626 && p.act[p.count - 2].b == 963);
