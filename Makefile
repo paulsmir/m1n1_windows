@@ -157,6 +157,16 @@ CFG += HV_APPLE_AUDIO_PLATFORM
 CFLAGS += -DHV_APPLE_AUDIO_HOOKS=1 -DHV_IRQ_ROUTE_OWNER_AUDIO=2u
 OBJECTS_APPLE_AUDIO := hv_apple_audio.o
 endif
+# APPLE_AUDIO_SDZ_RELEASE=1 (default off; requires APPLE_AUDIO_PLATFORM=1): the speaker SDZ
+# release lease page (P2, SPEAKER_STAGE3.md section 4): one EL2-emulated page, the lease
+# check in the HV tick and the PSCI latch.  Without it there is no object, hook or mapping.
+ifeq ($(APPLE_AUDIO_SDZ_RELEASE),1)
+ifneq ($(APPLE_AUDIO_PLATFORM),1)
+$(error APPLE_AUDIO_SDZ_RELEASE requires APPLE_AUDIO_PLATFORM=1)
+endif
+CFLAGS += -DHV_APPLE_AUDIO_SDZ_RELEASE=1
+OBJECTS_APPLE_AUDIO += hv_apple_audio_guard.o
+endif
 ifeq ($(HV_CAMERA_ISP),1)
 CFLAGS += -DHV_CAMERA_ISP=1
 OBJECTS_CAMERA_ISP := hv_camera_isp.o

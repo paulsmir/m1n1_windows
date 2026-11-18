@@ -9,6 +9,8 @@
  * Build flags (separate hardware checkpoints, one variable each):
  *   APPLE_AUDIO_SDZ_GUARD=1  -> HV_APPLE_AUDIO_SDZ_GUARD  (checkpoint M0)
  *   APPLE_AUDIO_PLATFORM=1   -> HV_APPLE_AUDIO_PLATFORM   (checkpoint A1)
+ *   APPLE_AUDIO_SDZ_RELEASE=1 -> HV_APPLE_AUDIO_SDZ_RELEASE (P2 lease page, hv_apple_audio_guard.c;
+ *                               requires APPLE_AUDIO_PLATFORM=1)
  * Without either flag this module does nothing.
  */
 #ifndef HV_APPLE_AUDIO_H
@@ -136,6 +138,16 @@ bool hv_apple_audio_decode_gpio_function(const void *value, u32 length, u32 *pha
 void hv_apple_audio_prepare_runtime(void);
 /* Reset/off paths: drive SDZ low again (no-op unless armed at launch); SDZ only. */
 void hv_apple_audio_speaker_guard(void);
+
+/* What the launch proved, for the SDZ release guard (hv_apple_audio_guard.c, section 4.3). */
+struct hv_apple_audio_release_facts {
+    bool platform_ok;      /* A1 plan executed, failed_mask 0, refused 0 */
+    bool sdz_armed;        /* the M0 SDZ hold ran on the ADT-proven pin */
+    u64 sdz_gpio_base;     /* AP GPIO block base of that pin, valid when sdz_armed */
+    u32 failed_mask;
+    u32 platform_refused;
+};
+void hv_apple_audio_release_facts(struct hv_apple_audio_release_facts *out);
 #endif
 
 #endif

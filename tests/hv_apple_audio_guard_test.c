@@ -431,9 +431,11 @@ static void test_fuzz(void)
             case 5:
                 link_running = !link_running;
                 break;
-            case 6:
-                (void)rd(&g, (op >> 4) % 0x40, now);
+            case 6: {
+                u64 v;
+                e = hv_sdzg_read(&g, (op >> 4) % 0x40, 2, now, &v); /* may see an expiry */
                 break;
+            }
             case 7:
                 e = wr(&g, (op >> 4) % 0x40, op, now);
                 raise_allowed = before == HV_SDZG_LOW && ((op >> 4) % 0x40) == HV_SDZG_REG_CTRL &&

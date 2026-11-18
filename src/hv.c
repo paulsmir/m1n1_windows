@@ -28,6 +28,9 @@ void hv_agx_scanout_service_run_once(void);
 #ifdef HV_APPLE_AUDIO_HOOKS
 #include "hv_apple_audio.h"
 #endif
+#ifdef HV_APPLE_AUDIO_SDZ_RELEASE
+#include "hv_apple_audio_guard.h"
+#endif
 #include "hv_nvme_queue.h"
 #include "hv_vgic.h"
 #include "memory.h"
@@ -260,6 +263,10 @@ bool hv_init(void)
 #ifdef HV_APPLE_AUDIO_HOOKS
     /* Audio platform contract (APPLE_AUDIO_SDZ_GUARD / APPLE_AUDIO_PLATFORM). */
     hv_apple_audio_prepare_runtime();
+#endif
+#ifdef HV_APPLE_AUDIO_SDZ_RELEASE
+    /* SDZ release lease page (APPLE_AUDIO_SDZ_RELEASE), from the plan's facts just recorded. */
+    hv_apple_audio_guard_prepare_runtime();
 #endif
 
     // Configure hypervisor defaults
@@ -1437,6 +1444,10 @@ void hv_tick(struct exc_info *ctx)
 #endif
     hv_fb_stream_tick(&hv_framebuffer_stream);
     hv_cppc_tick();
+#ifdef HV_APPLE_AUDIO_SDZ_RELEASE
+    /* Lease deadline every tick, speaker TX SERDES every 10 ms; nothing unless a lease is granted. */
+    hv_apple_audio_guard_tick();
+#endif
 #ifndef HV_SCANOUT_SERVICE_EXIT
     /* EXP2257: one bounded scanout step per HV tick (5 kHz, CPU0) instead of one per
      * slow guest exit (~77k/s idle steps, EXP2256 BROKERLOCK service class). */

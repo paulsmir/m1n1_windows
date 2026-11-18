@@ -79,7 +79,7 @@ dsb = post.index('sysop("dsb sy");')
 assert "psci_latch" in post[dsb:]
 assert "sdz_lower_locked();" in post[dsb:]
 # sdz_raise_locked is reached only from apply() on HV_SDZG_EFFECT_RAISE.
-assert len(re.findall(r"sdz_raise_locked\(\)", guard)) == 2  # definition + one call
+assert len(re.findall(r"sdz_raise_locked\(", guard)) == 2  # definition + one call
 apply_fn = guard[guard.index("static void apply_locked(enum hv_sdzg_effect effect)"):]
 apply_fn = apply_fn[:apply_fn.index("\n}\n")]
 assert re.search(r"if \(effect == HV_SDZG_EFFECT_RAISE\)\s*sdz_raise_locked\(\);", apply_fn)
@@ -91,14 +91,16 @@ assert "g->generation++" in grant
 # The plan and the reset hook drive SDZ low only.
 for m in re.finditer(r"gpio_out\(([^;]*)\);", audio):
     args = m.group(1)
-    if "SDZ" in args or "a->a, a->b" in args:
+    if "SDZ" in args:
         assert args.rstrip().endswith("false"), args
+# The executor's SDZ branch writes low; the generic GPIO branch serves the other plan pins.
+assert re.search(r"if \(a->b == HV_APPLE_AUDIO_SPEAKER_SDZ_AP_GPIO && a->a == obs.ap_gpio_base\) \{\n"
+                 r"(?:[^\n]*\n){2}\s*gpio_out\(a->a, a->b, false\);", audio)
 assert "push(plan, HV_AUDIO_ACT_GPIO_OUT, obs->ap_gpio_base, HV_APPLE_AUDIO_SPEAKER_SDZ_AP_GPIO, 0);" in audio
 # No other m1n1 source names the SDZ pin.
 users = sorted(p.name for p in (ROOT / "src").glob("*.[ch]")
                if "HV_APPLE_AUDIO_SPEAKER_SDZ_AP_GPIO" in p.read_text(errors="replace"))
-assert users == ["hv_apple_audio.c", "hv_apple_audio.h", "hv_apple_audio_guard.h",
-                 "hv_apple_audio_j313.generated.h"], users
+assert users == ["hv_apple_audio.c", "hv_apple_audio_guard.h", "hv_apple_audio_j313.generated.h"], users
 
 # (d) the PSCI hook latches the guard first, then drives SDZ low.
 hook_fn = audio[audio.index("void hv_apple_audio_speaker_guard(void)"):]
