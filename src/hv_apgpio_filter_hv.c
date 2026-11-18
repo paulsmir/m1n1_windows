@@ -93,12 +93,27 @@ bool hv_apgpio_filter_install(u64 base, u64 size, u32 pin_count)
     return installed;
 }
 
-/* D5 (guard review): grant fact for the speaker SDZ guard - the filter is installed and this is a
- * deny build, so the guest cannot reach the SDZ pin's config word.  Any CPU, any context. */
+/* D5 (guard review): grant fact for the speaker SDZ guard - present state, not a sticky flag (round-2
+ * review A8): a deny build, installed since the last stage-2 rebuild, and every 16 KiB page of the
+ * block (the SDZ pin word included) still resolves to this hook right now.  The guard asks on a
+ * release request; it walks the stage-2 tables (64 pages), which change only under the big lock. */
+#define HV_APGPIO_PAGE 0x4000ULL
+
+/* hv_pt_init: a new stage 2 has no filter hook until the launcher installs it again. */
+void hv_apgpio_filter_stage2_reset(void)
+{
+    __atomic_store_n(&installed, false, __ATOMIC_RELEASE);
+}
+
 bool hv_apgpio_filter_deny_active(void)
 {
 #ifdef HV_APGPIO_FILTER_DENY
-    return __atomic_load_n(&installed, __ATOMIC_ACQUIRE);
+    if (!__atomic_load_n(&installed, __ATOMIC_ACQUIRE))
+        return false;
+    for (u64 off = 0; off < HV_APPLE_INPUT_AP_GPIO_SIZE; off += HV_APGPIO_PAGE)
+        if (!hv_stage2_is_hook(HV_APPLE_INPUT_AP_GPIO_BASE + off, apgpio_hook))
+            return false;
+    return true;
 #else
     return false;
 #endif

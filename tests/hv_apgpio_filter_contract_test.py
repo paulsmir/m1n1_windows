@@ -56,8 +56,24 @@ assert 'if os.environ.get("WOM1_APGPIO_FILTER", "0") == "1":\n            self.m
 # build after a successful install; false in count mode and when the filter is not linked.
 ga = glue[glue.index("bool hv_apgpio_filter_deny_active(void)"):]
 ga = ga[:ga.index("\n}\n")]
-assert re.search(r"#ifdef HV_APGPIO_FILTER_DENY\s+return __atomic_load_n\(&installed, __ATOMIC_ACQUIRE\);\s+"
-                 r"#else\s+return false;\s+#endif", ga), ga
+# Present state, not a sticky flag (guard review round 2, A8): false after every stage-2 rebuild
+# until the launcher installs the filter again, and at the time it is asked every 16 KiB page of the
+# block (the SDZ pin word included) must still resolve to this hook.
+assert re.search(r"#ifdef HV_APGPIO_FILTER_DENY\s+if \(!__atomic_load_n\(&installed, __ATOMIC_ACQUIRE\)\)\s+return false;\s+"
+                 r"for \(u64 off = 0; off < HV_APPLE_INPUT_AP_GPIO_SIZE; off \+= HV_APGPIO_PAGE\)\s+"
+                 r"if \(!hv_stage2_is_hook\(HV_APPLE_INPUT_AP_GPIO_BASE \+ off, apgpio_hook\)\)\s+return false;\s+"
+                 r"return true;\s+#else\s+return false;\s+#endif", ga), ga
+rs = glue[glue.index("void hv_apgpio_filter_stage2_reset(void)"):]
+rs = rs[:rs.index("\n}\n")]
+assert "__atomic_store_n(&installed, false, __ATOMIC_RELEASE);" in rs
+vm = (ROOT / "src/hv_vm.c").read_text()
+assert "hv_stage2_state_reset(); HV_APGPIO_STAGE2_RESET();" in vm
+hk = vm[vm.index("bool hv_stage2_is_hook(u64 ipa, hv_hook_t *hook)"):]
+hk = hk[:hk.index("\n}\n")]
+assert "hv_pt_walk(ipa)" in hk and "SPTE_HOOK" in hk and "(pte & PTE_TARGET_MASK_L4) == (u64)hook" in hk
+assert vm.rindex("#ifdef HV_APGPIO_FILTER") < vm.index("bool hv_stage2_is_hook(")  # filter builds only, end of file
+assert re.search(r"#define HV_APGPIO_STAGE2_RESET\(\) hv_apgpio_filter_stage2_reset\(\)", hv_h)
+assert re.search(r"#define HV_APGPIO_STAGE2_RESET\(\) do \{ \} while \(0\)", hv_h)
 assert "installed = r == 0;" not in glue or "__atomic_store_n(&installed, r == 0, __ATOMIC_RELEASE);" in glue
 # A real linkable symbol (the guard reads it through an extern): declared once, unconditionally;
 # without the filter hv.c defines it as false in guard builds.

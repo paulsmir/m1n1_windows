@@ -122,7 +122,7 @@ void hv_pt_init(void)
     uint64_t pa_range = FIELD_GET(ID_AA64MMFR0_PARange, mrs(ID_AA64MMFR0_EL1));
 
     vaddr_bits = min(44, pa_bits[pa_range]);
-    hv_stage2_state_reset();
+    hv_stage2_state_reset(); HV_APGPIO_STAGE2_RESET();
 
     printf("HV: Initializing for %ld-bit PA range\n", vaddr_bits);
 
@@ -1461,3 +1461,14 @@ bool hv_handle_dabort(struct exc_info *ctx)
 
     return true;
 }
+
+#ifdef HV_APGPIO_FILTER
+/* True when ipa resolves to the software hook `hook` right now (read-only walk; callers hold the
+ * big lock, under which stage 2 changes).  Used for the AP GPIO filter's present-state fact. */
+bool hv_stage2_is_hook(u64 ipa, hv_hook_t *hook)
+{
+    u64 pte = hv_pt_walk(ipa);
+    return IS_SW(pte) && FIELD_GET(SPTE_TYPE, pte) == SPTE_HOOK &&
+           (pte & PTE_TARGET_MASK_L4) == (u64)hook;
+}
+#endif

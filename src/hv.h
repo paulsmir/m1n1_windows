@@ -191,11 +191,15 @@ void hv_irq_stat_report(u64 dt_ms);
 
 #ifdef HV_APGPIO_FILTER
 bool hv_apgpio_filter_install(u64 base, u64 size, u32 pin_count);
+void hv_apgpio_filter_stage2_reset(void);
+bool hv_stage2_is_hook(u64 ipa, hv_hook_t *hook);
+#define HV_APGPIO_STAGE2_RESET() hv_apgpio_filter_stage2_reset()
 u64 hv_apgpio_filter_stats(void);
 void hv_apgpio_filter_report(void);
 #define HV_APGPIO_REPORT() hv_apgpio_filter_report()
 #else
 #define HV_APGPIO_REPORT() do { } while (0)
+#define HV_APGPIO_STAGE2_RESET() do { } while (0)
 #endif
 /* D5 grant fact (speaker SDZ guard): a linkable symbol in every build that has a caller - the
  * filter module defines it; without the filter hv.c defines it as false. */
