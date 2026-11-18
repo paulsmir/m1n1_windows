@@ -134,15 +134,16 @@ m = re.search(r"#ifdef HV_APPLE_AUDIO_SDZ_RELEASE\n(.*?)#else\n(.*?)#endif", hdr
 assert m, "hv_sdz_quiesce.h: flag block"
 assert '#include "hv_apple_audio_guard.h"' in m.group(1)
 # Into the guard only with the MMU on (round-2 item 6: its atomics may fault on Device memory).
-assert re.search(r"#define HV_SDZ_QUIESCE\(reason, detail\)\s*\\\s*do \{\s*\\\s*if \(mmu_active\(\)\)\s*\\\s*"
+assert re.search(r"#define HV_SDZ_QUIESCE\(reason, detail\)\s*\\\s*do \{\s*\\\s*if \(HV_SDZ_MMU_ON\(\)\)\s*\\\s*"
                  r"hv_apple_audio_guard_quiesce\(", m.group(1))
-assert re.search(r"#define HV_SDZ_POLL\(\)\s*\\\s*do \{\s*\\\s*if \(mmu_active\(\)\)\s*\\\s*"
+assert re.search(r"#define HV_SDZ_POLL\(\)\s*\\\s*do \{\s*\\\s*if \(HV_SDZ_MMU_ON\(\)\)\s*\\\s*"
                  r"hv_apple_audio_guard_poll\(\);", m.group(1))
 # Flag off: every macro is empty, or exactly the original statement (byte identity).
 assert m.group(2).strip().splitlines() == [
     "#define HV_SDZ_QUIESCE(reason, detail) do { } while (0)",
     "#define HV_SDZ_POLL() do { } while (0)",
     '#define HV_SDZ_WAIT_RELAX() sysop("dmb sy")',
+    "#define HV_SDZ_SPIN_WAIT(lock, me) 0",
     "#define HV_SDZ_FATAL_QUIESCE(guard, detail) do { } while (0)",
     "#define HV_SDZ_EVENT_STREAM_ON() do { } while (0)",
     "#define HV_SDZ_ONLINE_SELF_UP() do { } while (0)",
@@ -222,15 +223,15 @@ for fn in ("hv_exc_sync", "hv_exc_irq", "hv_exc_fiq", "hv_exc_serr"):
 # loop that polls and then sleeps in wfe with the monitor armed by ldxr right before it; flag off
 # keeps the original ldaxr/wfe asm.  So the big lock and every other lock (console, device, PSCI,
 # vGIC, ...) poll by construction, and `spin_lock(&bhl)` needs no special form.
-utils = sources["src/utils.c"]
 sl = body_of("src/utils.c", "spin_lock")
-fl_on = sl[sl.index("#ifdef HV_APPLE_AUDIO_SDZ_RELEASE"):sl.index("#else")]
-fl_off = sl[sl.index("#else"):sl.index("#endif", sl.index("#else"))]
-assert "HV_SDZ_POLL();" in fl_on and "__atomic_compare_exchange_n(&lock->lock" in fl_on
-poll_at = fl_on.index("HV_SDZ_POLL();")
-asm_on = fl_on[poll_at:]
+assert "if (HV_SDZ_SPIN_WAIT(lock, me)) { lock->count++; return; }" in sl
+assert sl.index("HV_SDZ_SPIN_WAIT(lock, me)") < sl.index('__asm__ volatile("1:')
+sw = on[on.index("static inline bool hv_sdz_spin_wait(spinlock_t *lock, s64 me)"):]
+sw = sw[:sw.index("\n}\n")]
+assert "__atomic_compare_exchange_n(&lock->lock" in sw and "return true;" in sw
+asm_on = sw[sw.index("HV_SDZ_POLL();"):]
 assert re.search(r'"ldxr\\t%0, %1\\n"\s*"\\tcmn\\t%0, 1\\n"\s*"\\tb\.eq\\t1f\\n"\s*"\\twfe\\n"', asm_on), asm_on
-assert "ldaxr" in fl_off and "wfe" in fl_off and "HV_SDZ" not in fl_off
+assert "#define HV_SDZ_SPIN_WAIT(lock, me) hv_sdz_spin_wait((lock), (me))" in on
 assert "HV_BHL_LOCK" not in "".join(sources.values()) + headers
 # CPU waits: the proxy wait loops and smp_call4 / smp_wait poll.
 for fn in ("hv_exc_proxy", "hv_maybe_switch_cpu"):
@@ -282,7 +283,8 @@ for p, c in sources.items():
 WAITS = {
     ("src/hv.c", "hv_quarantine_park"): "terminal park, quiesced first (Q2)",
     ("src/utils.c", "cpu_sleep"): "callers: CPU_OFF (TICK_CPU_OFF) and P_SLEEP (proxy session)",
-    ("src/utils.c", "spin_lock"): "lock wait: polls first, woken by release or the event stream",
+    ("src/utils.c", "spin_lock"): "flag-off lock wait (original asm)",
+    ("src/hv_sdz_quiesce.h", None): "hv_sdz_spin_wait: flag-on lock wait, polls first, woken by release or the event stream",
     ("src/hv_exc.c", "hv_exc_sync"): "guest WFI trap: EL2 wfi, woken by the EL2 timer (S4)",
     ("src/hv_psci.c", "hv_psci_start_cpu_suspend"): "PSCI CPU_SUSPEND standby, timer-woken (S4)",
     ("src/hv_psci.c", "hv_psci_suspend_cpu"): "PSCI CPU_SUSPEND standby wfi, timer-woken (S4)",
@@ -303,7 +305,7 @@ for p in tracked("src/*.S"):
     code = strip_comments((ROOT / p).read_text())
     for mm in re.finditer(r"^\s*wf[ei]\b", code, re.M):
         seen_waits.add((p, "asm"))
-assert {("src/hv.c", "hv_quarantine_park"), ("src/utils.c", "spin_lock")} <= seen_waits, seen_waits
+assert {("src/hv.c", "hv_quarantine_park"), ("src/utils.c", "spin_lock"), ("src/hv_sdz_quiesce.h", None)} <= seen_waits, seen_waits
 ASM_WAITS = {("src/start.S", "asm"), ("src/utils_asm.S", "asm"), ("src/gxf_asm.S", "asm"), ("src/hv_asm.S", "asm")}
 assert {w for w in seen_waits if w[1] == "asm"} <= ASM_WAITS, seen_waits
 

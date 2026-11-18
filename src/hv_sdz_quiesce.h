@@ -39,22 +39,24 @@
 #ifdef HV_APPLE_AUDIO_SDZ_RELEASE
 #include "types.h"
 #include "smp.h"
-#include "memory.h"
-#include "cpu_regs.h"
+#include "utils.h"
+#include "arm_cpu_regs.h"
 #include "hv_apple_audio_guard.h"
 #include "hv_sdz_online.h"
 extern int hv_pinned_cpu;
+/* mmu_active() without memory.h (its PTE macros collide with hv_vm.c's own). */
+#define HV_SDZ_MMU_ON() ((mrs(SCTLR_EL1) & SCTLR_M) != 0)
 extern u64 hv_sdz_online_mask;
 extern u8 hv_sdz_fatal_busy[];
 u32 hv_online_cpu_count(void);
 #define HV_SDZ_QUIESCE(reason, detail)                                                             \
     do {                                                                                           \
-        if (mmu_active())                                                                          \
+        if (HV_SDZ_MMU_ON())                                                                       \
             hv_apple_audio_guard_quiesce((u32)(reason), (u32)(detail));                            \
     } while (0)
 #define HV_SDZ_POLL()                                                                              \
     do {                                                                                           \
-        if (mmu_active())                                                                          \
+        if (HV_SDZ_MMU_ON())                                                                       \
             hv_apple_audio_guard_poll();                                                           \
     } while (0)
 #define HV_SDZ_WAIT_RELAX()                                                                        \
@@ -62,6 +64,35 @@ u32 hv_online_cpu_count(void);
         sysop("dmb sy");                                                                           \
         HV_SDZ_POLL();                                                                             \
     } while (0)
+/*
+ * D-SDZ-2 (round-2 items 3c/4): every spin_lock wait polls the speaker guard's lease, so a CPU
+ * waiting behind a stuck holder of any lock (the big lock, console, device, PSCI, vGIC ...) still
+ * ends an expired grant.  The waiter sleeps in wfe: ldxr arms the monitor right before it (nothing
+ * in between), so the holder's release store wakes it, and the EL2 event stream
+ * (HV_SDZ_EVENT_STREAM_ON, 1.46 kHz) bounds the sleep.  The loop writes no shared line: a CAS only
+ * when the lock reads free.  Returns true with the lock taken (spin_lock then counts it).
+ */
+static inline bool hv_sdz_spin_wait(spinlock_t *lock, s64 me)
+{
+    s64 tmp;
+    for (;;) {
+        s64 expected = -1;
+        if (__atomic_load_n(&lock->lock, __ATOMIC_RELAXED) == -1 &&
+            __atomic_compare_exchange_n(&lock->lock, &expected, me, false, __ATOMIC_ACQUIRE,
+                                        __ATOMIC_RELAXED))
+            return true;
+        HV_SDZ_POLL();
+        __asm__ volatile("ldxr\t%0, %1\n"
+                         "\tcmn\t%0, 1\n"
+                         "\tb.eq\t1f\n"
+                         "\twfe\n"
+                         "1:"
+                         : "=&r"(tmp)
+                         : "Q"(lock->lock)
+                         : "cc", "memory");
+    }
+}
+#define HV_SDZ_SPIN_WAIT(lock, me) hv_sdz_spin_wait((lock), (me))
 /* EL2 fatal: only unguarded exceptions; a fault inside the quiesce itself (the pin access) re-enters
  * the handler with the flag set and goes straight on to the report and reboot. */
 #define HV_SDZ_FATAL_QUIESCE(guard, detail)                                                        \
@@ -89,6 +120,7 @@ u32 hv_online_cpu_count(void);
 #define HV_SDZ_QUIESCE(reason, detail) do { } while (0)
 #define HV_SDZ_POLL() do { } while (0)
 #define HV_SDZ_WAIT_RELAX() sysop("dmb sy")
+#define HV_SDZ_SPIN_WAIT(lock, me) 0
 #define HV_SDZ_FATAL_QUIESCE(guard, detail) do { } while (0)
 #define HV_SDZ_EVENT_STREAM_ON() do { } while (0)
 #define HV_SDZ_ONLINE_SELF_UP() do { } while (0)

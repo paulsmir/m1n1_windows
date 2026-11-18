@@ -165,33 +165,7 @@ void spin_lock(spinlock_t *lock)
         lock->count++;
         return;
     }
-
-#ifdef HV_APPLE_AUDIO_SDZ_RELEASE
-    /*
-     * D-SDZ-2 (round-2 items 3c/4): every lock wait polls the speaker guard's lease, so a CPU
-     * waiting behind a stuck holder of any lock (the big lock, console, device, PSCI, vGIC ...)
-     * still ends an expired grant.  The waiter sleeps in wfe: ldxr arms the monitor right before
-     * it (nothing in between), so the holder's release store wakes it, and the EL2 event stream
-     * (HV_SDZ_EVENT_STREAM_ON, 1.46 kHz) bounds the sleep.  The loop itself writes no shared line:
-     * a CAS only when the lock reads free.
-     */
-    for (;;) {
-        s64 expected = -1;
-        if (__atomic_load_n(&lock->lock, __ATOMIC_RELAXED) == -1 &&
-            __atomic_compare_exchange_n(&lock->lock, &expected, me, false, __ATOMIC_ACQUIRE,
-                                        __ATOMIC_RELAXED))
-            break;
-        HV_SDZ_POLL();
-        __asm__ volatile("ldxr\t%0, %1\n"
-                         "\tcmn\t%0, 1\n"
-                         "\tb.eq\t1f\n"
-                         "\twfe\n"
-                         "1:"
-                         : "=&r"(tmp)
-                         : "Q"(lock->lock)
-                         : "cc", "memory");
-    }
-#else
+    if (HV_SDZ_SPIN_WAIT(lock, me)) { lock->count++; return; } /* D-SDZ-2: polling wait (flag on) */
     __asm__ volatile("1:\n"
                      "mov\t%0, -1\n"
                      "2:\n"
@@ -209,7 +183,6 @@ void spin_lock(spinlock_t *lock)
                      : "=&r"(tmp), "+m"(lock->lock)
                      : "r"(me)
                      : "cc", "memory");
-#endif
 
     assert(__atomic_load_n(&lock->lock, __ATOMIC_RELAXED) == me);
     lock->count++;
