@@ -175,7 +175,7 @@ u64 hv_apgpio_filter_probe(u32 pin, u32 value)
     u32 writes1 = counts.pin_writes[pin];
     printf("HV: APGPIO probe mode=%s pin %u off 0x%lx value 0x%x stage2=%s action=%s refused %u->%u "
            "pin writes %u->%u word 0x%08x->0x%08x%s\n",
-           APGPIO_MODE_NAME, pin, addr - HV_APPLE_INPUT_AP_GPIO_BASE, value, kinds[kind], acts[act],
+           APGPIO_MODE_NAME, pin, (u64)(addr - HV_APPLE_INPUT_AP_GPIO_BASE), value, kinds[kind], acts[act],
            refused0, refused1, writes0, writes1, word0, word1, word0 == word1 ? " (unchanged)" : " (CHANGED)");
     return (u64)act | ((u64)kind << 8) | ((u64)((refused1 - refused0) & 0xff) << 16) |
            ((u64)((writes1 - writes0) & 0xff) << 24);
