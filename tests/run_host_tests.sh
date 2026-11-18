@@ -143,6 +143,8 @@ hv_sdz_quiesce_contract_test
 hv_sdz_online_test
 build_cfg_parse_time_contract_test
 hv_apple_audio_amp_bus_contract_test
+hv_apple_audio_noamp_test
+hv_apple_audio_flag_off_identity_test
 "
 
 if [ "$#" -eq 0 ]; then
@@ -204,6 +206,11 @@ for name in "$@"; do
     if [ "$name" = hv_sdz_quiesce_contract_test ]; then
         echo "  PYTEST  $name"
         python3 tests/hv_sdz_quiesce_contract_test.py
+        continue
+    fi
+    if [ "$name" = hv_apple_audio_flag_off_identity_test ]; then
+        echo "  PYTEST  $name"
+        python3 tests/hv_apple_audio_flag_off_identity_test.py
         continue
     fi
     if [ "$name" = hv_apple_audio_amp_bus_contract_test ]; then
@@ -304,7 +311,8 @@ for name in "$@"; do
             sources="$sources src/hv_irq_routes.c src/hv_camera_isp.c"
             ;;
         hv_apple_audio_test)
-            definitions="-DHV_APPLE_AUDIO_HOST_TEST -DHV_IRQ_ROUTES_HOST_TEST"
+            # the amp-bus code exists only in the APPLE_AUDIO_AMP_BUS build (P1 round-2 review)
+            definitions="-DHV_APPLE_AUDIO_HOST_TEST -DHV_IRQ_ROUTES_HOST_TEST -DHV_APPLE_AUDIO_AMP_BUS"
             sources="$sources src/hv_apple_audio.c src/hv_stage2_state.c"
             ;;
         hv_apple_audio_guard_test)
@@ -322,6 +330,10 @@ for name in "$@"; do
         hv_apple_audio_guard_stress_test)
             definitions="-DHV_APPLE_AUDIO_GUARD_HOST_TEST -DHV_APPLE_AUDIO_SDZ_RAISE=1 -DHV_SDZG_TEST_POINTS -pthread"
             sources="$sources src/hv_apple_audio_guard.c"
+            ;;
+        hv_apple_audio_noamp_test)
+            definitions="-DHV_APPLE_AUDIO_HOST_TEST"
+            sources="$sources src/hv_apple_audio.c"
             ;;
         apcie_ecam_policy_test)
             definitions="-DAPCIE_ECAM_POLICY_HOST_TEST"
