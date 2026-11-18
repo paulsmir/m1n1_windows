@@ -12,6 +12,11 @@
  * (EXP2668: 61 + 6 stage-2 operations refused checkpoint 2 of a 64-slot record).
  *
  * A new owner adds one *_MAX line, one flag-conditional line, and a term in both sums.
+ * Every future owner (USB_TYPEC_PORT, a DART window, a speaker or camera variant, ...) must add
+ * its rows here before it maps or routes anything: tests/hv_launch_budget_contract_test.py pins
+ * every hv_map* and hv_irq_route_register call site per file and fails until the new site has
+ * a budget.  The base (59) is measured, not derivable at build time; the bench gate compares
+ * checkpoint 2's mapping_count against HV_STAGE2_BUDGET_THIS_BUILD (m1n1-standing-profile.md).
  */
 
 #include "hv_irq_routes.h"

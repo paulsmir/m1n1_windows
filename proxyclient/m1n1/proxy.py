@@ -1200,6 +1200,9 @@ class M1N1Proxy(Reloadable):
     def hv_launch_record_size(self):
         # Contract v2: ask m1n1 for its record size once (size 0 captures nothing). Images built
         # before v2 answer 0 and capture the v1 record (launch_record.py); any other answer raises.
+        # The answer is cached on this proxy object: one proxy talks to one m1n1 image (run_uefi
+        # creates a new proxy per launch).  A tool that reuses one proxy across images gets a
+        # record of the other size, which check_record refuses with a message saying so.
         from .launch_record import record_size_from_probe
         size = getattr(self, "_launch_record_size", None)
         if size is None:

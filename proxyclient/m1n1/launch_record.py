@@ -36,14 +36,16 @@ def check_record(payload, size):
     size belongs to."""
     if payload is None or len(payload) != size:
         raise LaunchRecordError(
-            f"launch contract: record of {None if payload is None else len(payload)} bytes, expected {size}")
+            f"launch contract: record of {None if payload is None else len(payload)} bytes, expected "
+            f"{size} (the size probed for this proxy object; one proxy per m1n1 image)")
     magic, version, header_size, payload_size = _HEADER.unpack_from(payload)[:4]
     if magic != _MAGIC:
         raise LaunchRecordError("launch contract: bad record magic")
     if RECORD_SIZES[size] != version:
         raise LaunchRecordError(
             f"launch contract: header version {version} disagrees with record size {size} "
-            f"(v{RECORD_SIZES[size]})")
+            f"(v{RECORD_SIZES[size]}); the record size is probed once per proxy object - if this "
+            f"proxy was reused for another m1n1 image, create a new proxy for each image")
     if header_size != _HEADER.size or payload_size != size - header_size:
         raise LaunchRecordError("launch contract: record header length fields do not match its size")
     return payload

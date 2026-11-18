@@ -43,12 +43,27 @@ bad_len = bytearray(record(5784, 2))
 struct.pack_into("<I", bad_len, 8, 1000)
 assert raises(lr.check_record, bytes(bad_len), 5784)
 
+# L2: a proxy reused across images is named in the refusal
+try:
+    lr.check_record(record(5784, 2), 3480)
+except lr.LaunchRecordError as error:
+    assert "one proxy per m1n1 image" in str(error)
+else:
+    raise AssertionError("size mismatch accepted")
+try:
+    lr.check_record(record(5784, 1), 5784)
+except lr.LaunchRecordError as error:
+    assert "create a new proxy for each image" in str(error)
+else:
+    raise AssertionError("version mismatch accepted")
+
 # proxy.py: no fixed size; probe once; every capture checked
 proxy = (ROOT / "proxyclient/m1n1/proxy.py").read_text()
 cap = proxy[proxy.index("    def hv_launch_record_size(self):"):proxy.index("    def hv_trace_irq(")]
 assert "3480" not in cap and "size = 3480" not in proxy
 assert "self.request(self.P_HV_LAUNCH_CAPTURE, 0, 0, 0, 0)" in cap
 assert "record_size_from_probe(" in cap and "check_record(" in cap
+assert "cached on this proxy object" in cap
 
 # C dispatch: size 0 answers sizeof and returns before any capture
 c = (ROOT / "src/proxy.c").read_text()
