@@ -52,4 +52,16 @@ m = hvpy[hvpy.index("    def map_apgpio_filter(self):"):hvpy.index("    def map_
 assert m.index('TraceMode.RESERVED') < m.index("self.p.hv_apgpio_filter(")
 assert 'raise RuntimeError("m1n1 refused the AP GPIO filter' in m
 assert 'if os.environ.get("WOM1_APGPIO_FILTER", "0") == "1":\n            self.map_apgpio_filter()' in hvpy
+# D5: grant fact for the speaker SDZ guard: "filter installed in deny mode".  True only in a deny
+# build after a successful install; false in count mode and when the filter is not linked.
+ga = glue[glue.index("bool hv_apgpio_filter_deny_active(void)"):]
+ga = ga[:ga.index("\n}\n")]
+assert re.search(r"#ifdef HV_APGPIO_FILTER_DENY\s+return __atomic_load_n\(&installed, __ATOMIC_ACQUIRE\);\s+"
+                 r"#else\s+return false;\s+#endif", ga), ga
+assert "installed = r == 0;" not in glue or "__atomic_store_n(&installed, r == 0, __ATOMIC_RELEASE);" in glue
+fl = hv_h[hv_h.index("#ifdef HV_APGPIO_FILTER\n"):]
+fl = fl[:fl.index("#endif")]
+on_, off_ = fl.split("#else")
+assert "bool hv_apgpio_filter_deny_active(void);" in on_
+assert "static inline bool hv_apgpio_filter_deny_active(void)\n{\n    return false;\n}" in off_
 print("hv_apgpio_filter_contract_test: PASS")

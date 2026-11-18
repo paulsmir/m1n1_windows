@@ -87,10 +87,21 @@ bool hv_apgpio_filter_install(u64 base, u64 size, u32 pin_count)
         return false;
     }
     int r = hv_map_hook(base, apgpio_hook, size);
-    installed = r == 0;
+    __atomic_store_n(&installed, r == 0, __ATOMIC_RELEASE);
     printf("HV: APGPIO filter installed mode=%s base 0x%lx size 0x%lx pins %u guest pin %u "
            "(map_hook=%d)\n", APGPIO_MODE_NAME, base, size, pin_count, filter.cfg.guest_pin, r);
     return installed;
+}
+
+/* D5 (guard review): grant fact for the speaker SDZ guard - the filter is installed and this is a
+ * deny build, so the guest cannot reach the SDZ pin's config word.  Any CPU, any context. */
+bool hv_apgpio_filter_deny_active(void)
+{
+#ifdef HV_APGPIO_FILTER_DENY
+    return __atomic_load_n(&installed, __ATOMIC_ACQUIRE);
+#else
+    return false;
+#endif
 }
 
 u64 hv_apgpio_filter_stats(void)
