@@ -105,8 +105,13 @@ pv = glue[glue.index("u64 hv_apgpio_filter_probe(u32 pin, u32 value)"):]
 pv = pv[:pv.index("\n}\n")]
 assert "hv_apgpio_probe_plan(&filter.cfg, pin, value, inst, deny, kind == HV_S2HR_HOOK)" in pv
 assert "hv_stage2_word_kind(addr, apgpio_hook)" in pv
-assert re.search(r"if \(act == HV_APGPIO_PROBE_CALL_HOOK\) \{\s*u64 v = value;\s*apgpio_hook\(NULL, addr, &v, true, 2\);\s*\}", pv)
-assert pv.count("apgpio_hook(") == 1  # the one call above (the word-kind check passes it by name)
+assert re.search(r"if \(act == HV_APGPIO_PROBE_CALL_HOOK\) \{\s*u64 v = value;\s*APGPIO_PROBE_HOOK\(addr, &v\);\s*\}", pv)
+assert "apgpio_hook(" not in pv  # the call exists only through the deny-only macro
+mode = glue[glue.index("#ifdef HV_APGPIO_FILTER_DENY\n#define APGPIO_MODE_NAME"):]
+mode = mode[:mode.index("#endif")]
+deny_, count_ = mode.split("#else")
+assert "#define APGPIO_PROBE_HOOK(addr, val) apgpio_hook(NULL, (addr), (val), true, 2)" in deny_
+assert "#define APGPIO_PROBE_HOOK(addr, val) ((void)(addr), (void)(val))" in count_
 assert "write32(" not in pv and "hv_pa_rw(" not in pv and "hv_pa_write(" not in pv
 assert "__atomic_load_n(&bhl.lock, __ATOMIC_RELAXED) == (s64)smp_id()" in pv
 pc = proxy_c[proxy_c.index("#ifdef HV_APGPIO_FILTER"):]

@@ -35,8 +35,12 @@ static u64 last_reported_total;
 
 #ifdef HV_APGPIO_FILTER_DENY
 #define APGPIO_MODE_NAME "deny"
+/* The probe verb's call into the hook exists only in a deny build (review, defence in depth: in a
+ * count-only build the hook's forward path would otherwise be compiled into the probe). */
+#define APGPIO_PROBE_HOOK(addr, val) apgpio_hook(NULL, (addr), (val), true, 2)
 #else
 #define APGPIO_MODE_NAME "count"
+#define APGPIO_PROBE_HOOK(addr, val) ((void)(addr), (void)(val))
 #endif
 
 static u64 total_accesses(void)
@@ -167,7 +171,7 @@ u64 hv_apgpio_filter_probe(u32 pin, u32 value)
     u32 word0 = read32(addr);
     if (act == HV_APGPIO_PROBE_CALL_HOOK) {
         u64 v = value;
-        apgpio_hook(NULL, addr, &v, true, 2);
+        APGPIO_PROBE_HOOK(addr, &v);
     }
     u32 word1 = read32(addr);
     for (u32 r = 0; r < HV_APGPIO_REFUSAL_COUNT; r++)
