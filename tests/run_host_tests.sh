@@ -117,6 +117,7 @@ hv_apple_audio_test
 hv_apple_audio_wdt_contract_test
 hv_apple_audio_reset_hook_contract_test
 hv_apple_audio_guard_test
+hv_apple_audio_guard_page_test
 hv_apple_audio_guard_contract_test
 "
 
@@ -225,8 +226,12 @@ for name in "$@"; do
             sources="$sources src/hv_apple_audio.c src/hv_stage2_state.c"
             ;;
         hv_apple_audio_guard_test)
-            definitions="-DHV_APPLE_AUDIO_GUARD_HOST_TEST -DHV_APGPIO_FILTER_HOST_TEST"
+            definitions="-DHV_APPLE_AUDIO_GUARD_HOST_TEST -DHV_APGPIO_FILTER_HOST_TEST -DHV_APPLE_AUDIO_SDZ_RAISE=1"
             sources="$sources src/hv_apple_audio_guard.c src/hv_apgpio_filter.c"
+            ;;
+        hv_apple_audio_guard_page_test)
+            definitions="-DHV_APPLE_AUDIO_GUARD_HOST_TEST"
+            sources="$sources src/hv_apple_audio_guard.c"
             ;;
         apcie_ecam_policy_test)
             definitions="-DAPCIE_ECAM_POLICY_HOST_TEST"
