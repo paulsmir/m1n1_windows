@@ -61,7 +61,8 @@ for path, blob in REF_BLOBS.items():
     got = git("rev-parse", "--short=8", f"{REF}:{path}").decode().strip()
     assert got == blob, (path, got, blob)
 
-AMP_WORDS = re.compile(r"amp_bus|AMP_BUS|AMP_I2C|amp_i2c|amp_addr|decode_i2c_addr|i2c1")
+# (the SDZ node path "/arm-io/i2c1/audio-tas5770L-spkr-l" is pre-P1 and stays; the bus path does not)
+AMP_WORDS = re.compile(r'amp_bus|AMP_BUS|AMP_I2C|amp_i2c|amp_addr|decode_i2c_addr|"/arm-io/i2c1"')
 PROFILES = [((), False), (("HV_APPLE_AUDIO_SDZ_GUARD",), False), (("HV_APPLE_AUDIO_PLATFORM",), False),
             ((), True), (("HV_APPLE_AUDIO_PLATFORM",), True)]
 

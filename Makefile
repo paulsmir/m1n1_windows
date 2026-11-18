@@ -229,6 +229,9 @@ ifneq ($(APPLE_AUDIO_PLATFORM),1)
 $(error APPLE_AUDIO_AMP_BUS=1 requires APPLE_AUDIO_PLATFORM=1)
 endif
 CFG += HV_APPLE_AUDIO_AMP_BUS
+# hv_apple_audio.h changes its structs with the flag, and its includers see build_cfg.h only after
+# it: define it on the command line too (empty, identical to the build_cfg.h line).
+CFLAGS += -DHV_APPLE_AUDIO_AMP_BUS=
 endif
 ifeq ($(HV_CAMERA_ISP),1)
 CFLAGS += -DHV_CAMERA_ISP=1

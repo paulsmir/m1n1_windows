@@ -23,7 +23,10 @@ m = re.search(r"ifeq \(\$\(APPLE_AUDIO_AMP_BUS\),1\)\n"
               r"((?:[^\n]*\n)*?)endif\n", mk)
 assert m, "APPLE_AUDIO_AMP_BUS block with the PLATFORM requirement"
 block = m.group(1)
-assert block == "CFG += HV_APPLE_AUDIO_AMP_BUS\n", block  # nothing else: no object, no CFLAGS
+# CFG (build_cfg.h, rebuild on change) and the same empty define on the command line: the
+# header's structs depend on the flag and hv_apple_audio.c / hv.c include build_cfg.h after it
+# (round-2 build: without it the flagged image did not compile).  No object of its own.
+assert re.fullmatch(r"CFG \+= HV_APPLE_AUDIO_AMP_BUS\n(?:#[^\n]*\n)*CFLAGS \+= -DHV_APPLE_AUDIO_AMP_BUS=\n", block), block
 
 # Flags: only the build flag sets the plan flag.
 assert re.search(r"#define HV_AUDIO_FLAG_AMP_BUS 0x4u", hdr)
