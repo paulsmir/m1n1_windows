@@ -82,7 +82,6 @@ void hv_vuart_poll(void);
 bool hv_map_vuart(u64 base, int irq, iodev_id_t iodev);
 bool pl011_reg(u64 off, u64 *val, bool write);
 bool pl011_kd_live(void);
-u32 pl011_tx_drops(void); /* guest KD bytes dropped while the host did not drain the vUART */
 bool hv_pci_init(u64 ecam, u64 bar_window, int irq);
 int hv_pci_intx_irq(void);
 u64 hv_pci_bar_window(void);

@@ -32,16 +32,6 @@ static const u8 pl011_id[8] = {0x11, 0x10, 0x14, 0x00, 0x0d, 0xf0, 0x05, 0xb1};
 // take host input (UEFI Shell typing); afterwards the channel belongs to the debugger alone.
 static bool kd_live = false;
 
-// Guest KD output when the host does not drain the vUART: one bounded wait, then drops (counted).
-#define PL011_TX_WAIT_US 1000
-static bool pl011_tx_stalled;
-static u32 pl011_tx_dropped;
-
-u32 pl011_tx_drops(void)
-{
-    return pl011_tx_dropped;
-}
-
 bool pl011_kd_live(void)
 {
     return kd_live;
@@ -57,19 +47,9 @@ bool pl011_reg(u64 off, u64 *val, bool write)
 
     if (write) {
         if (off == PL011_DR) {
-            // Never wait on the host under the big lock (round-2 review 3a): try-write; with no
-            // room, wait at most PL011_TX_WAIT_US once, then drop until the host drains again.
             u8 b = *val;
-            const struct iodev_iovec iov = {.data = &b, .length = 1};
-            bool ok = iodev_try_writev(IODEV_USB_VUART, &iov, 1, 1);
-            if (!ok && !pl011_tx_stalled) {
-                u64 deadline = timeout_calculate(PL011_TX_WAIT_US);
-                while (!(ok = iodev_try_writev(IODEV_USB_VUART, &iov, 1, 1)) && !timeout_expired(deadline))
-                    HV_SDZ_POLL();
-            }
-            pl011_tx_stalled = !ok;
-            if (!ok)
-                pl011_tx_dropped++;
+            if (iodev_can_write(IODEV_USB_VUART))
+                iodev_write(IODEV_USB_VUART, &b, 1);
         }
         // Baud/line-control/interrupt registers: accepted, no effect.
         return true;
