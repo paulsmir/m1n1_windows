@@ -64,25 +64,28 @@ assert guard[hook:hook + 80].startswith("hv_map_hook(HV_SDZG_IPA, guard_mmio, HV
 glue = guard.index("#ifndef HV_APPLE_AUDIO_GUARD_HOST_TEST\n", guard.index("hv_sdzg_cadence_ok"))
 assert glue < hook
 
-# (c) the only SDZ raise.
-raises = [m.start() for m in re.finditer(r"hv_apple_audio_gpio_out\([^;]*\btrue\)", guard)]
-assert len(raises) == 1, raises
-raise_fn = guard[guard.index("static void sdz_raise_locked(void)"):]
-raise_fn = raise_fn[:raise_fn.index("\n}\n")]
-assert guard.index("static void sdz_raise_locked(void)") < raises[0] < guard.index("static void sdz_raise_locked(void)") + len(raise_fn)
-# The latch is checked before the write and re-checked after it, behind a full barrier.
-w = raise_fn.index("hv_apple_audio_gpio_out(")
-pre = raise_fn[:w]
-post = raise_fn[w:]
-assert "psci_latch" in pre
-dsb = post.index('sysop("dsb sy");')
-assert "psci_latch" in post[dsb:]
-assert "sdz_lower_locked();" in post[dsb:]
-# sdz_raise_locked is reached only from apply() on HV_SDZG_EFFECT_RAISE.
-assert len(re.findall(r"sdz_raise_locked\(", guard)) == 2  # definition + one call
-apply_fn = guard[guard.index("static void apply_locked(enum hv_sdzg_effect effect)"):]
-apply_fn = apply_fn[:apply_fn.index("\n}\n")]
-assert re.search(r"if \(effect == HV_SDZG_EFFECT_RAISE\)\s*sdz_raise_locked\(\);", apply_fn)
+# (c) the only SDZ raise: the runtime's apply, through the pin op with high = true.
+def body(text, signature):
+    start = text.index(signature)
+    return text[start:text.index("\n}\n", start)]
+
+
+assert len(re.findall(r"rt->ops->write\(rt->ops->ctx, true\)", guard)) == 1
+apply_fn = body(guard, "void hv_sdzg_rt_apply(struct hv_sdzg_rt *rt, enum hv_sdzg_effect effect)")
+w = apply_fn.index("rt->ops->write(rt->ops->ctx, true)")
+assert re.search(r"if \(effect == HV_SDZG_EFFECT_RAISE\)", apply_fn[:w])
+# A quiesce seen before the write prevents it; one that lands during it undoes it: after the write
+# a full fence, the quiesce sequence re-read, and SDZ written low again.
+assert "section_seq" in apply_fn[:w]
+post = apply_fn[w:]
+fence = post.index("__atomic_thread_fence(__ATOMIC_SEQ_CST);")
+assert "section_seq" in post[fence:] and "rt->ops->write(rt->ops->ctx, false)" in post[fence:]
+# The EL2 pin op: one read-modify-write of the SDZ word at the requested level, completed by dsb.
+pin = body(guard, "static void sdz_pin_write(void *ctx, bool high)")
+assert "write32(sdz_word, hv_apple_audio_gpio_out(read32(sdz_word), high));" in pin
+assert pin.index("write32(") < pin.index('sysop("dsb sy");')
+assert guard.count("hv_apple_audio_gpio_out(") == 1 and guard.count("write32(") == 1
+assert len(re.findall(r"\bsdz_pin_write\b", guard)) == 2  # definition + the ops table
 # The state machine returns RAISE in one place: a granted RELEASE.
 assert len(re.findall(r"return HV_SDZG_EFFECT_RAISE;", guard)) == 1
 grant = guard[guard.rindex("\n", 0, guard.index("return HV_SDZG_EFFECT_RAISE;")) - 600:
@@ -108,10 +111,27 @@ hook_fn = hook_fn[:hook_fn.index("\n}\n")]
 latch = hook_fn.index("hv_apple_audio_guard_psci_latch();")
 assert latch < hook_fn.index("gpio_out(sdz_gpio_base, HV_APPLE_AUDIO_SPEAKER_SDZ_AP_GPIO, false);")
 assert ifdef_region(hook_fn, latch, "HV_APPLE_AUDIO_SDZ_RELEASE")
-latch_fn = guard[guard.index("void hv_apple_audio_guard_psci_latch(void)"):]
-latch_fn = latch_fn[:latch_fn.index("\n}\n")]
-assert "__ATOMIC_SEQ_CST" in latch_fn and 'sysop("dsb sy");' in latch_fn
-assert "spin_" not in latch_fn  # never waits on the guard lock on the reset path
+latch_fn = body(guard, "void hv_apple_audio_guard_psci_latch(void)")
+assert "hv_apple_audio_guard_quiesce(HV_SDZG_QUIESCE_PSCI, 0);" in latch_fn
+
+# (d') D-SDZ-1 quiesce entry point: exported with this exact signature, never waits.
+assert "void hv_apple_audio_guard_quiesce(u32 reason, u32 detail);" in header
+entry = body(guard, "void hv_apple_audio_guard_quiesce(u32 reason, u32 detail)")
+assert "hv_sdzg_rt_quiesce(&rt, " in entry and "spin_" not in entry
+quiesce = body(guard, "void hv_sdzg_rt_quiesce(struct hv_sdzg_rt *rt, u32 cpu, u32 reason, u32 detail)")
+assert "spin_" not in quiesce and "while" not in quiesce and "for (" not in quiesce
+# published before the pin write; the pin write is unconditional and precedes the lock attempt
+seq = quiesce.index("__atomic_add_fetch(&rt->seq, 1, __ATOMIC_SEQ_CST);")
+low = quiesce.index("rt->ops->write(rt->ops->ctx, false);")
+attempt = quiesce.index("hv_sdzg_rt_enter(rt, cpu)")
+assert seq < low < attempt
+# the only condition on the low write is "a pin exists" (not armed: nothing was ever raised)
+assert "if (rt->ops && rt->ops->write)\n        rt->ops->write(rt->ops->ctx, false);" in quiesce
+enter = body(guard, "bool hv_sdzg_rt_enter(struct hv_sdzg_rt *rt, u32 cpu)")
+assert "__atomic_compare_exchange_n(&rt->owner" in enter and "while" not in enter and "spin_" not in enter
+# The EL2 glue uses the runtime's non-recursive lock only (m1n1's spinlock is recursive per CPU,
+# which would let an exception inside a locked section enter it again).
+assert "spin_lock(" not in guard and "spin_try_lock(" not in guard and "DECLARE_SPINLOCK" not in guard
 
 
 # (e) IPA: a free 16 KiB-aligned slot in the synthetic page window, used by no other source.

@@ -59,7 +59,7 @@ static void test_id_and_layout(void)
     id = rd(&g, HV_SDZG_REG_ID, 0);
     CHECK(id == HV_SDZG_ID_VALUE);
     CHECK(memcmp(&id, "SDZG", 4) == 0); /* little-endian guest read of the bytes */
-    CHECK(rd(&g, HV_SDZG_REG_VERSION, 0) == HV_SDZG_LAYOUT_VERSION && HV_SDZG_LAYOUT_VERSION == 1u);
+    CHECK(rd(&g, HV_SDZG_REG_VERSION, 0) == HV_SDZG_LAYOUT_VERSION && HV_SDZG_LAYOUT_VERSION == 2u);
     CHECK(rd(&g, HV_SDZG_REG_LEASE_MS, 0) == 0);
     CHECK(rd(&g, HV_SDZG_REG_CTRL, 0) == 0);
     CHECK(rd(&g, HV_SDZG_REG_STATUS, 0) == 0); /* LOW, no reason, nothing counted */
@@ -338,9 +338,9 @@ static void test_refusals(void)
 
     granted(&g, 100, 0);
     /* Unknown offsets: read 0, write ignored, both counted; state untouched. */
-    CHECK(rd(&g, 0x20, 0) == 0);
+    CHECK(rd(&g, 0x2c, 0) == 0);
     CHECK(rd(&g, 0xffc, 0) == 0);
-    CHECK(wr(&g, 0x20, 1, 0) == HV_SDZG_EFFECT_NONE);
+    CHECK(wr(&g, 0x2c, 1, 0) == HV_SDZG_EFFECT_NONE);
     CHECK(wr(&g, 0x800, 1, 0) == HV_SDZG_EFFECT_NONE);
     CHECK(g.refused[HV_SDZG_REFUSED_OFFSET] == 4);
     /* Outside the page (the hook covers exactly 4 KiB). */
@@ -509,6 +509,360 @@ static void test_no_gpio_path(void)
     }
 }
 
+/*
+ * D-SDZ-1: SDZ may be high only while the guard's tick runs.  Every EL2 path that can stop or
+ * suspend the tick calls the quiesce entry point; it drives SDZ low at once (even when the guard
+ * lock cannot be taken) and revokes the grant.  The runtime layer (hv_sdzg_rt) is the EL2 glue's
+ * locking and pin logic with the pin, the link read and the clock injected.
+ */
+struct fake {
+    struct hv_sdzg_rt *rt;
+    int level;          /* SDZ as last written */
+    unsigned writes;
+    unsigned lows;
+    u64 now;
+    u32 link;
+    int inject_reason;  /* >= 0: a quiesce from CPU 1 lands right after the next high write */
+    unsigned injected;
+};
+
+static void fake_write(void *ctx, bool high)
+{
+    struct fake *f = ctx;
+
+    f->level = high;
+    f->writes++;
+    if (!high)
+        f->lows++;
+    if (high && f->inject_reason >= 0) {
+        int r = f->inject_reason;
+        f->inject_reason = -1;
+        f->injected++;
+        hv_sdzg_rt_quiesce(f->rt, 1, (u32)r, 0);
+    }
+}
+
+static u32 fake_link(void *ctx)
+{
+    return ((struct fake *)ctx)->link;
+}
+
+static u64 fake_now(void *ctx)
+{
+    return ((struct fake *)ctx)->now;
+}
+
+static struct hv_sdzg_pin_ops fake_ops = {fake_write, fake_link, fake_now, NULL};
+
+static void rt_setup(struct hv_sdzg_rt *rt, struct fake *f, const struct hv_sdzg_facts *facts)
+{
+    memset(f, 0, sizeof(*f));
+    f->rt = rt;
+    f->inject_reason = -1;
+    fake_ops.ctx = f;
+    hv_sdzg_rt_init(rt, facts, HZ, &fake_ops);
+}
+
+static u32 rt_rd(struct hv_sdzg_rt *rt, u32 cpu, u64 off)
+{
+    u64 v = 0xdeadbeefull;
+    CHECK(hv_sdzg_rt_access(rt, cpu, false, off, 2, &v));
+    return (u32)v;
+}
+
+static bool rt_wr(struct hv_sdzg_rt *rt, u32 cpu, u64 off, u64 value)
+{
+    return hv_sdzg_rt_access(rt, cpu, true, off, 2, &value);
+}
+
+static void rt_grant(struct hv_sdzg_rt *rt, struct fake *f, u32 lease)
+{
+    CHECK(rt_wr(rt, 0, HV_SDZG_REG_LEASE_MS, lease));
+    CHECK(rt_wr(rt, 0, HV_SDZG_REG_CTRL, HV_SDZG_CTRL_RELEASE));
+    CHECK(f->level == 1 && rt->g.state == HV_SDZG_GRANTED);
+}
+
+static void test_quiesce_reasons(void)
+{
+    static const u32 reasons[] = {
+        HV_SDZG_QUIESCE_PROXY, HV_SDZG_QUIESCE_EL2_FATAL, HV_SDZG_QUIESCE_PANIC, HV_SDZG_QUIESCE_REBOOT,
+        HV_SDZG_QUIESCE_EXIT_GUEST, HV_SDZG_QUIESCE_CHAINLOAD, HV_SDZG_QUIESCE_PSCI,
+    };
+    struct hv_sdzg_rt rt;
+    struct fake f;
+    unsigned i;
+
+    CHECK(HV_SDZG_QUIESCE_OTHER == 0 && HV_SDZG_QUIESCE_COUNT == 8);
+    CHECK(HV_SDZG_REG_LAST_QUIESCE == 0x20 && HV_SDZG_REG_TICK_GAP_MAX_US == 0x24 &&
+          HV_SDZG_REG_TICK_GAPS_LONG == 0x28);
+    CHECK(HV_SDZG_REG_QUIESCE_REVOKES(0) == 0x40 && HV_SDZG_REG_QUIESCE_REVOKES(7) == 0x5c);
+    CHECK(HV_SDZG_REG_QUIESCE_IDLE(0) == 0x60 && HV_SDZG_REG_QUIESCE_IDLE(7) == 0x7c);
+    for (i = 0; i < sizeof(reasons) / sizeof(reasons[0]); i++) {
+        u32 r = reasons[i], detail = HV_SDZG_PROXY_DETAIL(1, 0xa), s, q, k;
+
+        rt_setup(&rt, &f, &all_ok);
+        rt_grant(&rt, &f, 200);
+        f.now = MS(5);
+        hv_sdzg_rt_quiesce(&rt, 0, r, r == HV_SDZG_QUIESCE_PROXY ? detail : 0);
+        CHECK(f.level == 0);
+        s = rt_rd(&rt, 0, HV_SDZG_REG_STATUS);
+        CHECK(HV_SDZG_STATUS_STATE(s) == HV_SDZG_REVOKED);
+        CHECK(HV_SDZG_STATUS_REASON(s) ==
+              (r == HV_SDZG_QUIESCE_PSCI ? HV_SDZG_REASON_RESET : HV_SDZG_REASON_QUIESCE));
+        CHECK(HV_SDZG_STATUS_GENERATION(s) == 1 && rt_rd(&rt, 0, HV_SDZG_REG_GENERATION) == 1);
+        CHECK(rt_rd(&rt, 0, HV_SDZG_REG_REVOKES) == 1);
+        for (k = 0; k < HV_SDZG_QUIESCE_COUNT; k++) {
+            CHECK(rt_rd(&rt, 0, HV_SDZG_REG_QUIESCE_REVOKES(k)) == (k == r));
+            CHECK(rt_rd(&rt, 0, HV_SDZG_REG_QUIESCE_IDLE(k)) == 0);
+        }
+        q = rt_rd(&rt, 0, HV_SDZG_REG_LAST_QUIESCE);
+        CHECK((q & 0xffu) == r && (q >> 16) == 1);
+        if (r == HV_SDZG_QUIESCE_PROXY)
+            CHECK(((q >> 8) & 0xffu) == (detail & 0xffu) && detail == 0xa1u);
+        /* no automatic re-grant: neither RENEW nor RELEASE raises; DROP then RELEASE does
+         * (except after PSCI, which latches until the system resets) */
+        CHECK(rt_wr(&rt, 0, HV_SDZG_REG_CTRL, HV_SDZG_CTRL_RENEW) && f.level == 0);
+        CHECK(rt_wr(&rt, 0, HV_SDZG_REG_CTRL, HV_SDZG_CTRL_RELEASE) && f.level == 0);
+        CHECK(rt.g.state == HV_SDZG_REVOKED);
+        CHECK(rt_wr(&rt, 0, HV_SDZG_REG_CTRL, HV_SDZG_CTRL_DROP) && f.level == 0);
+        CHECK(rt.g.state == HV_SDZG_LOW);
+        CHECK(rt_wr(&rt, 0, HV_SDZG_REG_CTRL, HV_SDZG_CTRL_RELEASE));
+        if (r == HV_SDZG_QUIESCE_PSCI) {
+            CHECK(f.level == 0 && rt.g.state == HV_SDZG_DENIED && rt.g.reason == HV_SDZG_REASON_RESET);
+        } else {
+            CHECK(f.level == 1 && rt.g.state == HV_SDZG_GRANTED);
+            CHECK(rt_rd(&rt, 0, HV_SDZG_REG_GENERATION) == 2);
+        }
+    }
+
+    /* An unknown reason still drives SDZ low; it is counted as OTHER. */
+    rt_setup(&rt, &f, &all_ok);
+    rt_grant(&rt, &f, 200);
+    hv_sdzg_rt_quiesce(&rt, 0, 99, 0);
+    CHECK(f.level == 0 && rt.g.state == HV_SDZG_REVOKED);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_QUIESCE_REVOKES(HV_SDZG_QUIESCE_OTHER)) == 1);
+}
+
+static void test_quiesce_idempotent_and_idle(void)
+{
+    struct hv_sdzg_rt rt;
+    struct fake f;
+    unsigned w;
+
+    /* Repeated quiesce: SDZ low every time, one revoke, later ones count as "not granted". */
+    rt_setup(&rt, &f, &all_ok);
+    rt_grant(&rt, &f, 200);
+    hv_sdzg_rt_quiesce(&rt, 0, HV_SDZG_QUIESCE_PROXY, 0);
+    w = f.lows;
+    hv_sdzg_rt_quiesce(&rt, 0, HV_SDZG_QUIESCE_PROXY, 0);
+    hv_sdzg_rt_quiesce(&rt, 2, HV_SDZG_QUIESCE_PROXY, 0);
+    CHECK(f.level == 0 && f.lows >= w + 2);
+    CHECK(rt.g.state == HV_SDZG_REVOKED && rt.g.revokes == 1);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_QUIESCE_REVOKES(HV_SDZG_QUIESCE_PROXY)) == 1);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_QUIESCE_IDLE(HV_SDZG_QUIESCE_PROXY)) == 2);
+    CHECK((rt_rd(&rt, 0, HV_SDZG_REG_LAST_QUIESCE) >> 16) == 3);
+
+    /* Quiesce while LOW or DENIED: written low anyway, state unchanged, counted. */
+    rt_setup(&rt, &f, &all_ok);
+    hv_sdzg_rt_quiesce(&rt, 0, HV_SDZG_QUIESCE_EXIT_GUEST, 0);
+    CHECK(f.writes >= 1 && f.lows == f.writes && f.level == 0);
+    CHECK(rt.g.state == HV_SDZG_LOW && rt.g.revokes == 0);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_QUIESCE_IDLE(HV_SDZG_QUIESCE_EXIT_GUEST)) == 1);
+    CHECK(rt_wr(&rt, 0, HV_SDZG_REG_CTRL, HV_SDZG_CTRL_RELEASE)); /* LEASE_MS 0: DENIED */
+    CHECK(rt.g.state == HV_SDZG_DENIED);
+    hv_sdzg_rt_quiesce(&rt, 0, HV_SDZG_QUIESCE_CHAINLOAD, 0);
+    CHECK(rt.g.state == HV_SDZG_DENIED && rt.g.reason == HV_SDZG_REASON_LEASE && rt.g.revokes == 0);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_QUIESCE_IDLE(HV_SDZG_QUIESCE_CHAINLOAD)) == 1);
+    /* the grant path is untouched afterwards */
+    CHECK(rt_wr(&rt, 0, HV_SDZG_REG_CTRL, HV_SDZG_CTRL_DROP));
+    rt_grant(&rt, &f, 100);
+
+    /* Not armed (no pin write op): nothing to write, the quiesce is still counted. */
+    {
+        static struct hv_sdzg_pin_ops no_pin = {NULL, NULL, fake_now, NULL};
+        memset(&f, 0, sizeof(f));
+        no_pin.ctx = &f;
+        hv_sdzg_rt_init(&rt, &all_ok, HZ, &no_pin);
+        hv_sdzg_rt_quiesce(&rt, 0, HV_SDZG_QUIESCE_PANIC, 0);
+        CHECK(rt.g.quiesce_idle[HV_SDZG_QUIESCE_PANIC] == 1);
+    }
+}
+
+/* The interrupted code (or another CPU) holds the guard lock: SDZ goes low at once, and the
+ * state ends REVOKED when the holder releases the lock. */
+static void test_quiesce_lock_held(void)
+{
+    struct hv_sdzg_rt rt;
+    struct fake f;
+    u64 v;
+
+    /* same CPU: an EL2 exception taken inside a locked section (the lock is not recursive) */
+    rt_setup(&rt, &f, &all_ok);
+    rt_grant(&rt, &f, 200);
+    CHECK(hv_sdzg_rt_enter(&rt, 0));
+    hv_sdzg_rt_quiesce(&rt, 0, HV_SDZG_QUIESCE_EL2_FATAL, 0);
+    CHECK(f.level == 0);
+    CHECK(rt.g.state == HV_SDZG_GRANTED); /* pending: the holder owns the state */
+    /* other CPUs cannot take the lock meanwhile */
+    v = 7;
+    CHECK(!hv_sdzg_rt_access(&rt, 1, false, HV_SDZG_REG_STATUS, 2, &v) && v == 0);
+    hv_sdzg_rt_leave(&rt);
+    CHECK(rt.g.state == HV_SDZG_REVOKED && rt.g.reason == HV_SDZG_REASON_QUIESCE);
+    CHECK(rt.g.quiesce_revokes[HV_SDZG_QUIESCE_EL2_FATAL] == 1 && f.level == 0);
+
+    /* the holder was about to raise: the raise re-checks and undoes itself */
+    rt_setup(&rt, &f, &all_ok);
+    CHECK(rt_wr(&rt, 0, HV_SDZG_REG_LEASE_MS, 100));
+    CHECK(hv_sdzg_rt_enter(&rt, 0));
+    hv_sdzg_rt_quiesce(&rt, 3, HV_SDZG_QUIESCE_PROXY, 0); /* another CPU, between enter and raise */
+    CHECK(f.level == 0);
+    {
+        u64 one = HV_SDZG_CTRL_RELEASE;
+        hv_sdzg_rt_apply(&rt, hv_sdzg_write(&rt.g, HV_SDZG_REG_CTRL, 2, one, f.now));
+    }
+    CHECK(f.level == 0);
+    hv_sdzg_rt_leave(&rt);
+    CHECK(f.level == 0 && rt.g.state == HV_SDZG_REVOKED);
+
+    /* a quiesce that lands between the high write and the re-check */
+    rt_setup(&rt, &f, &all_ok);
+    CHECK(rt_wr(&rt, 0, HV_SDZG_REG_LEASE_MS, 100));
+    f.inject_reason = HV_SDZG_QUIESCE_REBOOT;
+    CHECK(rt_wr(&rt, 0, HV_SDZG_REG_CTRL, HV_SDZG_CTRL_RELEASE));
+    CHECK(f.injected == 1 && f.level == 0);
+    CHECK(rt.g.state == HV_SDZG_REVOKED && rt.raises_aborted == 1);
+    CHECK(rt.g.quiesce_revokes[HV_SDZG_QUIESCE_REBOOT] == 1);
+    CHECK(rt_wr(&rt, 0, HV_SDZG_REG_CTRL, HV_SDZG_CTRL_DROP));
+    rt_grant(&rt, &f, 100);
+}
+
+/* B2: the largest interval between tick calls and the count of gaps > 40 ms, LOW included. */
+static void test_tick_gap(void)
+{
+    static const u32 gaps_ms[] = {10, 45, 41, 39, 100, 40, 10};
+    struct hv_sdzg_rt rt;
+    struct fake f;
+    unsigned i;
+
+    CHECK(HV_SDZG_TICK_GAP_LONG_MS == 40u);
+    rt_setup(&rt, &f, &all_ok);
+    f.now = MS(3);
+    hv_sdzg_rt_tick(&rt, 0); /* first call: no interval yet */
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_TICK_GAP_MAX_US) == 0);
+    for (i = 0; i < sizeof(gaps_ms) / sizeof(gaps_ms[0]); i++) {
+        f.now += MS(gaps_ms[i]);
+        hv_sdzg_rt_tick(&rt, 0);
+    }
+    CHECK(rt.g.state == HV_SDZG_LOW);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_TICK_GAP_MAX_US) == 100000u);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_TICK_GAPS_LONG) == 3u); /* 45, 41, 100; 40 is not > 40 */
+    f.now += US(1234);
+    hv_sdzg_rt_tick(&rt, 0);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_TICK_GAP_MAX_US) == 100000u);
+    /* microsecond conversion and saturation */
+    {
+        struct hv_sdzg g;
+        hv_sdzg_init(&g, &all_ok, HZ);
+        hv_sdzg_tick_gap(&g, 0);
+        hv_sdzg_tick_gap(&g, US(1234) + 5);
+        CHECK(hv_sdzg_tick_gap_max_us(&g) == 1234u);
+        hv_sdzg_tick_gap(&g, US(1234) + 5 + 0x7fffffffffffffffull);
+        CHECK(hv_sdzg_tick_gap_max_us(&g) == 0xffffffffu);
+        CHECK(g.tick_gaps_long == 1);
+    }
+
+    /* The rt tick also enforces the lease and the link while granted. */
+    rt_setup(&rt, &f, &all_ok);
+    rt_grant(&rt, &f, 50);
+    f.link = HV_SDZG_SERDES_STATUS_EN;
+    for (f.now = US(200); f.now < MS(30); f.now += US(200))
+        hv_sdzg_rt_tick(&rt, 0);
+    CHECK(f.level == 1 && rt.g.link_seen);
+    f.link = 0;
+    for (; f.now < MS(45) && rt.g.state == HV_SDZG_GRANTED; f.now += US(200))
+        hv_sdzg_rt_tick(&rt, 0);
+    CHECK(f.level == 0 && rt.g.reason == HV_SDZG_REASON_LINK_OFF);
+    rt_setup(&rt, &f, &all_ok);
+    rt_grant(&rt, &f, 20);
+    for (f.now = US(200); f.now <= MS(21); f.now += US(200))
+        hv_sdzg_rt_tick(&rt, 0);
+    CHECK(f.level == 0 && rt.g.reason == HV_SDZG_REASON_EXPIRED);
+}
+
+/* Random interleavings of page accesses, ticks, quiesces (also with the lock held and inside a
+ * raise): SDZ high => GRANTED and no quiesce since the grant. */
+static void test_rt_fuzz(void)
+{
+    u64 seed = 0x9e3779b97f4a7c15ull;
+    unsigned run;
+
+    for (run = 0; run < 32; run++) {
+        struct hv_sdzg_rt rt;
+        struct fake f;
+        unsigned step, last_quiesce = 0, grant_step = 0, held = 0;
+        u32 gen;
+
+        rt_setup(&rt, &f, &all_ok);
+        for (step = 1; step < 20000; step++) {
+            u32 op, before_inj;
+
+            seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+            op = (u32)(seed >> 33);
+            f.now += (op >> 9) % MS(20);
+            gen = rt.g.generation;
+            before_inj = f.injected;
+            switch (op % 10) {
+            case 0: case 1: case 2:
+                (void)rt_wr(&rt, held ? 1 : 0, HV_SDZG_REG_CTRL, (op >> 4) % 3);
+                break;
+            case 3:
+                (void)rt_wr(&rt, 0, HV_SDZG_REG_LEASE_MS, 1 + (op >> 4) % 250);
+                break;
+            case 4: case 5:
+                f.link = (op >> 4) & 1 ? HV_SDZG_SERDES_STATUS_EN : 0;
+                hv_sdzg_rt_tick(&rt, 0);
+                break;
+            case 6:
+                hv_sdzg_rt_quiesce(&rt, (op >> 4) % 4, (op >> 6) % 9, op >> 12);
+                last_quiesce = step;
+                break;
+            case 7:
+                if (!held && hv_sdzg_rt_enter(&rt, 0))
+                    held = 1;
+                else if (held) {
+                    hv_sdzg_rt_leave(&rt);
+                    held = 0;
+                }
+                break;
+            case 8:
+                if ((op >> 4) % 8 == 0)
+                    f.inject_reason = (int)((op >> 8) % 8);
+                break;
+            case 9:
+                {
+                    u64 v;
+                    (void)hv_sdzg_rt_access(&rt, held ? 2 : 0, false, ((op >> 4) % 0x20) * 4, 2, &v);
+                }
+                break;
+            }
+            if (f.injected != before_inj)
+                last_quiesce = step;
+            if (rt.g.generation != gen)
+                grant_step = step;
+            if (f.level) {
+                CHECK(rt.g.state == HV_SDZG_GRANTED);
+                CHECK(last_quiesce < grant_step);
+            }
+            if (!held && rt.g.state == HV_SDZG_GRANTED)
+                CHECK(f.level && last_quiesce < grant_step);
+            if (failures > 20)
+                return;
+        }
+        if (held)
+            hv_sdzg_rt_leave(&rt);
+    }
+}
+
 int main(void)
 {
     test_id_and_layout();
@@ -521,6 +875,11 @@ int main(void)
     test_refusals();
     test_fuzz();
     test_no_gpio_path();
+    test_quiesce_reasons();
+    test_quiesce_idempotent_and_idle();
+    test_quiesce_lock_held();
+    test_tick_gap();
+    test_rt_fuzz();
     if (failures) {
         printf("hv_apple_audio_guard_test: %d failures\n", failures);
         return 1;
