@@ -167,10 +167,11 @@ int main(void)
     /* the page offset is rebased from the absolute IPA */
     CHECK(page_rd(HV_SDZG_REG_ID) == HV_SDZG_ID_VALUE && page_rd(HV_SDZG_REG_VERSION) == 4);
     facts = page_rd(HV_SDZG_REG_FACTS);
+    /* FILTER_DENY is judged only at a RELEASE request (under the big lock): clear before the first one */
     CHECK((facts & (HV_SDZG_FACT_RELEASE_LEVEL | HV_SDZG_FACT_PLATFORM | HV_SDZG_FACT_ARMED | HV_SDZG_FACT_CADENCE |
                     HV_SDZG_FACT_AMP_BUS_OK | HV_SDZG_FACT_FILTER_DENY | HV_SDZG_FACT_CPUS_OK)) ==
           (HV_SDZG_FACT_RELEASE_LEVEL | HV_SDZG_FACT_PLATFORM | HV_SDZG_FACT_ARMED | HV_SDZG_FACT_CADENCE |
-           HV_SDZG_FACT_AMP_BUS_OK | HV_SDZG_FACT_FILTER_DENY | HV_SDZG_FACT_CPUS_OK));
+           HV_SDZG_FACT_AMP_BUS_OK | HV_SDZG_FACT_CPUS_OK));
     CHECK(HV_SDZG_FACT_CPU_COUNT(facts) == 8 && HV_SDZG_FACT_CPUS_ONLINE(facts) == 8);
 
     /* a grant writes the pin word at AP GPIO + 0x2d4, high */
