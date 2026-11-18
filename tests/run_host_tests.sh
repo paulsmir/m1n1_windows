@@ -138,6 +138,7 @@ hv_apple_audio_guard_test
 hv_apple_audio_guard_page_test
 hv_apple_audio_guard_contract_test
 hv_sdz_quiesce_contract_test
+hv_apple_audio_amp_bus_contract_test
 "
 
 if [ "$#" -eq 0 ]; then
@@ -194,6 +195,11 @@ for name in "$@"; do
     if [ "$name" = hv_sdz_quiesce_contract_test ]; then
         echo "  PYTEST  $name"
         python3 tests/hv_sdz_quiesce_contract_test.py
+        continue
+    fi
+    if [ "$name" = hv_apple_audio_amp_bus_contract_test ]; then
+        echo "  PYTEST  $name"
+        python3 tests/hv_apple_audio_amp_bus_contract_test.py
         continue
     fi
     if [ "$name" = hv_apple_audio_wdt_contract_test ]; then
