@@ -1199,9 +1199,10 @@ class M1N1Proxy(Reloadable):
         return self.request(self.P_HV_APGPIO_FILTER, base, size, pin_count)
     def hv_apgpio_stats(self):
         return self.request(self.P_HV_APGPIO_STATS)
-    def hv_sdzg_report(self):
-        # APPLE_AUDIO_SDZ_RELEASE builds: print the speaker guard's tick-gap / quiesce line (B2).
-        return self.request(self.P_HV_SDZG_REPORT)
+    def hv_sdzg_report(self, clear=False):
+        # SDZ guard builds: print the guard report and the lock-wait receipt; clear=True then
+        # resets the guard's since-clear maxima (start of a measurement window).
+        return self.request(self.P_HV_SDZG_REPORT, int(bool(clear)))
     def hv_launch_publish(self, descriptor):
         address = self.heap.malloc(len(descriptor))
         try:

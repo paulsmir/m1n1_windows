@@ -568,7 +568,7 @@ for mm in re.finditer(r"\bhv_sdz_online_mask\b", hvc_):
 assert "hv_pt_init(); HV_SDZ_ONLINE_RESET();" in body_of("src/hv.c", "hv_init")
 assert "smp_stop_secondaries(request->args[0]); HV_SDZ_ONLINE_KEEP_SELF();" in sources["src/proxy.c"]
 for fn_, body_re in (("hv_sdz_online_self_up", r"hv_sdz_online_up\(&hv_sdz_online_mask, \(u32\)smp_id\(\)\);"),
-                     ("hv_sdz_online_self_down", r"return hv_sdz_online_down\(&hv_sdz_online_mask, \(u32\)smp_id\(\)\);"),
+                     ("hv_sdz_online_self_down", r"hv_apple_audio_guard_cpu_leaving\(\);\s*return hv_sdz_online_down\(&hv_sdz_online_mask, \(u32\)smp_id\(\)\);"),
                      ("hv_sdz_online_keep_self", r"__atomic_and_fetch\(&hv_sdz_online_mask, \(u64\)1 << smp_id\(\), __ATOMIC_ACQ_REL\);")):
     assert re.search(body_re, body_of("src/hv.c", fn_)), fn_
 
@@ -588,6 +588,12 @@ r = proxy_c.index("case P_HV_SDZG_REPORT:")
 assert proxy_c.rfind("#ifdef HV_APPLE_AUDIO_SDZ_RELEASE", 0, r) > proxy_c.rfind("#endif", 0, r)
 assert "hv_apple_audio_guard_report();" in proxy_c[r:r + 300]
 assert "hv_sdz_lock_wait_report();" in proxy_c[r:r + 300]
+assert re.search(r"if \(request->args\[0\]\)\s*hv_apple_audio_guard_clear_max\(\);", proxy_c[r:r + 500])
+assert "return self.request(self.P_HV_SDZG_REPORT, int(bool(clear)))" in (ROOT / "proxyclient/m1n1/proxy.py").read_text()
+# cpu_leaving (round 4): every CPU that leaves the guest - its PSCI CPU_OFF (the TICK_CPU_OFF macro)
+# and its guest exit (HV_SDZ_ONLINE_SELF_DOWN) - goes through hv_sdz_online_self_down.
+sd = body_of("src/hv.c", "hv_sdz_online_self_down")
+assert sd.index("hv_apple_audio_guard_cpu_leaving();") < sd.index("return hv_sdz_online_down(")
 assert "P_HV_SDZG_REPORT = 0xc4b," in (ROOT / "src/proxy.h").read_text()
 assert "P_HV_SDZG_REPORT = 0xc4b\n" in (ROOT / "proxyclient/m1n1/proxy.py").read_text()
 

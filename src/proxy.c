@@ -599,6 +599,8 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             // D-SDZ-1 / B2: the guard's tick-gap figures and quiesce counts, no grant needed.
             hv_apple_audio_guard_report();
             hv_sdz_lock_wait_report(); /* lock-wait receipt: waits / total / max per CPU */
+            if (request->args[0]) /* 1 = then clear the guard's since-clear maxima (new window) */
+                hv_apple_audio_guard_clear_max();
             reply->retval = 1;
             break;
 #endif

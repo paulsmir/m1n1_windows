@@ -1499,8 +1499,11 @@ void hv_sdz_online_self_up(void)
     hv_sdz_online_up(&hv_sdz_online_mask, (u32)smp_id());
 }
 
+/* This CPU leaves the guest (its PSCI CPU_OFF or guest exit): the guard stops counting its poll gap
+ * as a stall (round 4, cpu_leaving), and its online bit drops. */
 u64 hv_sdz_online_self_down(void)
 {
+    hv_apple_audio_guard_cpu_leaving();
     return hv_sdz_online_down(&hv_sdz_online_mask, (u32)smp_id());
 }
 
