@@ -97,10 +97,20 @@ static bool fake_amp_refused(void *ctx)
 static struct hv_sdzg_pin_ops fake_ops = {fake_write, fake_read_pin, fake_read_link, fake_now,
                                           fake_cpus,  fake_filter,   fake_amp_refused, NULL};
 
-static const struct hv_sdzg_facts rt_facts_ok = {true, true, true, true};
+/* Layout 4 carries the lease and a sequence in the CTRL write.  Test shim: a "write" of LEASE_MS
+ * sets the lease the next CTRL command carries (layout 3 wrote it to its own register); CTRL
+ * values 0..15 are opcodes encoded with that lease and a fresh sequence. */
+static u32 cur_lease, cur_seq;
+
+static __attribute__((unused)) u32 ctrl_word(u32 op)
+{
+    return HV_SDZG_CTRL(op, cur_lease > 0xffu ? 0u : cur_lease, ++cur_seq);
+}
+
+static const struct hv_sdzg_facts rt_facts_ok = {true, true, true, true, 8};
 
 /* Guard prepared at t = 1 s, one tick executed (alive, not inhibited), every getter satisfied. */
-static void rt_setup(struct hv_sdzg_rt *rt, struct fake *f, const struct hv_sdzg_facts *facts)
+static __attribute__((unused)) void rt_setup(struct hv_sdzg_rt *rt, struct fake *f, const struct hv_sdzg_facts *facts)
 {
     memset(f, 0, sizeof(*f));
     f->rt = rt;
@@ -108,25 +118,32 @@ static void rt_setup(struct hv_sdzg_rt *rt, struct fake *f, const struct hv_sdzg
     f->cpus = 8;
     f->filter = true;
     f->now = MS(1000);
+    cur_lease = 0;
     fake_ops.ctx = f;
     hv_sdzg_rt_init(rt, facts, HZ, &fake_ops);
     hv_sdzg_rt_tick(rt, 0);
 }
 
-static u32 rt_rd(struct hv_sdzg_rt *rt, u32 cpu, u64 off)
+static __attribute__((unused)) u32 rt_rd(struct hv_sdzg_rt *rt, u32 cpu, u64 off)
 {
     u64 v = 0xdeadbeefull;
     CHECK(hv_sdzg_rt_access(rt, cpu, false, off, 2, &v));
     return (u32)v;
 }
 
-static bool rt_wr(struct hv_sdzg_rt *rt, u32 cpu, u64 off, u64 value)
+static __attribute__((unused)) bool rt_wr(struct hv_sdzg_rt *rt, u32 cpu, u64 off, u64 value)
 {
+    if (off == HV_SDZG_REG_LEASE_MS) {
+        cur_lease = (u32)value;
+        return true;
+    }
+    if (off == HV_SDZG_REG_CTRL && value <= 0xfu)
+        value = ctrl_word((u32)value);
     return hv_sdzg_rt_access(rt, cpu, true, off, 2, &value);
 }
 
 /* Let time pass with the guard tick running at 5 kHz (keeps it alive, clears the inhibit). */
-static void rt_run(struct hv_sdzg_rt *rt, struct fake *f, u64 duration)
+static __attribute__((unused)) void rt_run(struct hv_sdzg_rt *rt, struct fake *f, u64 duration)
 {
     u64 end = f->now + duration;
 

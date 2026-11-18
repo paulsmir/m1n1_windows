@@ -118,6 +118,8 @@ hv_apple_audio_wdt_contract_test
 hv_apple_audio_reset_hook_contract_test
 hv_apple_audio_guard_test
 hv_apple_audio_guard_page_test
+hv_apple_audio_guard_glue_test
+hv_apple_audio_guard_stress_test
 hv_apple_audio_guard_contract_test
 "
 
@@ -231,6 +233,14 @@ for name in "$@"; do
             ;;
         hv_apple_audio_guard_page_test)
             definitions="-DHV_APPLE_AUDIO_GUARD_HOST_TEST"
+            sources="$sources src/hv_apple_audio_guard.c"
+            ;;
+        hv_apple_audio_guard_glue_test)
+            definitions="-DHV_APPLE_AUDIO_GUARD_GLUE_TEST -DHV_APPLE_AUDIO_HOST_TEST -DHV_APPLE_AUDIO_SDZ_RAISE=1 -Itests"
+            sources="$sources src/hv_apple_audio_guard.c src/hv_apple_audio.c"
+            ;;
+        hv_apple_audio_guard_stress_test)
+            definitions="-DHV_APPLE_AUDIO_GUARD_HOST_TEST -DHV_APPLE_AUDIO_SDZ_RAISE=1 -DHV_SDZG_TEST_POINTS -pthread"
             sources="$sources src/hv_apple_audio_guard.c"
             ;;
         apcie_ecam_policy_test)
