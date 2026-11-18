@@ -8,6 +8,7 @@
 #include "clk.h"
 #include "hv.h"
 #include "hv_irq_routes.h"
+#include "hv_launch_budget.h"
 #include "pmgr.h"
 #include "string.h"
 #include "utils.h"
@@ -25,6 +26,11 @@ const char *const hv_apple_audio_power_paths[] = {
 };
 const u32 hv_apple_audio_power_path_count =
     sizeof(hv_apple_audio_power_paths) / sizeof(hv_apple_audio_power_paths[0]);
+
+#ifndef HV_APPLE_AUDIO_HOST_TEST
+/* The A1 plan maps at most HV_AUDIO_MMIO_COUNT blocks: its launch-contract stage-2 budget. */
+_Static_assert(HV_AUDIO_MMIO_COUNT <= HV_STAGE2_OWNER_AUDIO_MAX, "audio stage-2 budget");
+#endif
 
 const char *const hv_apple_audio_mmio_paths[HV_AUDIO_MMIO_COUNT] = {
     "/arm-io/mca-switch", "/arm-io/mca-switch", "/arm-io/admac-sio", "/arm-io/nco", "/arm-io/i2c3",

@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "../src/hv_apple_audio.h"
+#include "../src/hv_launch_budget.h"
 
 static int failures;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
@@ -233,6 +234,10 @@ int main(void)
         default: CHECK(0);
         }
     }
+    /* Launch-contract budgets (hv_launch_budget.h): the plan's maps and routes are what the
+     * audio owner declared; a plan that grows past them fails here, not as a refused checkpoint. */
+    CHECK(maps <= HV_STAGE2_OWNER_AUDIO_MAX);
+    CHECK(routes <= HV_IRQ_ROUTE_OWNER_AUDIO_MAX);
     CHECK(powers == hv_apple_audio_power_path_count && muxes_at > last_power && reset_at > muxes_at);
     CHECK(maps == 6 && routes == 2 && p.count == 16);
     CHECK(dart_off_at > last_power && dart_off_at < p.count - 8); /* powered, before any map/route */

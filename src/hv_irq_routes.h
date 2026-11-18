@@ -30,23 +30,30 @@ struct hv_irq_route {
  * a "+2" literal left no slot for the wireless INTx route beside input and ANS).
  * A new owner adds one row here.
  */
+#define HV_IRQ_STATIC_ROUTE_COUNT      1u /* hv_irq_routes.c routes[]: usb-drd1 xHCI 857 */
 #define HV_IRQ_ROUTE_OWNER_AGX_G2      HV_AGX_G2_INTERRUPT_ROUTE_COUNT
 #define HV_IRQ_ROUTE_OWNER_APPLE_INPUT 1u /* hv_apple_input.c, SPI-HID parent line */
 #define HV_IRQ_ROUTE_OWNER_ANS         1u /* hv_ans_platform.c, ANS -> ANS_GUEST_GSIV */
+/* Optional owners: each declares its maximum unconditionally (hv_launch_budget.h sums every
+ * combination against the launch contract) and contributes it only under its build flag. */
+#define HV_IRQ_ROUTE_OWNER_APCIE_INTX_MAX 1u /* hv_apcie_ecam.c, one linked wireless port */
+#define HV_IRQ_ROUTE_OWNER_SMC_MAX        1u /* hv_smc_irq.c */
+#define HV_IRQ_ROUTE_OWNER_CAMERA_MAX     2u /* hv_camera_isp.c, ISP + its DART */
+#define HV_IRQ_ROUTE_OWNER_AUDIO_MAX      2u /* hv_apple_audio.c, ADMAC + codec I2C */
 #ifdef PCIE_WLAN_LINK
-#define HV_IRQ_ROUTE_OWNER_APCIE_INTX  1u /* hv_apcie_ecam.c, one linked wireless port */
+#define HV_IRQ_ROUTE_OWNER_APCIE_INTX  HV_IRQ_ROUTE_OWNER_APCIE_INTX_MAX
 #else
 #define HV_IRQ_ROUTE_OWNER_APCIE_INTX  0u
 #endif
 /* Integration (integration/all-flags): each optional line owns its rows behind its own
  * build flag, so with every flag off the capacity equals the Wi-Fi bench line's. */
 #ifdef HV_SMC_IRQ_ROUTE
-#define HV_IRQ_ROUTE_OWNER_SMC         1u /* hv_smc_irq.c, SMC mailbox recv-not-empty */
+#define HV_IRQ_ROUTE_OWNER_SMC         HV_IRQ_ROUTE_OWNER_SMC_MAX /* SMC mailbox recv-not-empty */
 #else
 #define HV_IRQ_ROUTE_OWNER_SMC         0u
 #endif
 #ifdef HV_CAMERA_ISP
-#define HV_IRQ_ROUTE_OWNER_CAMERA      2u /* hv_camera_isp.c, ISP + its DART */
+#define HV_IRQ_ROUTE_OWNER_CAMERA      HV_IRQ_ROUTE_OWNER_CAMERA_MAX
 #else
 #define HV_IRQ_ROUTE_OWNER_CAMERA      0u
 #endif

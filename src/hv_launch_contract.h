@@ -8,11 +8,20 @@
 #include <stdint.h>
 
 #define HV_CONTRACT_MAGIC          0x4a43314cU /* "L1CJ" on the wire */
-#define HV_CONTRACT_VERSION        1
+/*
+ * Schema v2 (m1n1-standing-profile.md section 3): the mapping and IRQ-route tables grow from
+ * 64 / 16 to 128 / 32 so that every combination of route and stage-2 owners fits
+ * (hv_launch_budget.h asserts it at build time).  The field order is unchanged; only the two
+ * arrays grow, so every offset after mappings[] moves and header.version names the layout.
+ * Version 1 records (3480 bytes) are what every image built before v2 captures.
+ */
+#define HV_CONTRACT_VERSION        2
 #define HV_CONTRACT_MAX_CPUS       8
 #define HV_CONTRACT_MAX_REGIONS    16
-#define HV_CONTRACT_MAX_MAPPINGS   64
-#define HV_CONTRACT_MAX_IRQ_ROUTES 16
+#define HV_CONTRACT_MAX_MAPPINGS   128
+#define HV_CONTRACT_MAX_IRQ_ROUTES 32
+#define HV_CONTRACT_SNAPSHOT_SIZE_V1 3480u /* v1: 64 mappings, 16 routes */
+#define HV_CONTRACT_SNAPSHOT_SIZE_V2 5784u /* v2: 128 mappings, 32 routes */
 #define HV_CONTRACT_DIGEST_SIZE    32
 #define HV_CONTRACT_ALL_ITEMS      UINT16_MAX
 
@@ -165,6 +174,9 @@ struct hv_contract_snapshot {
     struct hv_contract_irq_route irq_routes[HV_CONTRACT_MAX_IRQ_ROUTES];
     struct hv_contract_devices devices;
 } __attribute__((packed));
+
+_Static_assert(sizeof(struct hv_contract_snapshot) == HV_CONTRACT_SNAPSHOT_SIZE_V2,
+               "launch contract v2 record size (proxy size probe, tools/launch_contract.py)");
 
 struct hv_contract_rule {
     uint16_t field;

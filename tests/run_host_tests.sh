@@ -17,6 +17,9 @@ asc_tx_gate_test
 boot_options_test
 apcie_ecam_policy_test
 apcie_ecam_fn_set_test
+hv_launch_budget_test
+hv_launch_budget_contract_test
+hv_launch_proxy_probe_test
 apcie_bar_diag_test
 apcie_bar_bound_test
 apcie_bar_fault_test
@@ -148,6 +151,16 @@ for name in "$@"; do
         python3 tests/hv_irq_stat_contract_test.py
         continue
     fi
+    if [ "$name" = hv_launch_proxy_probe_test ]; then
+        echo "  PYTEST  $name"
+        python3 tests/hv_launch_proxy_probe_test.py
+        continue
+    fi
+    if [ "$name" = hv_launch_budget_contract_test ]; then
+        echo "  PYTEST  $name"
+        python3 tests/hv_launch_budget_contract_test.py
+        continue
+    fi
     if [ "$name" = apcie_bar_fault_contract_test ]; then
         echo "  PYTEST  $name"
         python3 tests/apcie_bar_fault_contract_test.py
@@ -256,12 +269,16 @@ for name in "$@"; do
             sources="$sources src/hv_irq_routes.c src/hv_camera_isp.c"
             ;;
         hv_apple_audio_test)
-            definitions="-DHV_APPLE_AUDIO_HOST_TEST"
+            definitions="-DHV_APPLE_AUDIO_HOST_TEST -DHV_IRQ_ROUTES_HOST_TEST"
             sources="$sources src/hv_apple_audio.c"
             ;;
         apcie_ecam_policy_test)
             definitions="-DAPCIE_ECAM_POLICY_HOST_TEST"
             sources="$sources src/apcie_ecam_policy.c"
+            ;;
+        hv_launch_budget_test)
+            definitions="-DHV_IRQ_ROUTES_HOST_TEST"
+            sources="$sources src/hv_stage2_state.c"
             ;;
         apcie_ecam_fn_set_test)
             definitions="-DAPCIE_ECAM_POLICY_HOST_TEST -DAPCIE_ECAM_FN_SET=1"

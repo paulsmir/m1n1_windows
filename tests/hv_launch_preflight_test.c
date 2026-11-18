@@ -85,6 +85,28 @@ int main(void)
     assert(hv_launch_preflight_enter(&preflight, entered, &entries));
     assert(entries == 1);
 
+    /* Contract v2 across versions (m1n1-standing-profile.md section 3): golden, schema and
+     * capture are compiled into one standalone image, so an image is always self-consistent;
+     * anything of another version (a v1 schema or a v1 record) is refused, never compared. */
+    {
+        struct hv_contract_schema v1_schema = schema;
+        v1_schema.version = 1;
+        assert(!hv_launch_preflight_init(&preflight, golden,
+                                         HV_LAUNCH_PREFLIGHT_BLOCKING_CHECKPOINTS, &v1_schema));
+        assert(hv_launch_preflight_init(&preflight, golden,
+                                        HV_LAUNCH_PREFLIGHT_BLOCKING_CHECKPOINTS, &schema));
+        assert(!hv_launch_preflight_check_schema(&preflight, &golden[0], &v1_schema));
+        assert(preflight.blocked);
+
+        struct hv_contract_snapshot v1_record = golden[0];
+        v1_record.header.version = 1;
+        assert(!hv_contract_finalize(&v1_record));
+        assert(hv_launch_preflight_init(&preflight, golden,
+                                        HV_LAUNCH_PREFLIGHT_BLOCKING_CHECKPOINTS, &schema));
+        assert(!hv_launch_preflight_check(&preflight, &v1_record));
+        assert(preflight.blocked);
+    }
+
     puts("hv_launch_preflight_test: ok");
     return 0;
 }

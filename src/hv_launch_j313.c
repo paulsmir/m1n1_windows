@@ -3,6 +3,7 @@
 #include "hv_launch_j313.h"
 #include "hv_pci_state.h"
 #include "hv_stage2_state.h"
+#include "hv_launch_budget.h"
 #include "string.h"
 
 #ifndef HV_LAUNCH_J313_HOST_TEST
@@ -244,8 +245,16 @@ static bool hv_launch_j313_platform_read_state(struct hv_launch_j313_host_state 
         state->devices.nvme_bar_base = pci.bar_mapped ? pci.bar0_base : 0;
     }
 
-    if (!hv_stage2_state_snapshot(mappings, HV_CONTRACT_MAX_MAPPINGS, &mapping_count))
+    if (!hv_stage2_state_snapshot(mappings, HV_CONTRACT_MAX_MAPPINGS, &mapping_count)) {
+        struct hv_stage2_mapping first;
+        bool have = hv_stage2_state_first_refused(&first);
+        printf("HV: launch contract capture refused: stage-2 attempted %lu > capacity %u "
+               "(budget this build %u); first refused ipa 0x%lx pa 0x%lx size 0x%lx kind %u\n",
+               (unsigned long)hv_stage2_state_attempted(), (unsigned)HV_CONTRACT_MAX_MAPPINGS,
+               (unsigned)HV_STAGE2_BUDGET_THIS_BUILD, have ? first.ipa : 0, have ? first.pa : 0,
+               have ? first.size : 0, have ? first.kind : 0);
         return false;
+    }
     state->mapping_count = (uint32_t)mapping_count;
     for (size_t i = 0; i < mapping_count; i++) {
         state->mappings[i] = (struct hv_contract_mapping){
@@ -261,8 +270,11 @@ static bool hv_launch_j313_platform_read_state(struct hv_launch_j313_host_state 
         mpidrs[i] = state->cpus[i].mpidr;
 
     irq_route_count = hv_irq_route_count();
-    if (irq_route_count > HV_CONTRACT_MAX_IRQ_ROUTES)
+    if (irq_route_count > HV_CONTRACT_MAX_IRQ_ROUTES) {
+        printf("HV: launch contract capture refused: IRQ routes %lu > capacity %u\n",
+               (unsigned long)irq_route_count, (unsigned)HV_CONTRACT_MAX_IRQ_ROUTES);
         return false;
+    }
     for (size_t i = 0; i < irq_route_count; i++) {
         const struct hv_irq_route *route = hv_irq_route_at(i);
 

@@ -1197,16 +1197,23 @@ class M1N1Proxy(Reloadable):
             return bool(self.request(self.P_HV_LAUNCH_PUBLISH, address, len(descriptor)))
         finally:
             self.heap.free(address)
+    def hv_launch_record_size(self):
+        # Contract v2: ask m1n1 for its record size once (size 0 captures nothing). Images built
+        # before v2 answer 0 and capture the v1 record (launch_record.py); any other answer raises.
+        from .launch_record import record_size_from_probe
+        size = getattr(self, "_launch_record_size", None)
+        if size is None:
+            size = record_size_from_probe(self.request(self.P_HV_LAUNCH_CAPTURE, 0, 0, 0, 0))
+            self._launch_record_size = size
+        return size
     def hv_launch_capture(self, checkpoint, sequence):
-        # Keep this fixed ABI size in sync with struct hv_contract_snapshot.
-        # J313's final assisted map pass records more than 32 bounded stage-2
-        # operations, so schema v1 reserves 64 mapping slots.
-        size = 3480
+        from .launch_record import check_record
+        size = self.hv_launch_record_size()
         address = self.heap.malloc(size)
         try:
             if not self.request(self.P_HV_LAUNCH_CAPTURE, checkpoint, sequence, address, size):
                 return None
-            return self.iface.readmem(address, size)
+            return check_record(self.iface.readmem(address, size), size)
         finally:
             self.heap.free(address)
     def hv_trace_irq(self, evt_type, num, count, flags):

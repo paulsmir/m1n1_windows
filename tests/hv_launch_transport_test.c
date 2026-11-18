@@ -33,7 +33,15 @@ int main(void)
     snapshot.header.checkpoint = HV_CONTRACT_PRE_GUEST;
     snapshot.header.sequence = 4;
     assert(hv_contract_finalize(&snapshot));
+    /* contract v2: a record of another version is not framed */
+    {
+        struct hv_contract_snapshot v1 = snapshot;
+        v1.header.version = 1;
+        assert(!hv_launch_transport_begin(&transport, &v1));
+    }
     assert(hv_launch_transport_begin(&transport, &snapshot));
+    /* the frame announces the v2 record size, which tools/launch_contract.py keys on */
+    assert(transport.header.payload_size == HV_CONTRACT_SNAPSHOT_SIZE_V2);
 
     do {
         result = hv_launch_transport_pump(&transport, partial_sink, &sink);

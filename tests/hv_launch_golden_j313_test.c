@@ -34,6 +34,11 @@ int main(void)
     for (unsigned int i = 0; i < HV_LAUNCH_PREFLIGHT_BLOCKING_CHECKPOINTS; i++) {
         assert(golden[i].header.checkpoint == i);
         assert(golden[i].header.sequence == i + 1);
+        /* contract v2: the standalone golden is built in the same binary as its capture, with
+         * the same version and record size (m1n1-standing-profile.md section 3) */
+        assert(golden[i].header.version == 2 && HV_CONTRACT_VERSION == 2);
+        assert(golden[i].header.payload_size ==
+               HV_CONTRACT_SNAPSHOT_SIZE_V2 - sizeof(golden[i].header));
         assert(golden[i].boot.guest_entry == 0x8510b4000ULL);
         assert(golden[i].boot.args[0] == 0x8533e8000ULL);
         assert(golden[i].cpu_count == 8);

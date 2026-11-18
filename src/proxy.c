@@ -583,6 +583,12 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
                             seal_heap_below_guest((void *)request->args[0]);
             break;
         case P_HV_LAUNCH_CAPTURE:
+            /* Size probe (contract v2): size 0 asks for the record size and captures nothing.
+             * Images built before v2 answer 0 here (their size check fails first). */
+            if (request->args[3] == 0) {
+                reply->retval = sizeof(struct hv_contract_snapshot);
+                break;
+            }
             reply->retval = request->args[3] == sizeof(struct hv_contract_snapshot) &&
                             hv_launch_j313_capture(request->args[0], request->args[1],
                                                    (void *)request->args[2]);

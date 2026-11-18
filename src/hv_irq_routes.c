@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "hv_irq_routes.h"
+#include "hv_launch_budget.h"
 
 #define STATIC_ROUTE_COUNT (sizeof(routes) / sizeof(routes[0]))
 
@@ -18,6 +19,9 @@ static const struct hv_agx_g2_interrupt_route agx_g2_routes[] =
 
 static struct hv_irq_route dynamic_routes[HV_IRQ_DYNAMIC_ROUTE_CAPACITY];
 static size_t dynamic_route_count;
+
+_Static_assert(STATIC_ROUTE_COUNT == HV_IRQ_STATIC_ROUTE_COUNT, "static route count declared");
+_Static_assert(HV_IRQ_ROUTE_OWNER_AUDIO <= HV_IRQ_ROUTE_OWNER_AUDIO_MAX, "audio route budget");
 
 _Static_assert(sizeof(agx_g2_routes) / sizeof(agx_g2_routes[0]) ==
                    HV_AGX_G2_INTERRUPT_ROUTE_COUNT,
