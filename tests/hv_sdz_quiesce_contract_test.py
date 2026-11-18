@@ -191,9 +191,9 @@ assert "FIELD_PREP(CNTHCTL_EVNTI, HV_SDZ_EVENT_STREAM_EVNTI) | CNTHCTL_EVNTEN" i
 off_m = on[on.index("#define HV_SDZ_QUIESCE_TICK_CPU_OFF()"):]
 assert re.search(r"u64 left_ = hv_sdz_online_down\(&hv_sdz_online_mask, \(u32\)smp_id\(\)\);.*?"
                  r"if \(smp_id\(\) == \(hv_pinned_cpu != -1 \? hv_pinned_cpu : boot_cpu_idx\)\).*?"
-                 r"HV_SDZ_QUIESCE\(HV_SDZG_QUIESCE_PSCI, HV_SDZ_QUIESCE_PSCI_CPU_OFF\);.*?"
+                 r"HV_SDZ_QUIESCE\(HV_SDZG_QUIESCE_CPU_OFF, HV_SDZ_QUIESCE_PSCI_CPU_OFF\);.*?"
                  r"else if \(hv_sdz_online_count\(left_\) < 2\).*?"
-                 r"HV_SDZ_QUIESCE\(HV_SDZG_QUIESCE_PSCI, HV_SDZ_QUIESCE_PSCI_LAST_TWO\);",
+                 r"HV_SDZ_QUIESCE\(HV_SDZG_QUIESCE_CPU_OFF, HV_SDZ_QUIESCE_PSCI_LAST_TWO\);",
                  off_m, re.S), "CPU_OFF: tick CPU or fewer than two left"
 assert "#define HV_SDZ_ONLINE_SELF_UP() ((void)hv_sdz_online_up(&hv_sdz_online_mask, (u32)smp_id()))" in on
 assert "#define HV_SDZ_ONLINE_SELF_DOWN() ((void)hv_sdz_online_down(&hv_sdz_online_mask, (u32)smp_id()))" in on
@@ -390,6 +390,14 @@ for fn in ("exc_sync", "exc_serr"):
     q = b.index("HV_SDZ_FATAL_QUIESCE(EXC_GUARD,")
     first_print = min(b.index(t) for t in ("printf(", "print_regs(") if t in b)
     assert q < first_print, fn
+# EL2_FATAL latches until re-init (round 3): exc_sync quiesces only on paths that end in
+# flush_and_reboot - after the brk 0/1 returns, and never for HVC #0 (EL1 return) or SMC #42.
+es_ = body_of("src/exception.c", "exc_sync")
+q_ = es_.index("HV_SDZ_FATAL_QUIESCE(EXC_GUARD, ec);")
+assert es_.index("iss == 1") < es_.index("regs[0] = spsr;") < q_  # after both brk returns
+assert re.search(r"hvc_ret = in_el2\(\) && !in_gl12\(\) && \(spsr & 0xf\) == 5 && ec == 0x16 &&\s*\(mrs\(ESR_EL2\) & 0xffff\) == 0;", es_)
+assert re.search(r"smc_call = in_el3\(\) && ec == 0x17 && \(mrs\(ESR_EL3\) & 0xffff\) == 42;", es_)
+assert re.search(r"if \(!hvc_ret && !smc_call\)\s*HV_SDZ_FATAL_QUIESCE\(EXC_GUARD, ec\);", es_)
 assert re.search(r"#ifdef HV_APPLE_AUDIO_SDZ_RELEASE\nu8 hv_sdz_fatal_busy\[MAX_CPUS\];",
                  (ROOT / "src/exception.c").read_text())
 

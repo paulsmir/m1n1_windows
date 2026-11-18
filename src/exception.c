@@ -273,8 +273,6 @@ void exc_sync(u64 *regs)
 #else
 #define EXC_GUARD exc_guard
 #endif
-    /* D-SDZ-1 F1: before any print; an unguarded EL2 exception ends in flush_and_reboot. */
-    HV_SDZ_FATAL_QUIESCE(EXC_GUARD, (esr >> 26) & 0x3f);
 
     if ((spsr & 0xf) == 0 && ((esr >> 26) & 0x3f) == 0x3c && iss == 0) {
         // brk 0
@@ -300,6 +298,21 @@ void exc_sync(u64 *regs)
         regs[0] = spsr;
         return;
     }
+
+#ifdef HV_APPLE_AUDIO_SDZ_RELEASE
+    /* D-SDZ-1 F1: EL2_FATAL latches until re-init, so only the paths that end in flush_and_reboot
+     * quiesce - before their first print.  Not the clean returns: brk 0/1 above (EL0 return,
+     * PSTATE capture), HVC #0 (EL1 return) and SMC #42 (EL3 call), which proxy el0/el1 calls take
+     * during a guest run. */
+    {
+        const u32 ec = (esr >> 26) & 0x3f;
+        const bool hvc_ret = in_el2() && !in_gl12() && (spsr & 0xf) == 5 && ec == 0x16 &&
+                             (mrs(ESR_EL2) & 0xffff) == 0;
+        const bool smc_call = in_el3() && ec == 0x17 && (mrs(ESR_EL3) & 0xffff) == 42;
+        if (!hvc_ret && !smc_call)
+            HV_SDZ_FATAL_QUIESCE(EXC_GUARD, ec);
+    }
+#endif
 
     if (in_el2() && !in_gl12() && (spsr & 0xf) == 5 && ((esr >> 26) & 0x3f) == 0x16) {
         // Hypercall

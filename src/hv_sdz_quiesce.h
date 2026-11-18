@@ -9,7 +9,8 @@
  * any CPU).  Without APPLE_AUDIO_SDZ_RELEASE the macro is empty, so no object of any other
  * profile changes.  The list of sites and why each is needed: tests/hv_sdz_quiesce_contract_test.py.
  */
-/* PSCI details for a CPU_OFF: the tick CPU (the tick does not migrate) / fewer than two left (rule c). */
+/* CPU_OFF (reason HV_SDZG_QUIESCE_CPU_OFF = 13, a level: cleared by an executed tick) details: the tick
+ * CPU went off (the tick does not migrate, so it never clears) / fewer than two left (rule c). */
 #define HV_SDZ_QUIESCE_PSCI_CPU_OFF 1u
 #define HV_SDZ_QUIESCE_PSCI_LAST_TWO 2u
 
@@ -152,9 +153,9 @@ static inline bool hv_sdz_spin_wait(spinlock_t *lock, s64 me)
     do {                                                                                           \
         u64 left_ = hv_sdz_online_down(&hv_sdz_online_mask, (u32)smp_id());                        \
         if (smp_id() == (hv_pinned_cpu != -1 ? hv_pinned_cpu : boot_cpu_idx))                     \
-            HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_PSCI, HV_SDZ_QUIESCE_PSCI_CPU_OFF);                     \
+            HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_CPU_OFF, HV_SDZ_QUIESCE_PSCI_CPU_OFF);                     \
         else if (hv_sdz_online_count(left_) < 2)                                                   \
-            HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_PSCI, HV_SDZ_QUIESCE_PSCI_LAST_TWO);                    \
+            HV_SDZ_QUIESCE(HV_SDZG_QUIESCE_CPU_OFF, HV_SDZ_QUIESCE_PSCI_LAST_TWO);                    \
     } while (0)
 #else
 #define HV_SDZ_QUIESCE(reason, detail) do { } while (0)
