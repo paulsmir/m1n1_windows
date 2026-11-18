@@ -4,6 +4,9 @@
 #include "hv_apple_audio_guard.h"
 
 #ifndef HV_APPLE_AUDIO_GUARD_HOST_TEST
+#ifdef HV_APPLE_AUDIO_GUARD_GLUE_TEST
+#include "hv_apple_audio_guard_glue_stubs.h" /* tests/: the m1n1 primitives the glue uses */
+#else
 #include "exception.h"
 #include "hv.h"
 #include "hv_apple_audio.h"
@@ -11,6 +14,13 @@
 #include "smp.h"
 #include "string.h"
 #include "utils.h"
+#endif
+#endif
+
+#ifdef HV_SDZG_TEST_POINTS
+#define TEST_POINT(rt, where) hv_sdzg_test_point(rt, where)
+#else
+#define TEST_POINT(rt, where) do { } while (0)
 #endif
 
 static u64 ms_ticks(const struct hv_sdzg *g, u32 ms)
@@ -21,6 +31,11 @@ static u64 ms_ticks(const struct hv_sdzg *g, u32 ms)
 static u32 sat(u64 v)
 {
     return v > HV_SDZG_REG_MAX ? HV_SDZG_REG_MAX : (u32)v;
+}
+
+static u64 max64(u64 a, u64 b)
+{
+    return a > b ? a : b;
 }
 
 static void inc(u32 *counter)
@@ -39,61 +54,35 @@ static void inc_atomic(u32 *counter)
         ;
 }
 
+static void store_max(u64 *slot, u64 v)
+{
+    if (v > __atomic_load_n(slot, __ATOMIC_RELAXED))
+        __atomic_store_n(slot, v, __ATOMIC_RELAXED);
+}
+
 void hv_sdzg_init(struct hv_sdzg *g, const struct hv_sdzg_facts *facts, u64 counter_hz)
 {
+    unsigned char *p = (unsigned char *)g;
     u32 i;
 
+    for (i = 0; i < sizeof(*g); i++)
+        p[i] = 0;
     g->facts = *facts;
     /* fail-closed until the runtime layer refreshes them */
     g->live.inhibited = true;
-    g->live.alive = false;
-    g->live.cpus_online = 0;
-    g->live.filter_deny = false;
-    g->live.amp_bus_ok = false;
-    g->live.low_ok = false;
     g->counter_hz = counter_hz;
     g->state = HV_SDZG_LOW;
-    g->reason = HV_SDZG_REASON_NONE;
-    g->last_revoke = HV_SDZG_REASON_NONE;
-    g->last_result = HV_SDZG_RESULT_OK;
-    g->lease_ms = 0;
-    g->generation = 0;
-    g->revokes = 0;
-    for (i = 0; i < HV_SDZG_REFUSAL_COUNT; i++)
-        g->refused[i] = 0;
-    g->reset_latched = false;
-    g->link_seen = false;
-    g->deadline = 0;
-    g->next_check = 0;
-    g->link_checks = 0;
-    g->last_quiesce = 0;
-    g->quiesces = 0;
-    for (i = 0; i < HV_SDZG_QUIESCE_COUNT; i++) {
-        g->quiesce_revokes[i] = 0;
-        g->quiesce_idle[i] = 0;
-    }
-    g->tick_seen = false;
-    g->tick_last = 0;
-    g->tick_gap_max = 0;
-    g->tick_gap_max_covered = 0;
-    g->tick_gap_max_read = 0;
-    g->tick_gaps_long = 0;
-    g->tick_gaps_long_covered = 0;
-    g->tick_skips = 0;
-    for (i = 0; i < HV_SDZG_MAX_CPUS; i++)
-        g->poll_gap_max[i] = 0;
-    g->access_timeouts = 0;
-    g->gpio_violations = 0;
-    g->link_faults = 0;
-    g->measure_reads = 0;
-    g->measure_faults = 0;
-    g->measure_last = 0;
-    g->expiries = 0;
-    g->inhibits_cleared = 0;
+    for (i = 0; i < HV_SDZG_LONG_GAP_SLOTS; i++)
+        g->long_gap[i].first_offset = ~0ull;
+}
+
+bool hv_sdzg_cpus_ok(u32 online, u32 cpu_count)
+{
+    return online >= HV_SDZG_MIN_GUEST_CPUS && online <= cpu_count;
 }
 
 struct hv_sdzg_facts hv_sdzg_launch_facts(bool plan_platform_ok, u32 failed_mask, u32 platform_refused,
-                                          bool sdz_armed, u32 boot_tick_hz, u32 runtime_tick_hz)
+                                          bool sdz_armed, u32 boot_tick_hz, u32 runtime_tick_hz, u32 cpu_count)
 {
     struct hv_sdzg_facts f;
 
@@ -105,12 +94,18 @@ struct hv_sdzg_facts hv_sdzg_launch_facts(bool plan_platform_ok, u32 failed_mask
     f.platform_ok = plan_platform_ok && failed_mask == 0 && platform_refused == 0;
     f.guard_armed = sdz_armed;
     f.cadence_ok = hv_sdzg_cadence_ok(boot_tick_hz) && hv_sdzg_cadence_ok(runtime_tick_hz);
+    f.cpu_count = cpu_count > HV_SDZG_MAX_CPUS ? HV_SDZG_MAX_CPUS : cpu_count;
     return f;
 }
 
 u64 hv_sdzg_pin_word(u64 ap_gpio_base)
 {
     return ap_gpio_base + 4ull * HV_SDZG_SDZ_PIN;
+}
+
+bool hv_sdzg_quiesce_latches(u32 reason)
+{
+    return reason < HV_SDZG_QUIESCE_COUNT && (HV_SDZG_QUIESCE_TERMINAL_MASK & (1u << reason));
 }
 
 static void refuse(struct hv_sdzg *g, enum hv_sdzg_refusal why)
@@ -141,6 +136,21 @@ u32 hv_sdzg_status(const struct hv_sdzg *g)
            ((g->last_result & 0xfu) << 12) | (revokes << 16) | ((g->generation & 0xffu) << 24);
 }
 
+u32 hv_sdzg_facts_word(const struct hv_sdzg *g)
+{
+    const struct hv_sdzg_live *l = &g->live;
+    u32 online = l->cpus_online > 0xffu ? 0xffu : l->cpus_online;
+    u32 count = g->facts.cpu_count > 0xfu ? 0xfu : g->facts.cpu_count;
+
+    return (g->facts.release_built ? HV_SDZG_FACT_RELEASE_LEVEL : 0) | (g->facts.platform_ok ? HV_SDZG_FACT_PLATFORM : 0) |
+           (g->facts.guard_armed ? HV_SDZG_FACT_ARMED : 0) | (g->facts.cadence_ok ? HV_SDZG_FACT_CADENCE : 0) |
+           (l->amp_bus_ok ? HV_SDZG_FACT_AMP_BUS_OK : 0) | (l->filter_deny ? HV_SDZG_FACT_FILTER_DENY : 0) |
+           (g->latched ? HV_SDZG_FACT_LATCHED : 0) | (l->inhibited ? HV_SDZG_FACT_INHIBITED : 0) |
+           (l->alive ? HV_SDZG_FACT_ALIVE : 0) | (l->low_ok ? HV_SDZG_FACT_LOW_OK : 0) |
+           (hv_sdzg_cpus_ok(l->cpus_online, g->facts.cpu_count) ? HV_SDZG_FACT_CPUS_OK : 0) | (online << 16) |
+           (count << 24);
+}
+
 /* SDZ low by m1n1's decision; the guest must DROP before a new RELEASE. */
 static enum hv_sdzg_effect revoke(struct hv_sdzg *g, enum hv_sdzg_reason why)
 {
@@ -160,9 +170,9 @@ static enum hv_sdzg_effect expire_if_due(struct hv_sdzg *g, u64 now)
     return HV_SDZG_EFFECT_NONE;
 }
 
-static bool lease_valid(const struct hv_sdzg *g)
+static bool lease_valid(u32 lease)
 {
-    return g->lease_ms >= HV_SDZG_LEASE_MS_MIN && g->lease_ms <= HV_SDZG_LEASE_MS_MAX;
+    return lease >= HV_SDZG_LEASE_MS_MIN && lease <= HV_SDZG_LEASE_MS_MAX;
 }
 
 /* Run-time conditions shared by RELEASE and RENEW (D1, D2, D4, D5, D6). */
@@ -172,19 +182,19 @@ static enum hv_sdzg_reason live_refusal(const struct hv_sdzg *g)
         return HV_SDZG_REASON_AMP_BUS;
     if (!g->live.filter_deny)
         return HV_SDZG_REASON_FILTER;
-    if (g->reset_latched)
-        return HV_SDZG_REASON_RESET;
+    if (g->latched)
+        return HV_SDZG_REASON_LATCHED;
     if (g->live.inhibited)
         return HV_SDZG_REASON_INHIBITED;
     if (!g->live.alive)
         return HV_SDZG_REASON_TICK_STALE;
-    if (g->live.cpus_online < HV_SDZG_MIN_GUEST_CPUS)
+    if (!hv_sdzg_cpus_ok(g->live.cpus_online, g->facts.cpu_count))
         return HV_SDZG_REASON_CPUS;
     return HV_SDZG_REASON_NONE;
 }
 
 /* Section 4.3, in a fixed order so the reason names the first missing condition. */
-static enum hv_sdzg_reason grant_refusal(const struct hv_sdzg *g)
+static enum hv_sdzg_reason grant_refusal(const struct hv_sdzg *g, u32 lease)
 {
     enum hv_sdzg_reason why;
 
@@ -201,13 +211,13 @@ static enum hv_sdzg_reason grant_refusal(const struct hv_sdzg *g)
         return why;
     if (!g->live.low_ok)
         return HV_SDZG_REASON_LOW_TIME;
-    if (!lease_valid(g))
+    if (!lease_valid(lease))
         return HV_SDZG_REASON_LEASE;
     return HV_SDZG_REASON_NONE;
 }
 
 /* Called after expire_if_due(). */
-static enum hv_sdzg_effect release(struct hv_sdzg *g, u64 now)
+static enum hv_sdzg_effect release(struct hv_sdzg *g, u32 lease, u64 now)
 {
     enum hv_sdzg_reason why;
 
@@ -221,15 +231,19 @@ static enum hv_sdzg_effect release(struct hv_sdzg *g, u64 now)
         g->last_result = HV_SDZG_RESULT_REFUSED_STATE;
         return HV_SDZG_EFFECT_NONE;
     }
-    why = grant_refusal(g);
+    why = grant_refusal(g, lease);
     if (why != HV_SDZG_REASON_NONE) {
         g->state = HV_SDZG_DENIED;
         g->reason = why;
-        g->last_result = HV_SDZG_RESULT_DENIED;
+        g->last_result = why == HV_SDZG_REASON_LEASE ? HV_SDZG_RESULT_BAD_LEASE : HV_SDZG_RESULT_DENIED;
+        if (why == HV_SDZG_REASON_LEASE)
+            refuse(g, HV_SDZG_REFUSED_LEASE);
+        inc(&g->deny[why < HV_SDZG_DENY_SLOTS ? why : 0]);
+        inc(&g->denials);
         return HV_SDZG_EFFECT_NONE;
     }
     /* deadline before state: whoever sees GRANTED sees this grant's deadline */
-    g->deadline = now + ms_ticks(g, g->lease_ms);
+    g->deadline = now + ms_ticks(g, lease);
     g->next_check = now; /* first SERDES read at the next tick */
     g->link_seen = false;
     g->reason = HV_SDZG_REASON_NONE;
@@ -241,7 +255,7 @@ static enum hv_sdzg_effect release(struct hv_sdzg *g, u64 now)
 
 /* Never grants (re-review N1): only a GRANTED lease before its deadline, with every live
  * condition still holding, is extended. */
-static enum hv_sdzg_effect renew(struct hv_sdzg *g, u64 now)
+static enum hv_sdzg_effect renew(struct hv_sdzg *g, u32 lease, u64 now)
 {
     enum hv_sdzg_reason why;
 
@@ -252,9 +266,12 @@ static enum hv_sdzg_effect renew(struct hv_sdzg *g, u64 now)
         why = live_refusal(g);
         if (why != HV_SDZG_REASON_NONE)
             return revoke(g, why);
-        if (!lease_valid(g))
+        if (!lease_valid(lease)) {
+            refuse(g, HV_SDZG_REFUSED_LEASE);
+            g->last_result = HV_SDZG_RESULT_BAD_LEASE;
             return revoke(g, HV_SDZG_REASON_LEASE);
-        g->deadline = now + ms_ticks(g, g->lease_ms);
+        }
+        g->deadline = now + ms_ticks(g, lease);
         g->last_result = HV_SDZG_RESULT_OK;
         return HV_SDZG_EFFECT_NONE;
     }
@@ -267,9 +284,34 @@ static enum hv_sdzg_effect renew(struct hv_sdzg *g, u64 now)
     return revoke(g, HV_SDZG_REASON_PROTOCOL);
 }
 
+static void clear_max(struct hv_sdzg *g)
+{
+    u32 c;
+
+    __atomic_store_n(&g->tick_gap_max_read, 0, __ATOMIC_RELAXED);
+    for (c = 0; c < HV_SDZG_MAX_CPUS; c++)
+        __atomic_store_n(&g->poll[c].gap_max_read, 0, __ATOMIC_RELAXED);
+}
+
 static enum hv_sdzg_effect command(struct hv_sdzg *g, u64 value, u64 now)
 {
-    switch (value) {
+    u32 op = HV_SDZG_CTRL_OP(value), lease = HV_SDZG_CTRL_LEASE(value);
+    enum hv_sdzg_effect effect;
+
+    g->last_seq = HV_SDZG_CTRL_SEQ(value);
+    if (value > 0xffffffffull || (value & HV_SDZG_CTRL_RESERVED) || op > HV_SDZG_CTRL_CLEAR_MAX) {
+        refuse(g, HV_SDZG_REFUSED_OPCODE);
+        g->last_result = HV_SDZG_RESULT_BAD_OPCODE;
+        return expire_if_due(g, now);
+    }
+    if (op == HV_SDZG_CTRL_RENEW) {
+        /* RENEW judges the deadline itself (LATE_RENEW). */
+        g->lease_ms = lease_valid(lease) ? lease : 0;
+        return renew(g, lease, now);
+    }
+    /* The others see an expiry first, so a RELEASE after the deadline finds REVOKED. */
+    effect = expire_if_due(g, now);
+    switch (op) {
     case HV_SDZG_CTRL_DROP:
         g->state = HV_SDZG_LOW;
         g->deadline = 0;
@@ -277,14 +319,16 @@ static enum hv_sdzg_effect command(struct hv_sdzg *g, u64 value, u64 now)
         g->last_result = HV_SDZG_RESULT_OK;
         g->link_seen = false;
         return HV_SDZG_EFFECT_LOWER;
-    case HV_SDZG_CTRL_RELEASE:
-        return release(g, now);
-    case HV_SDZG_CTRL_RENEW:
-        return renew(g, now);
-    default:
-        refuse(g, HV_SDZG_REFUSED_OPCODE);
-        g->last_result = HV_SDZG_RESULT_BAD_OPCODE;
-        return HV_SDZG_EFFECT_NONE;
+    case HV_SDZG_CTRL_RELEASE: {
+        enum hv_sdzg_effect r;
+        g->lease_ms = lease_valid(lease) ? lease : 0;
+        r = release(g, lease, now);
+        return r != HV_SDZG_EFFECT_NONE ? r : effect;
+    }
+    default: /* CLEAR_MAX */
+        clear_max(g);
+        g->last_result = HV_SDZG_RESULT_OK;
+        return effect;
     }
 }
 
@@ -302,6 +346,14 @@ static bool access_ok(struct hv_sdzg *g, u64 offset, int width)
     return true;
 }
 
+static bool in_range(u64 offset, u32 base, u32 count, u32 stride, u32 *index)
+{
+    if (offset < base || offset >= (u64)base + (u64)count * stride || (offset - base) % stride)
+        return false;
+    *index = (u32)((offset - base) / stride);
+    return true;
+}
+
 static bool is_quiesce_reg(u64 offset, bool revokes, u32 *index)
 {
     u32 r;
@@ -315,76 +367,23 @@ static bool is_quiesce_reg(u64 offset, bool revokes, u32 *index)
     return false;
 }
 
-static bool is_poll_reg(u64 offset, u32 *cpu)
-{
-    if (offset < HV_SDZG_REG_POLL_GAP_MAX_US(0) || offset >= HV_SDZG_REG_POLL_GAP_MAX_US(HV_SDZG_MAX_CPUS))
-        return false;
-    *cpu = (u32)((offset - HV_SDZG_REG_POLL_GAP_MAX_US(0)) / 4u);
-    return true;
-}
-
-static bool is_ro_reg(u64 offset)
-{
-    u32 i;
-
-    switch (offset) {
-    case HV_SDZG_REG_ID:
-    case HV_SDZG_REG_STATUS:
-    case HV_SDZG_REG_VERSION:
-    case HV_SDZG_REG_GENERATION:
-    case HV_SDZG_REG_REVOKES:
-    case HV_SDZG_REG_REFUSALS:
-    case HV_SDZG_REG_LAST_QUIESCE:
-    case HV_SDZG_REG_TICK_GAP_MAX_US:
-    case HV_SDZG_REG_TICK_GAPS_LONG:
-    case HV_SDZG_REG_REASONS:
-    case HV_SDZG_REG_TICK_GAP_MAX_COVERED_US:
-    case HV_SDZG_REG_TICK_GAPS_LONG_COVERED:
-    case HV_SDZG_REG_TICK_GAP_MAX_READ_US:
-    case HV_SDZG_REG_TICK_SKIPS:
-    case HV_SDZG_REG_ACCESS_TIMEOUTS:
-    case HV_SDZG_REG_GPIO_VIOLATIONS:
-    case HV_SDZG_REG_LINK_FAULTS:
-    case HV_SDZG_REG_LIVE:
-    case HV_SDZG_REG_INHIBITS_CLEARED:
-        return true;
-    default:
-        return is_quiesce_reg(offset, true, &i) || is_quiesce_reg(offset, false, &i) || is_poll_reg(offset, &i);
-    }
-}
+/* Every register except ID, CTRL and STATUS (handled first) is one of these. */
+static bool read_reg(struct hv_sdzg *g, u64 offset, u64 now, u64 *v);
 
 enum hv_sdzg_effect hv_sdzg_write(struct hv_sdzg *g, u64 offset, int width, u64 value, u64 now)
 {
     enum hv_sdzg_effect effect;
+    u64 scratch;
 
     if (!access_ok(g, offset, width))
         return HV_SDZG_EFFECT_NONE;
-    if (offset == HV_SDZG_REG_CTRL) {
-        /* RENEW judges the deadline itself (LATE_RENEW); the others see an expiry first, so a
-         * RELEASE that lands after the deadline finds REVOKED and is refused. */
-        enum hv_sdzg_effect cmd;
-        if (value == HV_SDZG_CTRL_RENEW)
-            return renew(g, now);
-        effect = expire_if_due(g, now);
-        cmd = command(g, value, now);
-        return cmd != HV_SDZG_EFFECT_NONE ? cmd : effect;
-    }
+    if (offset == HV_SDZG_REG_CTRL)
+        return command(g, value, now);
     effect = expire_if_due(g, now);
-    if (offset == HV_SDZG_REG_LEASE_MS) {
-        /* Never touches a live deadline; a refused value zeroes the register (finding 11). */
-        if (value < HV_SDZG_LEASE_MS_MIN || value > HV_SDZG_LEASE_MS_MAX) {
-            refuse(g, HV_SDZG_REFUSED_LEASE);
-            g->lease_ms = 0;
-            g->last_result = HV_SDZG_RESULT_BAD_LEASE;
-        } else {
-            g->lease_ms = (u32)value;
-            g->last_result = HV_SDZG_RESULT_OK;
-        }
-    } else if (is_ro_reg(offset)) {
+    if (offset == HV_SDZG_REG_ID || offset == HV_SDZG_REG_STATUS || read_reg(g, offset, now, &scratch))
         refuse(g, HV_SDZG_REFUSED_RO);
-    } else {
+    else
         refuse(g, HV_SDZG_REFUSED_OFFSET);
-    }
     return effect;
 }
 
@@ -400,47 +399,30 @@ u32 hv_sdzg_ticks_to_us(const struct hv_sdzg *g, u64 ticks)
     return sat(s * 1000000u + (ticks % g->counter_hz) * 1000000u / g->counter_hz);
 }
 
-/* The open interval since the last tick, when it is uncovered (no quiesce since that tick). */
+/* Uncovered length of a gap from start to end, with the first quiesce at first (0 = none). */
+static u64 uncovered_len(const struct hv_sdzg *g, u64 start, u64 end, u64 first)
+{
+    if (first && first >= start && first - start <= ms_ticks(g, HV_SDZG_COVER_MS))
+        return first - start;
+    return end - start;
+}
+
+/* The open interval since the last tick call: its uncovered length so far. */
 static u64 open_uncovered(const struct hv_sdzg *g, u64 now)
 {
     u64 last = __atomic_load_n(&g->tick_last, __ATOMIC_RELAXED);
 
-    if (!__atomic_load_n(&g->tick_seen, __ATOMIC_RELAXED) || g->live.inhibited || now <= last)
+    if (!__atomic_load_n(&g->tick_seen, __ATOMIC_ACQUIRE) || now <= last)
         return 0;
-    return now - last;
+    return uncovered_len(g, last, now, __atomic_load_n(&g->gap_first_at, __ATOMIC_RELAXED));
 }
 
-static u64 max64(u64 a, u64 b)
+static bool read_reg(struct hv_sdzg *g, u64 offset, u64 now, u64 *out)
 {
-    return a > b ? a : b;
-}
-
-static u32 live_word(const struct hv_sdzg *g)
-{
-    return (g->live.inhibited ? HV_SDZG_LIVE_INHIBITED : 0) | (g->live.alive ? HV_SDZG_LIVE_ALIVE : 0) |
-           (g->live.filter_deny ? HV_SDZG_LIVE_FILTER_DENY : 0) | (g->live.amp_bus_ok ? HV_SDZG_LIVE_AMP_BUS_OK : 0) |
-           (g->live.low_ok ? HV_SDZG_LIVE_LOW_OK : 0) | ((g->live.cpus_online > 0xffu ? 0xffu : g->live.cpus_online) << 8);
-}
-
-enum hv_sdzg_effect hv_sdzg_read(struct hv_sdzg *g, u64 offset, int width, u64 now, u64 *value)
-{
-    enum hv_sdzg_effect effect;
-    u32 i;
     u64 v = 0;
+    u32 i;
 
-    *value = 0;
-    if (!access_ok(g, offset, width))
-        return HV_SDZG_EFFECT_NONE;
-    effect = expire_if_due(g, now);
     switch (offset) {
-    case HV_SDZG_REG_ID:
-        *value = HV_SDZG_ID_VALUE;
-        return effect;
-    case HV_SDZG_REG_STATUS:
-        *value = hv_sdzg_status(g); /* state <= 3: never all ones */
-        return effect;
-    case HV_SDZG_REG_CTRL:
-        break; /* write-only */
     case HV_SDZG_REG_LEASE_MS:
         v = g->lease_ms;
         break;
@@ -457,18 +439,17 @@ enum hv_sdzg_effect hv_sdzg_read(struct hv_sdzg *g, u64 offset, int width, u64 n
         v = hv_sdzg_refusals(g);
         break;
     case HV_SDZG_REG_LAST_QUIESCE:
-        v = (g->last_quiesce & 0xffffu) | ((g->quiesces > 0xffffu ? 0xffffu : g->quiesces) << 16);
-        if (v > HV_SDZG_REG_MAX)
-            v = (v & 0xffffu) | (0x7fffull << 16);
+        v = (g->last_quiesce & 0xffffu) | ((u64)(g->quiesces > 0x7fffu ? 0x7fffu : g->quiesces) << 16);
         break;
     case HV_SDZG_REG_TICK_GAP_MAX_US:
         v = hv_sdzg_ticks_to_us(g, max64(__atomic_load_n(&g->tick_gap_max, __ATOMIC_RELAXED), open_uncovered(g, now)));
         break;
     case HV_SDZG_REG_TICK_GAPS_LONG:
-        v = __atomic_load_n(&g->tick_gaps_long, __ATOMIC_RELAXED);
+        v = (u64)__atomic_load_n(&g->tick_gaps_long, __ATOMIC_RELAXED) +
+            (open_uncovered(g, now) > ms_ticks(g, HV_SDZG_TICK_GAP_LONG_MS) ? 1u : 0u);
         break;
-    case HV_SDZG_REG_REASONS:
-        v = (g->reason & 0xffu) | ((g->last_revoke & 0xffu) << 8) | ((g->last_result & 0xffu) << 16);
+    case HV_SDZG_REG_RESULT:
+        v = (g->last_seq & 0xffffu) | ((g->last_result & 0xffu) << 16) | ((u64)(g->reason & 0x7fu) << 24);
         break;
     case HV_SDZG_REG_TICK_GAP_MAX_COVERED_US:
         v = hv_sdzg_ticks_to_us(g, __atomic_load_n(&g->tick_gap_max_covered, __ATOMIC_RELAXED));
@@ -477,7 +458,7 @@ enum hv_sdzg_effect hv_sdzg_read(struct hv_sdzg *g, u64 offset, int width, u64 n
         v = __atomic_load_n(&g->tick_gaps_long_covered, __ATOMIC_RELAXED);
         break;
     case HV_SDZG_REG_TICK_GAP_MAX_READ_US:
-        v = hv_sdzg_ticks_to_us(g, max64(__atomic_exchange_n(&g->tick_gap_max_read, 0, __ATOMIC_RELAXED),
+        v = hv_sdzg_ticks_to_us(g, max64(__atomic_load_n(&g->tick_gap_max_read, __ATOMIC_RELAXED),
                                          open_uncovered(g, now)));
         break;
     case HV_SDZG_REG_TICK_SKIPS:
@@ -492,24 +473,66 @@ enum hv_sdzg_effect hv_sdzg_read(struct hv_sdzg *g, u64 offset, int width, u64 n
     case HV_SDZG_REG_LINK_FAULTS:
         v = g->link_faults;
         break;
-    case HV_SDZG_REG_LIVE:
-        v = live_word(g);
+    case HV_SDZG_REG_FACTS:
+        v = hv_sdzg_facts_word(g);
         break;
     case HV_SDZG_REG_INHIBITS_CLEARED:
         v = __atomic_load_n(&g->inhibits_cleared, __ATOMIC_RELAXED);
+        break;
+    case HV_SDZG_REG_DENIALS:
+        v = g->denials;
+        break;
+    case HV_SDZG_REG_REASONS:
+        v = (g->reason & 0xffu) | ((g->last_revoke & 0xffu) << 8) | ((g->last_result & 0xffu) << 16);
+        break;
+    case HV_SDZG_REG_LONG_GAPS_SEEN:
+        v = __atomic_load_n(&g->long_gaps_seen, __ATOMIC_RELAXED);
         break;
     default:
         if (is_quiesce_reg(offset, true, &i))
             v = g->quiesce_revokes[i];
         else if (is_quiesce_reg(offset, false, &i))
             v = g->quiesce_idle[i];
-        else if (is_poll_reg(offset, &i))
-            v = hv_sdzg_ticks_to_us(g, __atomic_load_n(&g->poll_gap_max[i], __ATOMIC_RELAXED));
-        else
-            refuse(g, HV_SDZG_REFUSED_OFFSET);
+        else if (in_range(offset, HV_SDZG_REG_POLL_GAP_MAX_US(0), HV_SDZG_MAX_CPUS, 4, &i))
+            v = hv_sdzg_ticks_to_us(g, __atomic_load_n(&g->poll[i].gap_max, __ATOMIC_RELAXED));
+        else if (in_range(offset, HV_SDZG_REG_POLL_GAP_MAX_READ_US(0), HV_SDZG_MAX_CPUS, 4, &i))
+            v = hv_sdzg_ticks_to_us(g, __atomic_load_n(&g->poll[i].gap_max_read, __ATOMIC_RELAXED));
+        else if (in_range(offset, HV_SDZG_REG_POLL_GAP_MAX_COVERED_US(0), HV_SDZG_MAX_CPUS, 4, &i))
+            v = hv_sdzg_ticks_to_us(g, __atomic_load_n(&g->poll[i].gap_max_covered, __ATOMIC_RELAXED));
+        else if (in_range(offset, HV_SDZG_REG_DENY(0), HV_SDZG_DENY_SLOTS, 4, &i))
+            v = g->deny[i];
+        else if (in_range(offset, HV_SDZG_REG_LONG_GAP(0), HV_SDZG_LONG_GAP_SLOTS * 3u, 4, &i)) {
+            const struct hv_sdzg_long_gap *e = &g->long_gap[i / 3u];
+            if (i % 3u == 0)
+                v = hv_sdzg_ticks_to_us(g, e->duration);
+            else if (i % 3u == 1)
+                v = (e->reasons & 0xffffu) | ((u64)(e->quiesces > 0x7fffu ? 0x7fffu : e->quiesces) << 16);
+            else
+                v = e->first_offset == ~0ull ? HV_SDZG_NO_QUIESCE_OFFSET : hv_sdzg_ticks_to_us(g, e->first_offset);
+        } else
+            return false;
         break;
     }
-    *value = sat(v);
+    *out = sat(v);
+    return true;
+}
+
+enum hv_sdzg_effect hv_sdzg_read(struct hv_sdzg *g, u64 offset, int width, u64 now, u64 *value)
+{
+    enum hv_sdzg_effect effect;
+
+    *value = 0;
+    if (!access_ok(g, offset, width))
+        return HV_SDZG_EFFECT_NONE;
+    effect = expire_if_due(g, now);
+    if (offset == HV_SDZG_REG_ID)
+        *value = HV_SDZG_ID_VALUE;
+    else if (offset == HV_SDZG_REG_STATUS)
+        *value = hv_sdzg_status(g); /* state <= 3: never all ones */
+    else if (offset == HV_SDZG_REG_CTRL)
+        *value = 0; /* write-only */
+    else if (!read_reg(g, offset, now, value))
+        refuse(g, HV_SDZG_REFUSED_OFFSET);
     return effect;
 }
 
@@ -561,17 +584,18 @@ enum hv_sdzg_effect hv_sdzg_link_fault(struct hv_sdzg *g)
 
 enum hv_sdzg_effect hv_sdzg_quiesce(struct hv_sdzg *g, u32 reason, u32 detail)
 {
+    bool latch;
+
     if (reason >= HV_SDZG_QUIESCE_COUNT)
         reason = HV_SDZG_QUIESCE_OTHER;
+    latch = hv_sdzg_quiesce_latches(reason);
     g->last_quiesce = reason | ((detail & 0xffu) << 8);
     inc(&g->quiesces);
-    bool latch = reason == HV_SDZG_QUIESCE_PSCI && detail == 0;
-
     if (latch)
-        g->reset_latched = true;
+        g->latched = true;
     if (g->state == HV_SDZG_GRANTED) {
         inc(&g->quiesce_revokes[reason]);
-        return revoke(g, latch                              ? HV_SDZG_REASON_RESET
+        return revoke(g, latch                              ? HV_SDZG_REASON_LATCHED
                          : reason == HV_SDZG_QUIESCE_EXPIRY ? HV_SDZG_REASON_EXPIRED
                                                             : HV_SDZG_REASON_QUIESCE);
     }
@@ -584,27 +608,29 @@ enum hv_sdzg_effect hv_sdzg_reset(struct hv_sdzg *g)
     return hv_sdzg_quiesce(g, HV_SDZG_QUIESCE_PSCI, 0);
 }
 
-static void store_max(u64 *slot, u64 v)
-{
-    if (v > __atomic_load_n(slot, __ATOMIC_RELAXED))
-        __atomic_store_n(slot, v, __ATOMIC_RELAXED);
-}
-
 /* Single writer (the tick CPU); the page reads these racily, which is fine for a receipt. */
-void hv_sdzg_tick_gap(struct hv_sdzg *g, u64 now, bool covered)
+void hv_sdzg_tick_gap(struct hv_sdzg *g, u64 now, u32 reasons, u32 quiesces, u64 first_at)
 {
     if (g->tick_seen && now > g->tick_last) {
-        u64 gap = now - g->tick_last;
-        bool lng = gap > ms_ticks(g, HV_SDZG_TICK_GAP_LONG_MS);
-        if (covered) {
+        u64 start = g->tick_last, gap = now - start, unc = uncovered_len(g, start, now, first_at);
+        u64 lng = ms_ticks(g, HV_SDZG_TICK_GAP_LONG_MS);
+
+        store_max(&g->tick_gap_max, unc);
+        store_max(&g->tick_gap_max_read, unc);
+        if (unc > lng)
+            inc_atomic(&g->tick_gaps_long);
+        if (unc < gap) {
             store_max(&g->tick_gap_max_covered, gap);
-            if (lng)
+            if (gap > lng)
                 inc_atomic(&g->tick_gaps_long_covered);
-        } else {
-            store_max(&g->tick_gap_max, gap);
-            store_max(&g->tick_gap_max_read, gap);
-            if (lng)
-                inc_atomic(&g->tick_gaps_long);
+        }
+        if (gap > lng) {
+            struct hv_sdzg_long_gap *e = &g->long_gap[g->long_gaps_seen % HV_SDZG_LONG_GAP_SLOTS];
+            e->duration = gap;
+            e->reasons = reasons;
+            e->quiesces = quiesces;
+            e->first_offset = first_at && first_at >= start ? first_at - start : ~0ull;
+            inc_atomic(&g->long_gaps_seen);
         }
     }
     __atomic_store_n(&g->tick_last, now, __ATOMIC_RELAXED);
@@ -619,54 +645,42 @@ bool hv_sdzg_cadence_ok(u32 tick_hz)
 
 /*
  * Runtime layer (see hv_apple_audio_guard.h): lock, pending quiesces, the single raise, the
- * published deadline word.  Memory ordering: a quiesce publishes (pending count, pending_any,
- * seq: seq_cst), fences, writes SDZ low and only then tries the lock; a lock holder re-reads seq
- * after its raise behind a full fence, and re-reads pending_any after its unlock behind a full
- * fence.  In each pair at least one side sees the other's store, so SDZ ends low and the grant
- * ends REVOKED whichever runs last.
+ * published deadline word.  Memory ordering: a quiesce publishes (latch, pending count,
+ * pending_any, seq: seq_cst), fences, writes SDZ low and only then tries the lock; a lock holder
+ * re-reads seq after its raise behind a full fence, and re-reads pending_any after its unlock behind
+ * a full fence.  In each pair at least one side sees the other's store, so SDZ ends low and the
+ * grant ends REVOKED whichever runs last.
  */
 static u64 rt_now(struct hv_sdzg_rt *rt)
 {
     return rt->ops->now(rt->ops->ctx);
 }
 
-/* Every SDZ low write of the guard; records the time for the minimum low time. */
+/* Every SDZ low write of the guard; records when the pin last went from high to low (A11). */
 static void rt_pin_low(struct hv_sdzg_rt *rt)
 {
     if (!rt->ops || !rt->ops->write)
         return;
     rt->ops->write(rt->ops->ctx, false);
-    __atomic_store_n(&rt->last_low_at, rt->ops->now ? rt_now(rt) : 1u, __ATOMIC_RELAXED);
+    if (__atomic_exchange_n(&rt->pin_high, 0u, __ATOMIC_SEQ_CST))
+        __atomic_store_n(&rt->high_end_at, rt->ops->now ? max64(rt_now(rt), 1u) : 1u, __ATOMIC_SEQ_CST);
 }
 
 void hv_sdzg_rt_init(struct hv_sdzg_rt *rt, const struct hv_sdzg_facts *facts, u64 counter_hz,
                      const struct hv_sdzg_pin_ops *ops)
 {
+    unsigned char *p = (unsigned char *)rt;
     u32 i;
 
+    rt->ops = 0; /* unprepared while it is being built */
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    for (i = 0; i < sizeof(*rt); i++)
+        p[i] = 0;
     hv_sdzg_init(&rt->g, facts, counter_hz);
-    rt->ops = ops;
-    rt->owner = 0;
-    rt->seq = 0;
-    rt->tick_seq = 0;
-    rt->section_seq = 0;
-    rt->pending_any = 0;
-    for (i = 0; i < HV_SDZG_QUIESCE_COUNT; i++) {
-        rt->pending[i] = 0;
-        rt->pending_detail[i] = 0;
-    }
+    /* A9: inhibited from init until the first executed guard tick. */
+    rt->tick_seq = ~0u;
     rt->last_reason = HV_SDZG_QUIESCE_OTHER;
-    rt->raises_aborted = 0;
-    rt->word = 0;
-    rt->word_local = 0;
-    rt->last_low_at = 0;
-    for (i = 0; i < HV_SDZG_MAX_CPUS; i++)
-        rt->poll_last[i] = 0;
-    rt->lock_fail_since = 0;
-    rt->next_pin_check = 0;
-    rt->next_measure = 0;
-    rt->section_status = 0;
-    rt->transitions = 0;
+    __atomic_store_n(&rt->ops, ops, __ATOMIC_RELEASE);
 }
 
 static void rt_drain(struct hv_sdzg_rt *rt)
@@ -695,36 +709,38 @@ static void rt_quiesced_during_section(struct hv_sdzg_rt *rt)
 }
 #endif
 
-/* D1/D2/D4/D5/D6 and the minimum low time, as of now. */
+/* D1/D2/D4/D5/D6, the latch and the minimum low time, as of now. */
 static void rt_refresh_live(struct hv_sdzg_rt *rt, u64 now)
 {
     const struct hv_sdzg_pin_ops *o = rt->ops;
     struct hv_sdzg_live *l = &rt->g.live;
-    u64 alive_at = 0, low_at = __atomic_load_n(&rt->last_low_at, __ATOMIC_RELAXED);
-    u32 c;
+    u64 tick = __atomic_load_n(&rt->tick_exec_at, __ATOMIC_SEQ_CST);
+    u64 high_end = __atomic_load_n(&rt->high_end_at, __ATOMIC_SEQ_CST);
 
     l->inhibited = __atomic_load_n(&rt->seq, __ATOMIC_SEQ_CST) != __atomic_load_n(&rt->tick_seq, __ATOMIC_SEQ_CST);
-    if (__atomic_load_n(&rt->g.tick_seen, __ATOMIC_ACQUIRE))
-        alive_at = __atomic_load_n(&rt->g.tick_last, __ATOMIC_RELAXED);
-    for (c = 0; c < HV_SDZG_MAX_CPUS; c++)
-        alive_at = max64(alive_at, __atomic_load_n(&rt->poll_last[c], __ATOMIC_RELAXED));
-    l->alive = alive_at && now >= alive_at && now - alive_at <= ms_ticks(&rt->g, HV_SDZG_ALIVE_MS);
+    /* D2: an executed guard tick only (polls never count); a stamp later than this clock read
+     * (another CPU's tick between the two loads) is alive, not stale (A2). */
+    l->alive = tick && (now < tick || now - tick <= ms_ticks(&rt->g, HV_SDZG_ALIVE_MS));
     l->cpus_online = o->guest_cpus_online ? o->guest_cpus_online(o->ctx) : 0;
     l->filter_deny = o->filter_deny_active ? o->filter_deny_active(o->ctx) : false;
     l->amp_bus_ok = o->amp_bus_refused ? !o->amp_bus_refused(o->ctx) : false;
-    l->low_ok = !low_at || (now >= low_at && now - low_at >= ms_ticks(&rt->g, HV_SDZG_MIN_LOW_MS));
+    /* A11: counted from the last moment the pin was actually high; a later stamp is not ok. */
+    l->low_ok = !high_end || (now >= high_end && now - high_end >= ms_ticks(&rt->g, HV_SDZG_MIN_LOW_MS));
+    if (__atomic_load_n(&rt->latched, __ATOMIC_SEQ_CST))
+        rt->g.latched = true;
 }
 
 bool hv_sdzg_rt_enter(struct hv_sdzg_rt *rt, u32 cpu)
 {
     u32 expected = 0;
 
-    if (!__atomic_compare_exchange_n(&rt->owner, &expected, cpu + 1u, false, __ATOMIC_ACQUIRE,
+    if (!__atomic_compare_exchange_n(&rt->owner, &expected, cpu + 1u, false, __ATOMIC_SEQ_CST,
                                      __ATOMIC_RELAXED))
         return false;
     /* seq first: a quiesce published after this load is seen by the raise re-check. */
     rt->section_seq = __atomic_load_n(&rt->seq, __ATOMIC_SEQ_CST);
     rt->section_status = hv_sdzg_status(&rt->g);
+    TEST_POINT(rt, HV_SDZG_TP_ENTER_SNAPSHOT);
     rt_drain(rt);
     if (rt->ops && rt->ops->now)
         rt_refresh_live(rt, rt_now(rt));
@@ -776,8 +792,10 @@ void hv_sdzg_rt_leave(struct hv_sdzg_rt *rt)
         rt_drain(rt);
         rt_sync_word(rt);
         rt_record_transition(rt);
-        __atomic_store_n(&rt->owner, 0u, __ATOMIC_RELEASE);
+        TEST_POINT(rt, HV_SDZG_TP_LEAVE_DRAINED);
+        __atomic_store_n(&rt->owner, 0u, __ATOMIC_SEQ_CST);
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        TEST_POINT(rt, HV_SDZG_TP_LEAVE_UNLOCKED);
         /* A quiesce that found the lock taken left its work here. */
         if (!__atomic_load_n(&rt->pending_any, __ATOMIC_SEQ_CST) || !hv_sdzg_rt_enter(rt, cpu))
             return;
@@ -794,6 +812,7 @@ void hv_sdzg_rt_apply(struct hv_sdzg_rt *rt, enum hv_sdzg_effect effect)
             rt_quiesced_during_section(rt);
             return;
         }
+        __atomic_store_n(&rt->pin_high, 1u, __ATOMIC_SEQ_CST); /* before the write: A11 sees it */
         rt->ops->write(rt->ops->ctx, true);
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
         if (__atomic_load_n(&rt->seq, __ATOMIC_SEQ_CST) != rt->section_seq) {
@@ -853,39 +872,48 @@ void hv_sdzg_rt_mmio(struct hv_sdzg_rt *rt, u32 cpu, u64 ipa, bool write, int wi
 
 void hv_sdzg_rt_tick(struct hv_sdzg_rt *rt, u32 cpu)
 {
-    bool read_link = false, due_pin, due_measure;
+    bool read_link = false, due_pin, due_measure, inhibited;
     u32 seq, status;
     u64 now;
 
     if (!rt->ops)
         return;
     now = rt_now(rt);
-    /* D1: this tick executes; quiesces published before this load stop inhibiting. */
-    seq = __atomic_load_n(&rt->seq, __ATOMIC_SEQ_CST);
-    if (seq != __atomic_load_n(&rt->tick_seq, __ATOMIC_SEQ_CST)) {
-        hv_sdzg_tick_gap(&rt->g, now, true);
-        inc_atomic(&rt->g.inhibits_cleared);
-    } else {
-        hv_sdzg_tick_gap(&rt->g, now, false);
-    }
-    __atomic_store_n(&rt->tick_seq, seq, __ATOMIC_SEQ_CST);
+    /* Receipt: every call closes the gap since the previous call, with the quiesces inside it. */
+    hv_sdzg_tick_gap(&rt->g, now, __atomic_exchange_n(&rt->g.gap_reasons, 0u, __ATOMIC_SEQ_CST),
+                     __atomic_exchange_n(&rt->g.gap_quiesces, 0u, __ATOMIC_SEQ_CST),
+                     __atomic_exchange_n(&rt->g.gap_first_at, 0ull, __ATOMIC_SEQ_CST));
     due_pin = now >= rt->next_pin_check;
     due_measure = rt->g.facts.platform_ok && now >= rt->next_measure;
+    inhibited = __atomic_load_n(&rt->seq, __ATOMIC_SEQ_CST) != __atomic_load_n(&rt->tick_seq, __ATOMIC_SEQ_CST);
     if (__atomic_load_n(&rt->g.state, __ATOMIC_RELAXED) != HV_SDZG_GRANTED &&
-        !__atomic_load_n(&rt->pending_any, __ATOMIC_RELAXED) && !due_pin && !due_measure)
+        !__atomic_load_n(&rt->pending_any, __ATOMIC_RELAXED) && !due_pin && !due_measure && !inhibited) {
+        rt->lock_fail_since = 0; /* A10: only consecutive failures count */
         return;
+    }
     if (!hv_sdzg_rt_enter(rt, cpu)) {
+        /* A4: a skipped tick neither clears the inhibit nor stamps liveness. */
         inc_atomic(&rt->g.tick_skips);
         if (!rt->lock_fail_since) {
-            rt->lock_fail_since = now ? now : 1u;
+            rt->lock_fail_since = max64(now, 1u);
         } else if (now - rt->lock_fail_since >= ms_ticks(&rt->g, HV_SDZG_LOCK_STUCK_MS)) {
             /* Finding 9: the holder is gone; the quiesce primitive needs no lock. */
-            rt->lock_fail_since = now ? now : 1u;
+            rt->lock_fail_since = max64(now, 1u);
             hv_sdzg_rt_quiesce(rt, cpu, HV_SDZG_QUIESCE_LOCK_STUCK, 0);
         }
         return;
     }
     rt->lock_fail_since = 0;
+    /* D1: this tick executes; quiesces published before this load stop inhibiting. */
+    seq = __atomic_load_n(&rt->seq, __ATOMIC_SEQ_CST);
+    TEST_POINT(rt, HV_SDZG_TP_TICK_SEQ);
+    {
+        u32 old = __atomic_load_n(&rt->tick_seq, __ATOMIC_SEQ_CST);
+        if (seq != old && old != ~0u) /* ~0: the init inhibit (A9), not a quiesce */
+            inc_atomic(&rt->g.inhibits_cleared);
+    }
+    __atomic_store_n(&rt->tick_seq, seq, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&rt->tick_exec_at, max64(now, 1u), __ATOMIC_SEQ_CST); /* D2 */
     hv_sdzg_rt_apply(rt, hv_sdzg_tick(&rt->g, now, &read_link));
     if (read_link && rt->ops->read_link) {
         u32 link = 0;
@@ -895,11 +923,12 @@ void hv_sdzg_rt_tick(struct hv_sdzg_rt *rt, u32 cpu)
             hv_sdzg_rt_apply(rt, hv_sdzg_link_fault(&rt->g));
     }
     status = rt->g.state;
-    if (status != HV_SDZG_GRANTED && due_pin && rt->ops->read_pin) {
-        /* D5: not granted, so SDZ must read low; a high pin is a violation, driven low. */
+    if (status != HV_SDZG_GRANTED && due_pin) {
         rt->next_pin_check = now + ms_ticks(&rt->g, HV_SDZG_PIN_CHECK_MS);
-        if (rt->ops->read_pin(rt->ops->ctx) & HV_SDZG_GPIO_DATA) {
+        /* D5: not granted, so SDZ must read low; a high pin is a violation, driven low. */
+        if (rt->ops->read_pin && (rt->ops->read_pin(rt->ops->ctx) & HV_SDZG_GPIO_DATA)) {
             inc(&rt->g.gpio_violations);
+            __atomic_store_n(&rt->pin_high, 1u, __ATOMIC_SEQ_CST); /* it was high: A11 */
             rt_pin_low(rt);
         }
     }
@@ -918,39 +947,93 @@ void hv_sdzg_rt_tick(struct hv_sdzg_rt *rt, u32 cpu)
 
 void hv_sdzg_rt_poll(struct hv_sdzg_rt *rt, u32 cpu)
 {
-    u64 now, word, last;
+    const struct hv_sdzg_pin_ops *ops = rt->ops;
+    u64 now, word;
 
-    if (!rt->ops)
-        return;
-    now = rt_now(rt);
+    if (!ops)
+        return; /* not prepared: touch nothing */
+    now = ops->now(ops->ctx);
     if (cpu < HV_SDZG_MAX_CPUS) {
-        last = __atomic_load_n(&rt->poll_last[cpu], __ATOMIC_RELAXED);
-        if (last && now > last)
-            store_max(&rt->g.poll_gap_max[cpu], now - last);
-        __atomic_store_n(&rt->poll_last[cpu], now ? now : 1u, __ATOMIC_RELAXED);
+        struct hv_sdzg_poll_rec *p = &rt->g.poll[cpu];
+        u64 last = p->last;
+        u32 epoch = __atomic_load_n(&rt->g.proxy_epoch, __ATOMIC_RELAXED);
+        if (last && now > last) {
+            /* A5: a gap in which this CPU quiesced (CPU_OFF, its own proxy entry) or the host held
+             * a session (any PROXY) is counted apart. */
+            if (__atomic_load_n(&p->own_quiesce, __ATOMIC_RELAXED) || epoch != p->proxy_epoch) {
+                store_max(&p->gap_max_covered, now - last);
+            } else {
+                store_max(&p->gap_max, now - last);
+                store_max(&p->gap_max_read, now - last);
+            }
+        }
+        if (__atomic_load_n(&p->own_quiesce, __ATOMIC_RELAXED))
+            __atomic_store_n(&p->own_quiesce, 0u, __ATOMIC_RELAXED);
+        p->proxy_epoch = epoch;
+        __atomic_store_n(&p->last, max64(now, 1u), __ATOMIC_RELAXED);
     }
     word = __atomic_load_n(&rt->word, __ATOMIC_ACQUIRE);
     if (!word || now < word)
         return;
     if (!__atomic_compare_exchange_n(&rt->word, &word, 0, false, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED))
         return; /* another poller or the holder got there first */
+    TEST_POINT(rt, HV_SDZG_TP_POLL_CLAIMED);
+    rt_pin_low(rt); /* first action after the claim: closes the "high with word 0" window */
     inc_atomic(&rt->g.expiries);
     hv_sdzg_rt_quiesce(rt, cpu, HV_SDZG_QUIESCE_EXPIRY, 0);
 }
 
+static bool add_capped(u32 *slot, u32 cap)
+{
+    u32 v = __atomic_load_n(slot, __ATOMIC_RELAXED);
+
+    while (v < cap)
+        if (__atomic_compare_exchange_n(slot, &v, v + 1u, false, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED))
+            return true;
+    return false;
+}
+
 void hv_sdzg_rt_quiesce(struct hv_sdzg_rt *rt, u32 cpu, u32 reason, u32 detail)
 {
+    struct hv_sdzg_poll_rec *own;
+
+    if (!rt->ops)
+        return; /* not prepared (possibly MMU off): no atomics */
+    own = cpu < HV_SDZG_MAX_CPUS ? &rt->g.poll[cpu] : 0;
+    if (own) {
+        if (own->nest) { /* re-entry on this CPU, e.g. a fault in the pin access: the outer call writes */
+            own->nested++;
+            return;
+        }
+        own->nest = 1;
+        __atomic_store_n(&own->own_quiesce, 1u, __ATOMIC_RELAXED);
+    }
     if (reason >= HV_SDZG_QUIESCE_COUNT)
         reason = HV_SDZG_QUIESCE_OTHER;
+    if (hv_sdzg_quiesce_latches(reason))
+        __atomic_store_n(&rt->latched, 1u, __ATOMIC_SEQ_CST); /* A6: decided here, from the reason */
+    if (reason == HV_SDZG_QUIESCE_PROXY)
+        __atomic_add_fetch(&rt->g.proxy_epoch, 1u, __ATOMIC_RELAXED);
     __atomic_store_n(&rt->pending_detail[reason], detail, __ATOMIC_RELAXED);
     __atomic_store_n(&rt->last_reason, reason, __ATOMIC_RELAXED);
-    __atomic_add_fetch(&rt->pending[reason], 1u, __ATOMIC_SEQ_CST);
+    if (!add_capped(&rt->pending[reason], HV_SDZG_PENDING_MAX))
+        inc_atomic(&rt->pending_dropped);
     __atomic_store_n(&rt->pending_any, 1u, __ATOMIC_SEQ_CST);
+    /* A5: the quiesces inside the current tick gap */
+    __atomic_or_fetch(&rt->g.gap_reasons, 1u << reason, __ATOMIC_RELAXED);
+    inc_atomic(&rt->g.gap_quiesces);
+    {
+        u64 zero = 0;
+        (void)__atomic_compare_exchange_n(&rt->g.gap_first_at, &zero, rt->ops->now ? max64(rt_now(rt), 1u) : 1u, false,
+                                          __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+    }
     __atomic_add_fetch(&rt->seq, 1, __ATOMIC_SEQ_CST);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     rt_pin_low(rt);
     if (hv_sdzg_rt_enter(rt, cpu))
         hv_sdzg_rt_leave(rt);
+    if (own)
+        own->nest = 0;
 }
 
 #ifndef HV_APPLE_AUDIO_GUARD_HOST_TEST
@@ -958,6 +1041,7 @@ void hv_sdzg_rt_quiesce(struct hv_sdzg_rt *rt, u32 cpu, u32 reason, u32 detail)
 /*
  * EL2 glue: the injected operations and the m1n1 entry points.  All logic is in the runtime layer
  * above.  Nothing here prints except the prepare line and hv_apple_audio_guard_report().
+ * hv_apple_audio_guard_glue_test compiles this part against stubbed m1n1 primitives.
  */
 static struct hv_sdzg_rt rt;
 static u64 sdz_word; /* AP GPIO pin word of SDZ; 0 = not armed (never raised) */
@@ -991,7 +1075,7 @@ static u32 sdz_pin_read(void *ctx)
 
 /* Finding 8: the SERDES read is guarded like hv_pa_read (skip the faulting load, count it), with
  * SError unmasked for the read so a fabric error is taken here, not later with the guard off.
- * Runs in the guard tick, under the big lock that serialises exc_guard. */
+ * Runs in the guard tick, under the big lock that serialises exc_guard (A12: existing class). */
 static bool speaker_link_read(void *ctx, u32 *status)
 {
     u64 daif = mrs(DAIF);
@@ -1036,8 +1120,16 @@ static bool env_amp_refused(void *ctx)
     return hv_apple_audio_amp_bus_refused ? hv_apple_audio_amp_bus_refused() : true;
 }
 
-static struct hv_sdzg_pin_ops pin_ops = {sdz_pin_write, sdz_pin_read, speaker_link_read, counter_now,
-                                         env_cpus,      env_filter,   env_amp_refused,   NULL};
+static struct hv_sdzg_pin_ops pin_ops = {
+    .write = NULL, /* set by prepare when the SDZ hold is armed */
+    .read_pin = sdz_pin_read,
+    .read_link = speaker_link_read,
+    .now = counter_now,
+    .guest_cpus_online = env_cpus,
+    .filter_deny_active = env_filter,
+    .amp_bus_refused = env_amp_refused,
+    .ctx = NULL,
+};
 
 static bool guard_mmio(struct exc_info *ctx, u64 addr, u64 *val, bool write, int width)
 {
@@ -1078,25 +1170,51 @@ void hv_apple_audio_guard_report(void)
     const struct hv_sdzg *g = &rt.g;
     u32 r, i, n;
 
-    printf("HV: audio SDZ guard status=0x%08x gen=%u live=0x%x tick gap_max=%uus long=%u covered_max=%uus "
+    printf("HV: audio SDZ guard status=0x%08x facts=0x%08x gen=%u tick gap_max=%uus long=%u covered_max=%uus "
            "covered_long=%u inhibits_cleared=%u skips=%u timeouts=%u violations=%u link_faults=%u expiries=%u "
-           "aborted=%u\n",
-           hv_sdzg_status(g), g->generation, live_word(g), hv_sdzg_ticks_to_us(g, g->tick_gap_max),
+           "aborted=%u denials=%u coalesced=%u\n",
+           hv_sdzg_status(g), hv_sdzg_facts_word(g), g->generation, hv_sdzg_ticks_to_us(g, g->tick_gap_max),
            g->tick_gaps_long, hv_sdzg_ticks_to_us(g, g->tick_gap_max_covered), g->tick_gaps_long_covered,
-           g->inhibits_cleared, g->tick_skips, g->access_timeouts, g->gpio_violations, g->link_faults, g->expiries, rt.raises_aborted);
+           g->inhibits_cleared, g->tick_skips, g->access_timeouts, g->gpio_violations, g->link_faults, g->expiries,
+           rt.raises_aborted, g->denials, rt.pending_dropped);
     printf("HV: audio SDZ guard serdes(no grant) reads=%u faults=%u last=0x%08x quiesces=%u last=0x%x "
            "revokes/idle:",
            g->measure_reads, g->measure_faults, g->measure_last, g->quiesces, g->last_quiesce);
     for (r = 0; r < HV_SDZG_QUIESCE_COUNT; r++)
         printf(" %u/%u", g->quiesce_revokes[r], g->quiesce_idle[r]);
-    printf(" poll_gap_us:");
-    for (i = 0; i < HV_SDZG_MAX_CPUS; i++)
-        printf(" %u", hv_sdzg_ticks_to_us(g, g->poll_gap_max[i]));
+    printf(" deny:");
+    for (r = 0; r < HV_SDZG_DENY_SLOTS; r++)
+        if (g->deny[r])
+            printf(" %u=%u", r, g->deny[r]);
     printf("\n");
+    printf("HV: audio SDZ guard poll_gap_us (uncovered/since-clear/covered, nested):");
+    for (i = 0; i < HV_SDZG_MAX_CPUS; i++)
+        printf(" %u/%u/%u,%u", hv_sdzg_ticks_to_us(g, g->poll[i].gap_max), hv_sdzg_ticks_to_us(g, g->poll[i].gap_max_read),
+               hv_sdzg_ticks_to_us(g, g->poll[i].gap_max_covered), g->poll[i].nested);
+    printf("\n");
+    n = g->long_gaps_seen < HV_SDZG_LONG_GAP_SLOTS ? g->long_gaps_seen : HV_SDZG_LONG_GAP_SLOTS;
+    for (i = g->long_gaps_seen - n; i < g->long_gaps_seen; i++) {
+        const struct hv_sdzg_long_gap *e = &g->long_gap[i % HV_SDZG_LONG_GAP_SLOTS];
+        printf("HV: audio SDZ guard long gap %u: %uus reasons=0x%x quiesces=%u first_quiesce=%dus\n", i,
+               hv_sdzg_ticks_to_us(g, e->duration), e->reasons, e->quiesces,
+               e->first_offset == ~0ull ? -1 : (int)hv_sdzg_ticks_to_us(g, e->first_offset));
+    }
     n = rt.transitions < HV_SDZG_TRANSITIONS ? rt.transitions : HV_SDZG_TRANSITIONS;
     for (i = rt.transitions - n; i < rt.transitions; i++)
         printf("HV: audio SDZ guard transition %u at=0x%lx status=0x%08x\n", i,
                rt.ring[i % HV_SDZG_TRANSITIONS].at, rt.ring[i % HV_SDZG_TRANSITIONS].status);
+}
+
+/* CPUs of the machine (A7): the boot CPU and every secondary m1n1 started. */
+static u32 machine_cpu_count(void)
+{
+    u32 n = 0;
+    int i;
+
+    for (i = 0; i < MAX_CPUS; i++)
+        if (i == boot_cpu_idx || smp_is_alive(i))
+            n++;
+    return n;
 }
 
 void hv_apple_audio_guard_prepare_runtime(void)
@@ -1107,20 +1225,19 @@ void hv_apple_audio_guard_prepare_runtime(void)
 
     hv_apple_audio_release_facts(&launch);
     facts = hv_sdzg_launch_facts(launch.platform_ok, launch.failed_mask, launch.platform_refused, launch.sdz_armed,
-                                 hv_boot_tick_rate(), hv_runtime_tick_rate());
+                                 hv_boot_tick_rate(), hv_runtime_tick_rate(), machine_cpu_count());
     /* Before the guest runs: no other CPU uses the guard yet. */
     sdz_word = launch.sdz_armed ? hv_sdzg_pin_word(launch.sdz_gpio_base) : 0;
-    if (!sdz_word)
-        pin_ops.write = NULL;
+    pin_ops.write = sdz_word ? sdz_pin_write : NULL;
     hv_sdzg_rt_init(&rt, &facts, mrs(CNTFRQ_EL0), &pin_ops);
     /* The page exists whenever the guard is built, so the driver's _CRS resource always answers
      * (DENIED with a reason when a condition is missing) instead of faulting at stage 2. */
     ret = hv_map_hook(HV_SDZG_IPA, guard_mmio, HV_SDZG_SIZE);
     printf("HV: audio SDZ guard page %s at 0x%lx..0x%lx (layout %u, %s) platform=%u armed=%u cadence=%u "
-           "sdz_word=0x%lx tx_serdes=0x%lx amp_getter=%u ret=%d\n",
+           "cpus=%u sdz_word=0x%lx tx_serdes=0x%lx amp_getter=%u ret=%d\n",
            ret >= 0 ? "mapped" : "map failed", (u64)HV_SDZG_IPA, (u64)(HV_SDZG_IPA + HV_SDZG_SIZE),
            HV_SDZG_LAYOUT_VERSION, facts.release_built ? "release" : "guard", facts.platform_ok, facts.guard_armed,
-           facts.cadence_ok, sdz_word, (u64)HV_SDZG_SPEAKER_TX_SERDES_STATUS,
+           facts.cadence_ok, facts.cpu_count, sdz_word, (u64)HV_SDZG_SPEAKER_TX_SERDES_STATUS,
            hv_apple_audio_amp_bus_refused != NULL, ret);
 }
 
