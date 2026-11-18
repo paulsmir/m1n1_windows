@@ -131,8 +131,14 @@ assert seq < low < quiesce.index("hv_sdzg_rt_enter(rt, cpu)")
 pin_low = body(guard, "static void rt_pin_low(struct hv_sdzg_rt *rt)")
 assert "if (!rt->ops || !rt->ops->write)\n        return;" in pin_low  # only "not armed / not prepared"
 poll = body(guard, "void hv_sdzg_rt_poll(struct hv_sdzg_rt *rt, u32 cpu)")
-assert poll.index("if (!rt->ops)\n        return;") < poll.index("rt_now(rt)")  # safe before prepare
-assert poll.index("now = rt_now(rt);") < poll.index("word = __atomic_load_n(&rt->word")  # clock first
+# safe before prepare: the first thing is a plain load of ops and a return, before any atomic
+assert poll.index("if (!ops)\n        return;") < poll.index("__atomic")
+assert poll.index("now = ops->now(ops->ctx);") < poll.index("word = __atomic_load_n(&rt->word")  # clock first
+# the winner's first action after the claim is the low write, then the quiesce (header window (b))
+claim = poll.index("__atomic_compare_exchange_n(&rt->word, &word, 0")
+assert claim < poll.index("rt_pin_low(rt);") < poll.index("hv_sdzg_rt_quiesce(rt, cpu, HV_SDZG_QUIESCE_EXPIRY, 0);")
+assert "\n".join(l for l in poll[claim:poll.index("rt_pin_low(rt);")].splitlines()[1:]
+                 if "TEST_POINT" not in l and l.strip() not in ("", "return; /* another poller or the holder got there first */")) == ""
 assert "__atomic_compare_exchange_n(&rt->word, &word, 0" in poll
 assert poll.index("__atomic_compare_exchange_n(&rt->word") < poll.index("HV_SDZG_QUIESCE_EXPIRY")
 assert "spin_" not in poll and "printf" not in poll and "while" not in poll
@@ -141,7 +147,23 @@ assert "__atomic_compare_exchange_n(&rt->owner" in enter and "while" not in ente
 assert "spin_lock(" not in guard and "spin_try_lock(" not in guard and "DECLARE_SPINLOCK" not in guard
 # Glue wrappers are thin: no flag that could disable the tick, absolute address to the runtime.
 assert body(guard, "void hv_apple_audio_guard_tick(void)").count("hv_sdzg_rt_tick(&rt, (u32)smp_id());") == 1
-assert "prepared" not in guard
+assert not re.search(r"\bstatic bool prepared\b|\bprepared\s*=", guard)
+# unprepared quiesce: the first statement is the ops check, before any atomic (pre-MMU safe)
+assert quiesce.index("if (!rt->ops)\n        return;") < quiesce.index("__atomic")
+# re-entry bound on the same CPU, released on the way out
+assert "if (own->nest) {" in quiesce and quiesce.rstrip().endswith("own->nest = 0;")
+# A6: the latch is set in the quiesce itself, from the reason
+assert "if (hv_sdzg_quiesce_latches(reason))\n        __atomic_store_n(&rt->latched, 1u, __ATOMIC_SEQ_CST);" in quiesce
+# Fences (equivalent on ARMv8 to the seq_cst accesses around them; pinned here for the C11 model):
+assert "__atomic_add_fetch(&rt->seq, 1, __ATOMIC_SEQ_CST);\n    __atomic_thread_fence(__ATOMIC_SEQ_CST);\n    rt_pin_low(rt);" in quiesce
+leave = body(guard, "void hv_sdzg_rt_leave(struct hv_sdzg_rt *rt)")
+assert ("__atomic_store_n(&rt->owner, 0u, __ATOMIC_SEQ_CST);\n        __atomic_thread_fence(__ATOMIC_SEQ_CST);" in leave)
+assert leave.index("rt_drain(rt);") < leave.index("__atomic_store_n(&rt->owner, 0u") < leave.index("pending_any")
+# A10: the tick's early return clears the run of failures; not armed: no write op
+tick = body(guard, "void hv_sdzg_rt_tick(struct hv_sdzg_rt *rt, u32 cpu)")
+early = tick[:tick.index("if (!hv_sdzg_rt_enter(rt, cpu)) {")]
+assert "rt->lock_fail_since = 0; /* A10: only consecutive failures count */\n        return;" in early
+assert "pin_ops.write = sdz_word ? sdz_pin_write : NULL;" in guard
 mmio = body(guard, "static bool guard_mmio(struct exc_info *ctx, u64 addr, u64 *val, bool write, int width)")
 assert "hv_sdzg_rt_mmio(&rt, (u32)smp_id(), addr, write, width, &v);" in mmio and "HV_SDZG_IPA" not in mmio
 
