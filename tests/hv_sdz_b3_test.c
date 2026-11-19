@@ -34,7 +34,8 @@ int main(void)
     CHECK(!hv_s2hr_overlaps(B + S, 0x4000, B, S));        /* starts at the end */
     CHECK(!hv_s2hr_overlaps(B, 0, B, S));                 /* empty edit */
     CHECK(!hv_s2hr_overlaps(0x300020000ULL, 0x1000, B, S)); /* the guard page */
-    CHECK(hv_s2hr_overlaps(~0ULL - 0x10, 0x100, 0xffffffffffffff00ULL, 0x10)); /* wraps: to the end */
+    CHECK(hv_s2hr_overlaps(0xfffffffffffffff0ULL, 0x100, 0xfffffffffffffff8ULL, 8)); /* wraps: to the end */
+    CHECK(!hv_s2hr_overlaps(0xfffffffffffffff0ULL, 0x100, 0xffffffffffffff00ULL, 0x10)); /* wraps, still misses */
     CHECK(hv_s2hr_overlaps(B + 0x1000, ~0ULL, B, S));     /* wrapping size still covers it */
 
     /* revoke decision */

@@ -192,16 +192,19 @@ void hv_irq_stat_report(u64 dt_ms);
 #ifdef HV_APGPIO_FILTER
 bool hv_apgpio_filter_install(u64 base, u64 size, u32 pin_count);
 void hv_apgpio_filter_stage2_reset(void);
+void hv_apgpio_filter_stage2_edit(u64 from, u64 size);
 bool hv_stage2_range_is_hook(u64 ipa, u64 size, hv_hook_t *hook);
 int hv_stage2_word_kind(u64 ipa, hv_hook_t *hook); /* enum hv_s2hr_kind */
 u64 hv_apgpio_filter_probe(u32 pin, u32 value);
 #define HV_APGPIO_STAGE2_RESET() hv_apgpio_filter_stage2_reset()
+#define HV_APGPIO_STAGE2_EDIT(from, size) hv_apgpio_filter_stage2_edit(from, size)
 u64 hv_apgpio_filter_stats(void);
 void hv_apgpio_filter_report(void);
 #define HV_APGPIO_REPORT() hv_apgpio_filter_report()
 #else
 #define HV_APGPIO_REPORT() do { } while (0)
 #define HV_APGPIO_STAGE2_RESET() do { } while (0)
+#define HV_APGPIO_STAGE2_EDIT(from, size) do { } while (0)
 #endif
 #if defined(HV_APGPIO_FILTER) || defined(HV_APPLE_AUDIO_SDZ_RELEASE)
 /* D5 grant fact (speaker SDZ guard): a linkable symbol in every build that has a caller - the

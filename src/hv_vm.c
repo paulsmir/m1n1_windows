@@ -397,7 +397,7 @@ static int hv_map_under_owner_lock(u64 from, u64 to, u64 size, u64 incr)
 
 int hv_map(u64 from, u64 to, u64 size, u64 incr)
 {
-    if (!hv_ans_mapping_begin(from,size)) return -1;
+    HV_APGPIO_STAGE2_EDIT(from, size); if (!hv_ans_mapping_begin(from,size)) return -1; /* B3 (a) */
     int result=hv_map_under_owner_lock(from,to,size,incr);
     hv_ans_mapping_end();return result;
 }

@@ -92,4 +92,24 @@ static inline enum hv_s2hr_kind hv_s2hr_word_kind(u64 l3, const u64 *sub, u64 of
     return hv_s2hr_leaf_kind(sub[i], hook);
 }
 
+/* B3 design (a): does the edit [from, from + size) meet the block [base, base + bsize)?  Half-open;
+ * an empty edit meets nothing; a range that wraps past the top of the address space reaches the
+ * end of it (fail toward "meets"). */
+static inline bool hv_s2hr_overlaps(u64 from, u64 size, u64 base, u64 bsize)
+{
+    if (!size || !bsize)
+        return false;
+    u64 end = from + size < from ? ~0ULL : from + size - 1;   /* inclusive */
+    u64 bend = base + bsize < base ? ~0ULL : base + bsize - 1;
+    return from <= bend && base <= end;
+}
+
+/* An edit revokes the filter fact only once the filter is installed: the filter's own hook install
+ * maps with installed == false (and the install refuses when installed), so the decision is made
+ * by state, never by matching the filter's address. */
+static inline bool hv_s2hr_edit_revokes(bool installed, u64 from, u64 size, u64 base, u64 bsize)
+{
+    return installed && hv_s2hr_overlaps(from, size, base, bsize);
+}
+
 #endif

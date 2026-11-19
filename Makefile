@@ -221,6 +221,10 @@ ifeq ($(APPLE_AUDIO_SDZ_RELEASE),1)
 CFG += APPLE_AUDIO_SDZ_RELEASE_BUILD
 CFLAGS += -DHV_APPLE_AUDIO_SDZ_RAISE=1
 endif
+# B3 design (b): early SDZ boot word print after pmgr_init (src/hv_sdz_boot_word.c), both guard levels.
+ifeq ($(APPLE_AUDIO_SDZ_GUARD_PAGE),1)
+OBJECTS_APPLE_AUDIO += hv_sdz_boot_word.o
+endif
 # APPLE_AUDIO_AMP_BUS=1 (P1, docs/drivers/audio/SPEAKER_STAGE3.md 5a): the platform plan also
 # powers the left speaker amp's I2C1 bus after proving /arm-io/i2c1 and the amp node from the ADT
 # (refusal 10 drops only that action).  No map, no route.  Default off.

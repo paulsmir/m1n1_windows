@@ -24,6 +24,7 @@
 #include "utils.h"
 #include "smp.h"
 #include "hv_stage2_hook_range.h"
+#include "hv_sdz_quiesce.h"
 
 extern spinlock_t bhl;
 
@@ -108,10 +109,28 @@ bool hv_apgpio_filter_install(u64 base, u64 size, u32 pin_count)
  * changes only under it); asked without the lock it answers false.  The guard asks on a release
  * request. */
 
-/* hv_pt_init: a new stage 2 has no filter hook until the launcher installs it again. */
+/* hv_pt_init: a new stage 2 has no filter hook until the launcher installs it again.  B3 design (a):
+ * dropping an installed filter while a guest may hold an SDZ grant (a host P_HV_INIT in a proxy
+ * session) quiesces the guard with STAGE2 - a level: the grant is revoked and SDZ driven low at
+ * once; a later RELEASE is refused while the fact is false. */
 void hv_apgpio_filter_stage2_reset(void)
 {
-    __atomic_store_n(&installed, false, __ATOMIC_RELEASE);
+    if (__atomic_exchange_n(&installed, false, __ATOMIC_ACQ_REL))
+        HV_SDZ_LEVEL(HV_SDZG_QUIESCE_STAGE2, HV_SDZ_STAGE2_DETAIL_PT_INIT);
+}
+
+/* B3 design (a): hv_map() calls this before it writes any stage-2 entry (hv_map is the funnel of
+ * hv_unmap / hv_map_hw / hv_map_sw / hv_map_hook).  An edit whose range meets the AP GPIO block
+ * after the filter was installed may replace the hook: the installed fact is dropped first, then
+ * the guard quiesces with STAGE2.  The filter's own hook install maps while installed is false,
+ * so it never trips this.  Callers hold the big lock (host sessions and launch). */
+void hv_apgpio_filter_stage2_edit(u64 from, u64 size)
+{
+    if (!hv_s2hr_edit_revokes(__atomic_load_n(&installed, __ATOMIC_ACQUIRE), from, size,
+                              HV_APPLE_INPUT_AP_GPIO_BASE, HV_APPLE_INPUT_AP_GPIO_SIZE))
+        return;
+    if (__atomic_exchange_n(&installed, false, __ATOMIC_ACQ_REL))
+        HV_SDZ_LEVEL(HV_SDZG_QUIESCE_STAGE2, HV_SDZ_STAGE2_DETAIL_MAP);
 }
 
 bool hv_apgpio_filter_deny_active(void)

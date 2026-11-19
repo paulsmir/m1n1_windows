@@ -521,11 +521,17 @@ CLASS_SITES = {
     ("src/hv.h", "#hv_panic", "LATCH", "PANIC"), ("src/utils.h", "#panic", "LATCH", "EL2_FATAL"),
     ("src/hv_sdz_quiesce.h", "#HV_SDZ_FATAL_QUIESCE", "LATCH", "EL2_FATAL"),
     ("src/hv_sdz_quiesce.h", "#HV_SDZ_QUIESCE_TICK_CPU_OFF", "LEVEL", "CPU_OFF"),
+    # B3 design (a): an EL2 stage-2 edit over the AP GPIO block after the filter install (hv_map
+    # funnel) and hv_pt_init dropping an installed filter (tests/hv_sdz_b3_contract_test.py)
+    ("src/hv_apgpio_filter_hv.c", "hv_apgpio_filter_stage2_edit", "LEVEL", "STAGE2"),
+    ("src/hv_apgpio_filter_hv.c", "hv_apgpio_filter_stage2_reset", "LEVEL", "STAGE2"),
 }
 # Sites whose quiesce is the body of a condition (each reviewed): everything else must be a
 # statement of its own, so `if (0) HV_SDZ_...` in front of a site fails.
 CONDITIONAL = {("src/hv_exc.c", "hv_exc_serr"), ("src/hv_sdz_quiesce.h", "#HV_SDZ_FATAL_QUIESCE"),
-               ("src/hv_sdz_quiesce.h", "#HV_SDZ_QUIESCE_TICK_CPU_OFF")}
+               ("src/hv_sdz_quiesce.h", "#HV_SDZ_QUIESCE_TICK_CPU_OFF"),
+               ("src/hv_apgpio_filter_hv.c", "hv_apgpio_filter_stage2_edit"),
+               ("src/hv_apgpio_filter_hv.c", "hv_apgpio_filter_stage2_reset")}
 site_re = re.compile(r"HV_SDZ_(LATCH|LEVEL)\(HV_SDZG_QUIESCE_(\w+)")
 found_sites = set()
 for p_ in tracked("src/*.c") + tracked("src/*.h") + tracked("src/*/*.c") + tracked("src/*/*.h"):

@@ -89,7 +89,8 @@ class BootWord(unittest.TestCase):
         c = read("hv_sdz_boot_word.c")
         self.assertIn("#ifdef HV_APPLE_AUDIO_SDZ_RELEASE", c)
         self.assertIn('"/arm-io/gpio"', c)
-        self.assertIn("HV_APPLE_AUDIO_SPEAKER_SDZ_AP_GPIO", c)
+        self.assertIn("HV_SDZG_SDZ_PIN", c)
+        self.assertNotIn("HV_APPLE_AUDIO_SPEAKER_SDZ_AP_GPIO", c)  # guard contract: closed set of pin names
         self.assertIn("hv_sdz_boot_word_offset(", c)
         self.assertIn("read32(", c)
         for w in ("write32(", "set32(", "clear32(", "mask32(", "gpio_out("):
@@ -99,9 +100,9 @@ class BootWord(unittest.TestCase):
 
     def test_object_only_in_guard_builds(self):
         mk = (ROOT / "Makefile").read_text()
-        blk = mk[mk.index("ifeq ($(APPLE_AUDIO_SDZ_GUARD_PAGE),1)"):]
-        blk = blk[:blk.index("endif")]
-        self.assertIn("OBJECTS_APPLE_AUDIO += hv_apple_audio_guard.o hv_sdz_boot_word.o", blk)
+        # its own block after the guard levels (the audio line's contract pins theirs exactly)
+        self.assertIn("ifeq ($(APPLE_AUDIO_SDZ_GUARD_PAGE),1)\nOBJECTS_APPLE_AUDIO += hv_sdz_boot_word.o\nendif\n", mk)
+        self.assertLess(mk.index("CFLAGS += -DHV_APPLE_AUDIO_SDZ_RAISE=1"), mk.index("hv_sdz_boot_word.o"))
         self.assertEqual(mk.count("hv_sdz_boot_word.o"), 1)
 
 

@@ -13,6 +13,11 @@
  * CPU went off (the tick does not migrate, so it never clears) / fewer than two left (rule c). */
 #define HV_SDZ_QUIESCE_PSCI_CPU_OFF 1u
 #define HV_SDZ_QUIESCE_PSCI_LAST_TWO 2u
+/* STAGE2 (reason HV_SDZG_QUIESCE_STAGE2 = 14, a level) details: an EL2 stage-2 edit over the AP GPIO
+ * block after the filter was installed - 1 hv_map() (every map/unmap/hook funnel), 2 hv_pt_init()
+ * (a new, empty stage 2).  Both drop the filter's installed fact first (B3 design (a)). */
+#define HV_SDZ_STAGE2_DETAIL_MAP 1u
+#define HV_SDZ_STAGE2_DETAIL_PT_INIT 2u
 
 /* Event stream for lock and CPU waits (D-SDZ-2, round-2 item 4 candidate): CNTHCTL_EL2.EVNTEN with
  * EVNTI = 13, i.e. an event every 2^14 counter ticks = 0.68 ms at 24 MHz (1.46 kHz), so a CPU

@@ -67,7 +67,7 @@ assert re.search(r"#ifdef HV_APGPIO_FILTER_DENY\s+(/\*.*?\*/\s+)?if \(__atomic_l
                  r"#else\s+return false;\s+#endif", ga, re.S), ga
 rs = glue[glue.index("void hv_apgpio_filter_stage2_reset(void)"):]
 rs = rs[:rs.index("\n}\n")]
-assert "__atomic_store_n(&installed, false, __ATOMIC_RELEASE);" in rs
+assert "__atomic_exchange_n(&installed, false, __ATOMIC_ACQ_REL)" in rs  # B3 (a): clears, then quiesces if it was set
 vm = (ROOT / "src/hv_vm.c").read_text()
 assert "hv_stage2_state_reset(); HV_APGPIO_STAGE2_RESET();" in vm
 hk = vm[vm.index("bool hv_stage2_range_is_hook(u64 ipa, u64 size, hv_hook_t *hook)"):]
