@@ -290,9 +290,23 @@ void hv_sdzg_clear_max(struct hv_sdzg *g)
 {
     u32 c;
 
+    /* The since-clear maxima only (review C3: nothing else, pinned by the tests). */
     __atomic_store_n(&g->tick_gap_max_read, 0, __ATOMIC_RELAXED);
-    for (c = 0; c < HV_SDZG_MAX_CPUS; c++)
+    for (c = 0; c < HV_SDZG_MAX_CPUS; c++) {
         __atomic_store_n(&g->poll[c].gap_max_read, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&g->poll[c].gap_max_covered, 0, __ATOMIC_RELAXED); /* rule 3's figure (C1) */
+    }
+}
+
+/* DROP: always honoured (a protocol error never blocks the safe direction). */
+static enum hv_sdzg_effect drop(struct hv_sdzg *g, enum hv_sdzg_result result)
+{
+    g->state = HV_SDZG_LOW;
+    g->deadline = 0;
+    g->reason = HV_SDZG_REASON_NONE;
+    g->last_result = result;
+    g->link_seen = false;
+    return HV_SDZG_EFFECT_LOWER;
 }
 
 static enum hv_sdzg_effect command(struct hv_sdzg *g, u64 value, u64 now)
@@ -305,6 +319,10 @@ static enum hv_sdzg_effect command(struct hv_sdzg *g, u64 value, u64 now)
     if (value > 0xffffffffull || (value & HV_SDZG_CTRL_RESERVED) || op > HV_SDZG_CTRL_CLEAR_MAX ||
         HV_SDZG_CTRL_SEQ(value) == 0) {
         refuse(g, HV_SDZG_REFUSED_OPCODE);
+        if (op == HV_SDZG_CTRL_DROP) {
+            (void)expire_if_due(g, now);
+            return drop(g, HV_SDZG_RESULT_BAD_OPCODE); /* a malformed DROP still drops */
+        }
         g->last_result = HV_SDZG_RESULT_BAD_OPCODE;
         return expire_if_due(g, now);
     }
@@ -317,12 +335,7 @@ static enum hv_sdzg_effect command(struct hv_sdzg *g, u64 value, u64 now)
     effect = expire_if_due(g, now);
     switch (op) {
     case HV_SDZG_CTRL_DROP:
-        g->state = HV_SDZG_LOW;
-        g->deadline = 0;
-        g->reason = HV_SDZG_REASON_NONE;
-        g->last_result = HV_SDZG_RESULT_OK;
-        g->link_seen = false;
-        return HV_SDZG_EFFECT_LOWER;
+        return drop(g, HV_SDZG_RESULT_OK);
     case HV_SDZG_CTRL_RELEASE: {
         enum hv_sdzg_effect r;
         g->lease_ms = lease_valid(lease) ? lease : 0;
@@ -379,8 +392,18 @@ enum hv_sdzg_effect hv_sdzg_write(struct hv_sdzg *g, u64 offset, int width, u64 
     enum hv_sdzg_effect effect;
     u64 scratch;
 
-    if (!access_ok(g, offset, width))
+    if (!access_ok(g, offset, width)) {
+        /* A DROP written with another width (a byte or halfword at CTRL, a 64-bit store at 0x00
+         * whose CTRL half has opcode 0) is still honoured; refused and counted as a width error. */
+        if ((offset == HV_SDZG_REG_CTRL && (width == 0 || width == 1) &&
+             HV_SDZG_CTRL_OP(value) == HV_SDZG_CTRL_DROP) ||
+            (offset == HV_SDZG_REG_ID && width == 3 && HV_SDZG_CTRL_OP(value >> 32) == HV_SDZG_CTRL_DROP)) {
+            g->last_seq = 0;
+            (void)expire_if_due(g, now);
+            return drop(g, HV_SDZG_RESULT_BAD_OPCODE);
+        }
         return HV_SDZG_EFFECT_NONE;
+    }
     if (offset == HV_SDZG_REG_CTRL)
         return command(g, value, now);
     effect = expire_if_due(g, now);
@@ -426,7 +449,7 @@ static u64 open_uncovered(const struct hv_sdzg *g, u64 now)
 
     if (!__atomic_load_n(&g->tick_seen, __ATOMIC_ACQUIRE) || now <= last)
         return 0;
-    return uncovered_len(last, now, __atomic_load_n(&g->gap_cover_at, __ATOMIC_RELAXED));
+    return uncovered_len(last, now, __atomic_load_n(&g->gap_cover, __ATOMIC_RELAXED) >> 8);
 }
 
 static bool read_reg(struct hv_sdzg *g, u64 offset, u64 now, u64 *out)
@@ -499,6 +522,9 @@ static bool read_reg(struct hv_sdzg *g, u64 offset, u64 now, u64 *out)
         break;
     case HV_SDZG_REG_LONG_GAPS_SEEN:
         v = __atomic_load_n(&g->long_gaps_seen, __ATOMIC_RELAXED);
+        break;
+    case HV_SDZG_REG_REENTRY_LOWS:
+        v = __atomic_load_n(&g->reentry_lows, __ATOMIC_RELAXED);
         break;
     default:
         if (is_quiesce_reg(offset, true, &i))
@@ -762,6 +788,18 @@ static void rt_refresh_live(struct hv_sdzg_rt *rt, u64 now)
         rt->g.latched = true;
 }
 
+/* C2: a quiesce re-entry left the pin to another CPU.  Never on a CPU inside the primitive (the
+ * faulting one).  The caller has loaded low_due != 0 (0 in the common case). */
+static void rt_low_due(struct hv_sdzg_rt *rt, u32 cpu)
+{
+    if (cpu < HV_SDZG_MAX_CPUS && rt->g.poll[cpu].nest)
+        return;
+    if (__atomic_exchange_n(&rt->low_due, 0u, __ATOMIC_SEQ_CST)) {
+        rt_pin_low(rt);
+        inc_atomic(&rt->g.reentry_lows);
+    }
+}
+
 bool hv_sdzg_rt_enter(struct hv_sdzg_rt *rt, u32 cpu)
 {
     u32 expected = 0;
@@ -769,6 +807,8 @@ bool hv_sdzg_rt_enter(struct hv_sdzg_rt *rt, u32 cpu)
     if (!__atomic_compare_exchange_n(&rt->owner, &expected, cpu + 1u, false, __ATOMIC_SEQ_CST,
                                      __ATOMIC_RELAXED))
         return false;
+    if (__atomic_load_n(&rt->low_due, __ATOMIC_SEQ_CST))
+        rt_low_due(rt, cpu);
     /* seq first: a quiesce published after this load is seen by the raise re-check. */
     rt->section_seq = __atomic_load_n(&rt->seq, __ATOMIC_SEQ_CST);
     rt->section_status = hv_sdzg_status(&rt->g);
@@ -906,6 +946,10 @@ void hv_sdzg_rt_mmio(struct hv_sdzg_rt *rt, u32 cpu, u64 ipa, bool write, int wi
             inc_atomic(&rt->g.access_timeouts);
             if (!write)
                 *value = HV_SDZG_DROPPED_READ;
+            else if (offset == HV_SDZG_REG_CTRL && HV_SDZG_CTRL_OP(*value) == HV_SDZG_CTRL_DROP)
+                /* a DROP is not lost: lock-free quiesce, so the pin goes low and the grant ends
+                 * when the lock comes back */
+                hv_sdzg_rt_quiesce(rt, cpu, HV_SDZG_QUIESCE_OTHER, 0xd0);
             return;
         }
     }
@@ -926,9 +970,8 @@ void hv_sdzg_rt_tick(struct hv_sdzg_rt *rt, u32 cpu)
         u32 reasons = __atomic_exchange_n(&rt->g.gap_reasons, 0u, __ATOMIC_SEQ_CST);
         u32 quiesces = __atomic_exchange_n(&rt->g.gap_quiesces, 0u, __ATOMIC_SEQ_CST);
         u64 first = __atomic_exchange_n(&rt->g.gap_first_at, 0ull, __ATOMIC_SEQ_CST);
-        u64 cover = __atomic_exchange_n(&rt->g.gap_cover_at, 0ull, __ATOMIC_SEQ_CST);
-        u32 cover_reason = __atomic_load_n(&rt->g.gap_cover_reason, __ATOMIC_SEQ_CST);
-        hv_sdzg_tick_gap(&rt->g, now, reasons, quiesces, first, cover, cover_reason);
+        u64 cover = __atomic_exchange_n(&rt->g.gap_cover, 0ull, __ATOMIC_SEQ_CST);
+        hv_sdzg_tick_gap(&rt->g, now, reasons, quiesces, first, cover >> 8, (u32)(cover & 0xffu));
     }
     due_pin = now >= rt->next_pin_check;
     due_measure = rt->g.facts.platform_ok && now >= rt->next_measure;
@@ -1035,6 +1078,8 @@ void hv_sdzg_rt_poll(struct hv_sdzg_rt *rt, u32 cpu)
             __atomic_store_n(&p->off_at, 0ull, __ATOMIC_RELAXED);
         __atomic_store_n(&p->last, max64(now, 1u), __ATOMIC_RELAXED);
     }
+    if (__atomic_load_n(&rt->low_due, __ATOMIC_RELAXED)) /* C2: 0 unless a re-entry is pending */
+        rt_low_due(rt, cpu);
     word = __atomic_load_n(&rt->word, __ATOMIC_ACQUIRE);
     if (!word || now < word)
         return;
@@ -1091,10 +1136,11 @@ void hv_sdzg_rt_quiesce(struct hv_sdzg_rt *rt, u32 cpu, u32 reason, u32 detail)
         if (own->nest) {
             /* B1: a fault taken inside the primitive on this CPU; the outer call may never resume
              * (exc_sync ends in flush_and_reboot).  Latch and publish, but touch neither the pin
-             * (its access may be what faulted) nor the lock: the next section on any CPU applies
-             * it and writes low. */
+             * (its access may be what faulted) nor the lock.  The low-due word makes the next poll
+             * or section on any OTHER CPU write low at once (C2); that section also applies it. */
             own->nested++;
             rt_publish(rt, reason, detail);
+            __atomic_store_n(&rt->low_due, 1u, __ATOMIC_SEQ_CST); /* C2: another CPU writes low */
             return;
         }
         own->nest = 1;
@@ -1116,9 +1162,9 @@ void hv_sdzg_rt_quiesce(struct hv_sdzg_rt *rt, u32 cpu, u32 reason, u32 detail)
         u64 zero = 0;
         (void)__atomic_compare_exchange_n(&rt->g.gap_first_at, &zero, now, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
         zero = 0;
-        if (hv_sdzg_covers_tick(reason, cpu, __atomic_load_n(&rt->g.tick_cpu, __ATOMIC_RELAXED)) &&
-            __atomic_compare_exchange_n(&rt->g.gap_cover_at, &zero, now, false, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED))
-            __atomic_store_n(&rt->g.gap_cover_reason, reason, __ATOMIC_SEQ_CST);
+        if (hv_sdzg_covers_tick(reason, cpu, __atomic_load_n(&rt->g.tick_cpu, __ATOMIC_RELAXED)))
+            (void)__atomic_compare_exchange_n(&rt->g.gap_cover, &zero, now << 8 | reason, false, __ATOMIC_SEQ_CST,
+                                              __ATOMIC_RELAXED);
     }
     rt_publish(rt, reason, detail);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
@@ -1286,12 +1332,12 @@ void hv_apple_audio_guard_report(void)
     /* B2: the tick figures include the open interval, as TICK_GAP_MAX_US / TICK_GAPS_LONG do. */
     printf("HV: audio SDZ guard status=0x%08x facts_last=0x%08x gen=%u tick gap_max=%uus gap_max_clr=%uus long=%u "
            "covered_max=%uus covered_long=%u inhibits_cleared=%u skips=%u timeouts=%u violations=%u link_faults=%u "
-           "expiries=%u aborted=%u denials=%u coalesced=%u\n",
+           "expiries=%u aborted=%u denials=%u coalesced=%u reentry_lows=%u\n",
            hv_sdzg_status(g), hv_sdzg_facts_word(g), g->generation, report_reg(HV_SDZG_REG_TICK_GAP_MAX_US, now),
            report_reg(HV_SDZG_REG_TICK_GAP_MAX_READ_US, now), report_reg(HV_SDZG_REG_TICK_GAPS_LONG, now),
            report_reg(HV_SDZG_REG_TICK_GAP_MAX_COVERED_US, now), report_reg(HV_SDZG_REG_TICK_GAPS_LONG_COVERED, now),
            g->inhibits_cleared, g->tick_skips, g->access_timeouts, g->gpio_violations, g->link_faults, g->expiries,
-           rt.raises_aborted, g->denials, rt.pending_dropped);
+           rt.raises_aborted, g->denials, rt.pending_dropped, g->reentry_lows);
     printf("HV: audio SDZ guard covered_max_by_reason:");
     for (r = 0; r < HV_SDZG_QUIESCE_COUNT; r++)
         if (g->covered_max_by_reason[r])
