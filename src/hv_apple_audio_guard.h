@@ -21,7 +21,10 @@
  * ---- Wire format, layout 5 ------------------------------------------------------------------
  * Round 5 added only what a layout-5 guest never reads or never sends (REENTRY_LOWS at 0xe0, the
  * per-reason slots of reason 14, COVERED_GAP_MAX_US[14], DROP honoured when malformed), so VERSION
- * stays 5 and a layout-5 guest needs no change.
+ * stays 5 and a layout-5 guest needs no change.  Changed meanings a layout-5 guest can see: a
+ * malformed DROP (sequence 0, reserved bits, other widths) drops and answers BAD_OPCODE; a DROP
+ * that times out on the guard lock leaves the state REVOKED(QUIESCE), not LOW (DROP again); 0x180
+ * POLL_GAP_MAX_COVERED_US is since the last CLEAR_MAX, which the guest's CLEAR_MAX clears too.
  * All registers are 32-bit and aligned; anything else is refused and counted.  No register can
  * read HV_SDZG_DROPPED_READ (0xffffffff): counters and times saturate at 0x7fffffff, and the
  * bit-field registers have fixed zero bits.  No read changes a receipt; a read past the deadline
@@ -43,10 +46,13 @@
  *   DROP is always honoured (a protocol error never blocks the safe direction): opcode 0 with
  *   sequence 0, reserved bits set, a value above 32 bits, or written with a width other than 32
  *   bits (a byte or halfword at 0x04, a 64-bit store at 0x00 whose bits [35:32] are 0) drops the
- *   grant and drives SDZ low; RESULT then reads BAD_OPCODE with reason NONE.  A DROP write that
- *   cannot get the guard lock within 1 ms is not lost either: it becomes a lock-free quiesce
- *   (OTHER, detail 0xd0).  Malformed RELEASE / RENEW / CLEAR_MAX are refused: a refused RENEW
- *   extends nothing, so the lease still bounds the grant.
+ *   grant and drives SDZ low; RESULT then reads BAD_OPCODE with reason NONE.  A DROP write in any
+ *   of these forms (32-bit or narrow at 0x04, 64-bit at 0x00) that cannot get the guard lock
+ *   within 1 ms is not lost either: it becomes a lock-free quiesce (OTHER, detail 0xd0), SDZ low at
+ *   once, the state REVOKED(QUIESCE) when the holder leaves (DROP again to reach LOW).  A timed-out
+ *   write anywhere else is just lost.  A 128-bit access is refused (not a DROP).  Malformed
+ *   RELEASE / RENEW / CLEAR_MAX are refused: a refused RENEW extends nothing, so the lease still
+ *   bounds the grant.
  *   HV_SDZG_CTRL(op, lease, seq) builds the value.
  * RESULT (0x2c, RO): the outcome of the last CTRL write, in one read.
  *   [15:0]  sequence of that write   [23:16] result code (enum hv_sdzg_result)
@@ -84,8 +90,9 @@
  *   0x30 TICK_GAP_MAX_COVERED_US   0x34 TICK_GAPS_LONG_COVERED
  *   0x38 TICK_GAP_MAX_READ_US  as 0x24, since the last CLEAR_MAX
  *   0x3c TICK_SKIPS            tick calls that could not take the guard lock
- *   0x40 + 4r QUIESCE_REVOKES[r] (r 0..7), 0x80 + 4(r-8) (r 8..15): grants revoked by reason r
- *   0x60 + 4r QUIESCE_IDLE[r]    (r 0..7), 0xa0 + 4(r-8) (r 8..15): quiesces that found no grant
+ *   0x40 + 4r QUIESCE_REVOKES[r] (r 0..7), 0x80 + 4(r-8) (r 8..14): grants revoked by reason r
+ *   0x60 + 4r QUIESCE_IDLE[r]    (r 0..7), 0xa0 + 4(r-8) (r 8..14): quiesces that found no grant
+ *             (0x9c and 0xbc, reason 15, are refused)
  *   0xc0 ACCESS_TIMEOUTS  0xc4 GPIO_VIOLATIONS  0xc8 LINK_FAULTS  0xcc FACTS (above)
  *   0xd0 INHIBITS_CLEARED  executed guard ticks that cleared an inhibit
  *   0xd4 DENIALS           RELEASE commands answered DENIED
@@ -93,7 +100,8 @@
  *   0xdc LONG_GAPS_SEEN    tick gaps > 40 ms recorded in the ring (total)
  *   0x100 + 4c POLL_GAP_MAX_US[c]          (c 0..15) largest uncovered gap between polls on CPU c
  *   0x140 + 4c POLL_GAP_MAX_READ_US[c]     the same since the last CLEAR_MAX
- *   0x180 + 4c POLL_GAP_MAX_COVERED_US[c]  full length of the longest gap that was partly covered
+ *   0x180 + 4c POLL_GAP_MAX_COVERED_US[c]  full length of the longest gap that was partly covered,
+ *                since the last clear (CLEAR_MAX or the host clear)
  *   0x1c0 + 4r DENY[r]  (r 0..31) RELEASE commands DENIED with reason r
  *   0x240 + 20i LONG_GAP[i] (i 0..7, ring of the last tick gaps > 40 ms, oldest overwritten;
  *                index = LONG_GAPS_SEEN - 1 is the newest):
@@ -138,7 +146,10 @@
  *      (0.7 ms inside the wait, up to one housekeeping period at each end), with a lock wait of
  *      about the session length in the lock-wait receipt. A third figure near the session length
  *      means that CPU slept through it. A CPU that was off and on before is not judged by this
- *      figure.
+ *      figure. Read the third figure before any clear: in the first report after the long
+ *      session, or make the long session the report(clear) call itself (it clears before the
+ *      CPUs record the session's gap) and read the next report. Every clear zeroes it
+ *      (report(clear), the guest's CLEAR_MAX), so a report after another clear no longer shows it.
  * The host clear (report(clear), hv_apple_audio_guard_clear_max) resets the since-clear maxima:
  * the tick figure behind gap_max_clr and, per CPU, the second and third poll figures; nothing else.
  * A guest tool reading the page sees the same figures but must not run beside the driver (RESULT
@@ -187,9 +198,15 @@
  * Fault inside the quiesce primitive (B1, C2).  A re-entry on the same CPU (the outer call never
  * resumes: exc_sync ends in flush_and_reboot) does not touch the pin or the lock (the pin access may
  * be what faulted), but latches a terminal reason, publishes the quiesce, bumps the sequence (no
- * grant follows) and sets the low-due word, which sits on the deadline word's cache line.  Every
- * poll loads it (0 unless something is pending) and every guard section checks it; the first one on
- * ANOTHER CPU drives the pin low at once, without waiting for the deadline.  Bound: SDZ is low by
+ * grant follows) and then sets the low-due word (1 + the reason; after the publish, so a grant
+ * made inside the publish window is still lowered), which sits on the deadline word's cache line.
+ * Level reasons set it too (a CPU whose nest count is stuck).  Every poll loads it (0 unless
+ * something is pending), with or without a published deadline, and every guard section checks it;
+ * the first one on ANOTHER CPU drives the pin low at once, without waiting for the deadline, and
+ * then reconciles the state (E4): it publishes the re-entry's reason again (detail 0xd1) and runs
+ * a section if the lock is free (the section entry applies it in its own drain), so a grant made
+ * after the re-entry ends REVOKED and the word is cleared; the pin and the state never disagree
+ * beyond that pass.  Bound: SDZ is low by
  * the next poll or guard section on any other CPU - the next EL2 entry of any running guest CPU
  * (at most its 10 ms housekeeping tick), about 0.7 ms for a CPU waiting on the big lock the faulting
  * CPU holds (event stream) - and never later than the published deadline plus one poll.  If the
@@ -233,6 +250,8 @@ typedef uint64_t u64;
 
 #define HV_SDZG_ID_VALUE 0x475a4453u /* 'S' 'D' 'Z' 'G' as little-endian bytes */
 #define HV_SDZG_LAYOUT_VERSION 5u
+#define HV_SDZG_DETAIL_DROP_TIMEOUT 0xd0u /* quiesce OTHER: a DROP that timed out on the guard lock */
+#define HV_SDZG_DETAIL_REENTRY_LOW 0xd1u  /* the re-entry's reason again, from the low-due pass (E4) */
 #define HV_SDZG_DROPPED_READ 0xffffffffu
 #define HV_SDZG_REG_MAX 0x7fffffffu /* every counter / time register saturates here */
 
@@ -635,8 +654,8 @@ struct hv_sdzg_pin_ops {
 struct hv_sdzg_rt {
     struct hv_sdzg g;
     u64 word __attribute__((aligned(HV_SDZG_LINE))); /* D3 published deadline, 0 = no live grant */
-    u32 low_due; /* C2: a re-entry published a quiesce without writing the pin; 0 normally.  On the
-                  * word's line: the poll loads both. */
+    u32 low_due; /* C2: 1 + the reason of a re-entry that published a quiesce without writing the
+                  * pin; 0 normally.  On the word's line: the poll loads both. */
     const struct hv_sdzg_pin_ops *ops __attribute__((aligned(HV_SDZG_LINE))); /* read-only after prepare */
     u32 owner __attribute__((aligned(HV_SDZG_LINE))); /* 0 = free, else cpu + 1 (B7: not on ops' line) */
     u32 seq;         /* +1 per quiesce, never decreases */
@@ -682,8 +701,9 @@ void hv_sdzg_rt_tick(struct hv_sdzg_rt *rt, u32 cpu);
 void hv_sdzg_rt_poll(struct hv_sdzg_rt *rt, u32 cpu);
 /* D-SDZ-1 quiesce: returns at once when the guard is not prepared (no atomics: a pre-MMU assert
  * can reach it).  A re-entry on the same CPU (a fault taken inside the primitive, whose outer call
- * never resumes: B1) latches a terminal reason, publishes the quiesce and bumps the sequence, then
- * returns without touching the pin or the lock.  Otherwise: latch (terminal reasons), publish (the
+ * never resumes: B1) latches a terminal reason, publishes the quiesce, bumps the sequence and sets
+ * the low-due word (C2), then returns without touching the pin or the lock: the next poll or
+ * section on another CPU writes low and revokes.  Otherwise: latch (terminal reasons), publish (the
  * D1 inhibit), write SDZ low (unconditional), then apply under the lock if it is free, else leave
  * it to the holder.  Never waits. */
 void hv_sdzg_rt_quiesce(struct hv_sdzg_rt *rt, u32 cpu, u32 reason, u32 detail);
@@ -741,6 +761,10 @@ void hv_apple_audio_guard_cpu_leaving(void);
 /* B2: the host's clear of the since-clear maxima (tick and per-CPU poll), e.g. from the report
  * proxy command before a judged window.  Lock-free; returns at once before prepare. */
 void hv_apple_audio_guard_clear_max(void);
+#ifdef HV_APPLE_AUDIO_GUARD_GLUE_TEST
+/* Glue test only: the runtime state behind the EL2 entry points (E1). */
+struct hv_sdzg_rt *hv_apple_audio_guard_rt_for_test(void);
+#endif
 /*
  * D-SDZ-1 entry point for every EL2 path that can stop or suspend the guard tick.  reason: enum
  * hv_sdzg_quiesce_reason (others count as OTHER); detail: low 8 bits kept.  A caller may assume:
@@ -749,9 +773,9 @@ void hv_apple_audio_guard_clear_max(void);
  *     or is inside this function on the same CPU: it never waits and takes no m1n1 lock;
  *   - on return the SDZ pin word has been written low and the write completed (dsb sy), if the SDZ
  *     hold was armed and the guard prepared, unless this is a re-entry on the same CPU (a fault in
- *     the primitive: then the pin is not touched again, but a terminal reason still latches and the
- *     quiesce is published, so the next section on any CPU revokes and writes low); repeated calls
- *     write low again and are harmless;
+ *     the primitive: then the pin is not touched again, but a terminal reason still latches, the
+ *     quiesce is published and the low-due word set, so the next poll or section on any OTHER CPU
+ *     writes low at once and revokes); repeated calls write low again and are harmless;
  *   - no grant can follow until a guard tick has executed after this call (D1); after a terminal
  *     reason none until re-init; a grant in flight undoes itself;
  *   - a live grant ends REVOKED with the reason and is counted: at once when the lock is free,

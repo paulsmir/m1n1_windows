@@ -788,16 +788,49 @@ static void rt_refresh_live(struct hv_sdzg_rt *rt, u64 now)
         rt->g.latched = true;
 }
 
-/* C2: a quiesce re-entry left the pin to another CPU.  Never on a CPU inside the primitive (the
- * faulting one).  The caller has loaded low_due != 0 (0 in the common case). */
-static void rt_low_due(struct hv_sdzg_rt *rt, u32 cpu)
+static bool add_capped(u32 *slot, u32 cap)
 {
+    u32 v = __atomic_load_n(slot, __ATOMIC_RELAXED);
+
+    while (v < cap)
+        if (__atomic_compare_exchange_n(slot, &v, v + 1u, false, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED))
+            return true;
+    return false;
+}
+
+/* Latch and publish a quiesce (pending count, D1 inhibit through the sequence); no pin, no lock. */
+static void rt_publish(struct hv_sdzg_rt *rt, u32 reason, u32 detail)
+{
+    if (hv_sdzg_quiesce_latches(reason))
+        __atomic_store_n(&rt->latched, 1u, __ATOMIC_SEQ_CST); /* A6: decided here, from the reason */
+    __atomic_store_n(&rt->pending_detail[reason], detail, __ATOMIC_RELAXED);
+    __atomic_store_n(&rt->last_reason, reason, __ATOMIC_RELAXED);
+    if (!add_capped(&rt->pending[reason], HV_SDZG_PENDING_MAX))
+        inc_atomic(&rt->pending_dropped); /* coalesced: the rest of the quiesce still runs */
+    __atomic_store_n(&rt->pending_any, 1u, __ATOMIC_SEQ_CST);
+    TEST_POINT(rt, HV_SDZG_TP_QUIESCE_PUBLISH);
+    __atomic_add_fetch(&rt->seq, 1, __ATOMIC_SEQ_CST);
+}
+
+/* C2: a quiesce re-entry left the pin to another CPU.  Never on a CPU inside the primitive (the
+ * faulting one).  The caller has loaded low_due != 0 (0 in the common case).  Writes low and
+ * publishes the re-entry's reason again (E4: a grant made after the re-entry, which no pending
+ * quiesce would revoke any more, is revoked by the section that applies it).  Returns whether it
+ * ran (the poll then tries a section; a section entry applies it in its own drain). */
+static bool rt_low_due(struct hv_sdzg_rt *rt, u32 cpu)
+{
+    u32 due;
+
     if (cpu < HV_SDZG_MAX_CPUS && rt->g.poll[cpu].nest)
-        return;
-    if (__atomic_exchange_n(&rt->low_due, 0u, __ATOMIC_SEQ_CST)) {
-        rt_pin_low(rt);
-        inc_atomic(&rt->g.reentry_lows);
-    }
+        return false;
+    due = __atomic_exchange_n(&rt->low_due, 0u, __ATOMIC_SEQ_CST);
+    if (!due)
+        return false;
+    rt_pin_low(rt);
+    inc_atomic(&rt->g.reentry_lows);
+    rt_publish(rt, due - 1u < HV_SDZG_QUIESCE_COUNT ? due - 1u : HV_SDZG_QUIESCE_OTHER,
+               HV_SDZG_DETAIL_REENTRY_LOW);
+    return true;
 }
 
 bool hv_sdzg_rt_enter(struct hv_sdzg_rt *rt, u32 cpu)
@@ -808,7 +841,7 @@ bool hv_sdzg_rt_enter(struct hv_sdzg_rt *rt, u32 cpu)
                                      __ATOMIC_RELAXED))
         return false;
     if (__atomic_load_n(&rt->low_due, __ATOMIC_SEQ_CST))
-        rt_low_due(rt, cpu);
+        (void)rt_low_due(rt, cpu); /* before the snapshot: the drain below applies its publish */
     /* seq first: a quiesce published after this load is seen by the raise re-check. */
     rt->section_seq = __atomic_load_n(&rt->seq, __ATOMIC_SEQ_CST);
     rt->section_status = hv_sdzg_status(&rt->g);
@@ -946,10 +979,12 @@ void hv_sdzg_rt_mmio(struct hv_sdzg_rt *rt, u32 cpu, u64 ipa, bool write, int wi
             inc_atomic(&rt->g.access_timeouts);
             if (!write)
                 *value = HV_SDZG_DROPPED_READ;
-            else if (offset == HV_SDZG_REG_CTRL && HV_SDZG_CTRL_OP(*value) == HV_SDZG_CTRL_DROP)
-                /* a DROP is not lost: lock-free quiesce, so the pin goes low and the grant ends
-                 * when the lock comes back */
-                hv_sdzg_rt_quiesce(rt, cpu, HV_SDZG_QUIESCE_OTHER, 0xd0);
+            else if ((offset == HV_SDZG_REG_CTRL && HV_SDZG_CTRL_OP(*value) == HV_SDZG_CTRL_DROP) ||
+                     (offset == HV_SDZG_REG_ID && width == 3 &&
+                      HV_SDZG_CTRL_OP(*value >> 32) == HV_SDZG_CTRL_DROP))
+                /* a DROP is not lost (32-bit or narrow at CTRL, 64-bit at 0x00, E5): lock-free
+                 * quiesce, so the pin goes low and the grant ends when the lock comes back */
+                hv_sdzg_rt_quiesce(rt, cpu, HV_SDZG_QUIESCE_OTHER, HV_SDZG_DETAIL_DROP_TIMEOUT);
             return;
         }
     }
@@ -1078,8 +1113,9 @@ void hv_sdzg_rt_poll(struct hv_sdzg_rt *rt, u32 cpu)
             __atomic_store_n(&p->off_at, 0ull, __ATOMIC_RELAXED);
         __atomic_store_n(&p->last, max64(now, 1u), __ATOMIC_RELAXED);
     }
-    if (__atomic_load_n(&rt->low_due, __ATOMIC_RELAXED)) /* C2: 0 unless a re-entry is pending */
-        rt_low_due(rt, cpu);
+    if (__atomic_load_n(&rt->low_due, __ATOMIC_RELAXED) && /* C2: 0 unless a re-entry is pending */
+        rt_low_due(rt, cpu) && hv_sdzg_rt_enter(rt, cpu))
+        hv_sdzg_rt_leave(rt); /* E4: revoke now if the lock is free (else its holder does) */
     word = __atomic_load_n(&rt->word, __ATOMIC_ACQUIRE);
     if (!word || now < word)
         return;
@@ -1096,30 +1132,6 @@ void hv_sdzg_rt_cpu_leaving(struct hv_sdzg_rt *rt, u32 cpu)
     if (!rt->ops || cpu >= HV_SDZG_MAX_CPUS)
         return;
     __atomic_store_n(&rt->g.poll[cpu].off_at, rt->ops->now ? max64(rt_now(rt), 1u) : 1u, __ATOMIC_RELAXED);
-}
-
-static bool add_capped(u32 *slot, u32 cap)
-{
-    u32 v = __atomic_load_n(slot, __ATOMIC_RELAXED);
-
-    while (v < cap)
-        if (__atomic_compare_exchange_n(slot, &v, v + 1u, false, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED))
-            return true;
-    return false;
-}
-
-/* Latch and publish a quiesce (pending count, D1 inhibit through the sequence); no pin, no lock. */
-static void rt_publish(struct hv_sdzg_rt *rt, u32 reason, u32 detail)
-{
-    if (hv_sdzg_quiesce_latches(reason))
-        __atomic_store_n(&rt->latched, 1u, __ATOMIC_SEQ_CST); /* A6: decided here, from the reason */
-    __atomic_store_n(&rt->pending_detail[reason], detail, __ATOMIC_RELAXED);
-    __atomic_store_n(&rt->last_reason, reason, __ATOMIC_RELAXED);
-    if (!add_capped(&rt->pending[reason], HV_SDZG_PENDING_MAX))
-        inc_atomic(&rt->pending_dropped); /* coalesced: the rest of the quiesce still runs */
-    __atomic_store_n(&rt->pending_any, 1u, __ATOMIC_SEQ_CST);
-    TEST_POINT(rt, HV_SDZG_TP_QUIESCE_PUBLISH);
-    __atomic_add_fetch(&rt->seq, 1, __ATOMIC_SEQ_CST);
 }
 
 void hv_sdzg_rt_quiesce(struct hv_sdzg_rt *rt, u32 cpu, u32 reason, u32 detail)
@@ -1140,7 +1152,8 @@ void hv_sdzg_rt_quiesce(struct hv_sdzg_rt *rt, u32 cpu, u32 reason, u32 detail)
              * or section on any OTHER CPU write low at once (C2); that section also applies it. */
             own->nested++;
             rt_publish(rt, reason, detail);
-            __atomic_store_n(&rt->low_due, 1u, __ATOMIC_SEQ_CST); /* C2: another CPU writes low */
+            /* C2: another CPU writes low; after the publish (E3), level reasons too */
+            __atomic_store_n(&rt->low_due, reason + 1u, __ATOMIC_SEQ_CST);
             return;
         }
         own->nest = 1;
@@ -1314,6 +1327,13 @@ void hv_apple_audio_guard_clear_max(void)
     if (rt.ops) /* not prepared: nothing to clear */
         hv_sdzg_clear_max(&rt.g);
 }
+
+#ifdef HV_APPLE_AUDIO_GUARD_GLUE_TEST
+struct hv_sdzg_rt *hv_apple_audio_guard_rt_for_test(void)
+{
+    return &rt;
+}
+#endif
 
 /* One register value as the page would read it now (no side effect; receipts only). */
 static u32 report_reg(u64 offset, u64 now)
