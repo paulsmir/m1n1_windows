@@ -143,6 +143,8 @@ hv_sdz_quiesce_contract_test
 hv_sdz_online_test
 hv_stage2_hook_range_test
 hv_apgpio_probe_test
+hv_sdz_b3_test
+hv_sdz_b3_contract_test
 build_cfg_parse_time_contract_test
 hv_apple_audio_amp_bus_contract_test
 hv_apple_audio_noamp_test
@@ -203,6 +205,11 @@ for name in "$@"; do
     if [ "$name" = build_cfg_parse_time_contract_test ]; then
         echo "  PYTEST  $name"
         python3 tests/build_cfg_parse_time_contract_test.py
+        continue
+    fi
+    if [ "$name" = hv_sdz_b3_contract_test ]; then
+        echo "  PYTEST  $name"
+        python3 tests/hv_sdz_b3_contract_test.py
         continue
     fi
     if [ "$name" = hv_sdz_quiesce_contract_test ]; then
@@ -658,6 +665,9 @@ for name in "$@"; do
             ;;
         hv_stage2_hook_range_test)
             definitions="-DHV_STAGE2_HOOK_RANGE_HOST_TEST"
+            ;;
+        hv_sdz_b3_test)
+            definitions="-DHV_STAGE2_HOOK_RANGE_HOST_TEST -DHV_SDZ_BOOT_WORD_HOST_TEST"
             ;;
         hv_sdz_online_test)
             definitions="-DHV_SDZ_ONLINE_HOST_TEST"
