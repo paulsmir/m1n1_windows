@@ -7,6 +7,7 @@
  */
 #include <stdarg.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "../src/hv_apple_audio_guard.h"
 #include "hv_apple_audio_guard_glue_stubs.h"
@@ -363,6 +364,68 @@ int main(void)
     hv_apple_audio_guard_clear_max();
     r = release(100, 1);
     CHECK(HV_SDZG_RESULT_REASON(r) == HV_SDZG_REASON_LATCHED);
+
+    /* E1: the host clear at the EL2 entry point changes the since-clear maxima and nothing else of
+     * the runtime state: a live grant's deadline word, the low-due word, the latch, the sequence,
+     * the inhibit, liveness and the covered tick maximum stay as they were (whole-struct compare,
+     * every one of them non-zero before the clear) */
+    {
+        static struct hv_sdzg_rt before;
+        struct hv_sdzg_rt *grt = hv_apple_audio_guard_rt_for_test();
+        const char *p, *q;
+        unsigned tokens;
+        u32 c;
+
+        prepare();
+        advance_ms(12);
+        hv_apple_audio_guard_poll();
+        hv_apple_audio_guard_quiesce(HV_SDZG_QUIESCE_PROXY, 0); /* a host session covers the gap */
+        now_ticks += 50ull * (cntfrq / 1000u);
+        hv_apple_audio_guard_poll();
+        advance_ms(12);
+        hv_apple_audio_guard_poll(); /* an uncovered poll gap (the session ended at the first tick) */
+        r = release(100, 1);
+        CHECK(HV_SDZG_RESULT_CODE(r) == HV_SDZG_RESULT_OK && (pin_word & 1u) && grt->word != 0);
+        grt->low_due = HV_SDZG_QUIESCE_PROXY + 1u; /* white-box: values the clear must not touch */
+        grt->latched = 1;
+        grt->tick_seq ^= 0x5a5au;
+        CHECK(grt->g.tick_gap_max_covered != 0 && grt->g.tick_gap_max_read != 0 && grt->tick_exec_at != 0);
+        CHECK(grt->g.poll[cpu_id].gap_max_read != 0 && grt->g.poll[cpu_id].gap_max_covered != 0);
+        memcpy(&before, grt, sizeof(before));
+        hv_apple_audio_guard_clear_max();
+        before.g.tick_gap_max_read = 0;
+        for (c = 0; c < HV_SDZG_MAX_CPUS; c++)
+            before.g.poll[c].gap_max_read = before.g.poll[c].gap_max_covered = 0;
+        CHECK(memcmp(&before, grt, sizeof(before)) == 0);
+        grt->low_due = 0;
+        grt->latched = 0;
+        grt->tick_seq ^= 0x5a5au;
+
+        /* the report's reentry_lows column: a re-entry on this CPU (nest stuck), lowered by
+         * another CPU's poll (no expiry involved) */
+        grt->g.poll[cpu_id].nest = 1;
+        hv_apple_audio_guard_quiesce(HV_SDZG_QUIESCE_PROXY, 0);
+        grt->g.poll[cpu_id].nest = 0;
+        CHECK(pin_word & 1u);
+        cpu_id = 3;
+        hv_apple_audio_guard_poll();
+        cpu_id = 2;
+        CHECK(!(pin_word & 1u) && page_rd(HV_SDZG_REG_REENTRY_LOWS) == 1u);
+        /* the report's revokes/idle list has one entry per reason, STAGE2 (14) the last */
+        hv_apple_audio_guard_quiesce(HV_SDZG_QUIESCE_STAGE2, 0);
+        out_n = 0;
+        out[0] = 0;
+        hv_apple_audio_guard_report();
+        CHECK(strstr(out, " expiries=0 ") != NULL && strstr(out, " reentry_lows=1\n") != NULL);
+        p = strstr(out, "revokes/idle:");
+        p = p ? p + strlen("revokes/idle") : NULL; /* at the ':' */
+        q = p ? strstr(p, " deny:") : NULL;
+        CHECK(p && q);
+        for (tokens = 0; p && q && (p = strchr(p + 1, '/')) != NULL && p < q;)
+            tokens++;
+        CHECK(tokens == HV_SDZG_QUIESCE_COUNT);
+        CHECK(q && q - 4 > out && memcmp(q - 4, " 0/1", 4) == 0);
+    }
 
     if (failures) {
         printf("hv_apple_audio_guard_glue_test: %d failures\n", failures);

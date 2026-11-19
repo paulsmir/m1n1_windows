@@ -2056,20 +2056,24 @@ static void test_reentry_low_due(void)
     if (!setjmp(fault_jmp))
         hv_sdzg_rt_quiesce(&rt, 3, HV_SDZG_QUIESCE_CONSOLE_FLUSH, 0);
     rt.ops = &fake_ops;
-    CHECK(f.level == 1 && rt.low_due == 1 && rt.latched == 1 && rt.g.state == HV_SDZG_GRANTED);
+    /* the marker holds 1 + the reason of the last re-entry (REBOOT) */
+    CHECK(f.level == 1 && rt.low_due == HV_SDZG_QUIESCE_REBOOT + 1u && rt.latched == 1 &&
+          rt.g.state == HV_SDZG_GRANTED);
     /* the faulting CPU's own polls (its lock waits on the fatal path) never touch the pin */
     f.now += US(50);
     hv_sdzg_rt_poll(&rt, 3);
-    CHECK(f.level == 1 && rt.low_due == 1);
-    /* the first poll on another CPU writes low at once, long before the deadline */
+    CHECK(f.level == 1 && rt.low_due == HV_SDZG_QUIESCE_REBOOT + 1u);
+    /* the first poll on another CPU writes low at once, long before the deadline, and (E4) runs
+     * the section the faulting CPU could not: REVOKED(LATCHED), word cleared, state and pin agree */
     f.now += US(50);
     hv_sdzg_rt_poll(&rt, 5);
-    CHECK(f.level == 0 && rt.low_due == 0 && rt.g.reentry_lows == 1 && rt.word != 0);
+    CHECK(f.level == 0 && rt.low_due == 0 && rt.g.reentry_lows == 1);
+    CHECK(rt.g.state == HV_SDZG_REVOKED && rt.g.reason == HV_SDZG_REASON_LATCHED && rt.word == 0);
+    /* the pass published REBOOT again: the re-entry's and the pass's */
+    CHECK(rt.g.quiesce_revokes[HV_SDZG_QUIESCE_REBOOT] + rt.g.quiesce_idle[HV_SDZG_QUIESCE_REBOOT] == 2);
     hv_sdzg_rt_poll(&rt, 6);
     CHECK(rt.g.reentry_lows == 1);
     CHECK(rt_rd(&rt, 0, HV_SDZG_REG_REENTRY_LOWS) == 1);
-    /* the state still revokes at the next section (LATCHED), the word is cleared */
-    CHECK(rt.g.state == HV_SDZG_REVOKED && rt.g.reason == HV_SDZG_REASON_LATCHED && rt.word == 0);
 
     /* without any poll, a guard section on another CPU does it (the tick) */
     rt_setup(&rt, &f, &rt_facts_ok);
@@ -2109,6 +2113,9 @@ static void test_clear_max_only_maxima(void)
         hv_sdzg_rt_poll(&rt, c);
     }
     CHECK(rt.g.poll[1].gap_max_covered != 0);
+    for (c = 0; c < HV_SDZG_MAX_CPUS; c++) /* every CPU's maxima, not only the first eight */
+        rt.g.poll[c].gap_max_read = rt.g.poll[c].gap_max_covered = MS(1) + c;
+    rt.g.tick_gap_max_covered = MS(50); /* the covered tick maximum is not since-clear */
     memcpy(&before, &rt.g, sizeof(before));
     hv_sdzg_clear_max(&rt.g);
     memcpy(&after, &rt.g, sizeof(after));
@@ -2335,6 +2342,126 @@ static void test_round4_survivors(void)
     rt.g.poll[3].nest = 0;
 }
 
+/* Round 6 (review round 5): E3 marker order and level re-entries, E4 state and pin reconciled,
+ * E5 timed-out 64-bit DROP, DROP receipts, reason clamps, the covered array bound. */
+static void test_round6(void)
+{
+    struct hv_sdzg_rt rt;
+    struct fake f;
+    struct hv_sdzg g;
+    u64 v;
+    u32 before;
+
+    /* E3/E4: CPU 0's nest count is stuck; a level quiesce re-enters and still sets the marker.
+     * CPU 0's own ticks clear the inhibit and its RELEASE is granted (its sections never take the
+     * marker).  The first poll on another CPU writes low AND revokes: state and pin agree. */
+    rt_setup(&rt, &f, &rt_facts_ok);
+    rt.g.poll[0].nest = 1;
+    hv_sdzg_rt_quiesce(&rt, 0, HV_SDZG_QUIESCE_PROXY, 0);
+    CHECK(rt.low_due == HV_SDZG_QUIESCE_PROXY + 1u && rt.g.poll[0].nested == 1);
+    rt_run(&rt, &f, MS(HV_SDZG_MIN_LOW_MS));
+    rt_grant(&rt, &f, 100);
+    CHECK(rt.low_due != 0 && rt.word != 0);
+    f.now += US(100);
+    hv_sdzg_rt_poll(&rt, 5);
+    CHECK(f.level == 0 && rt.g.reentry_lows == 1 && rt.low_due == 0);
+    CHECK(rt.g.state == HV_SDZG_REVOKED && rt.g.reason == HV_SDZG_REASON_QUIESCE && rt.word == 0);
+    CHECK(rt_wr(&rt, 0, HV_SDZG_REG_CTRL, HV_SDZG_CTRL_RENEW));
+    CHECK(HV_SDZG_RESULT_CODE(rt_rd(&rt, 0, HV_SDZG_REG_RESULT)) == HV_SDZG_RESULT_REVOKED && f.level == 0);
+    rt.g.poll[0].nest = 0;
+
+    /* the same through a section on another CPU (a RENEW from CPU 1): its entry takes the marker
+     * before its snapshot, its drain revokes, the RENEW reads REVOKED */
+    rt_setup(&rt, &f, &rt_facts_ok);
+    rt.g.poll[0].nest = 1;
+    hv_sdzg_rt_quiesce(&rt, 0, HV_SDZG_QUIESCE_CONSOLE_FLUSH, 0);
+    rt_run(&rt, &f, MS(HV_SDZG_MIN_LOW_MS));
+    rt_grant(&rt, &f, 100);
+    CHECK(rt_wr(&rt, 1, HV_SDZG_REG_CTRL, HV_SDZG_CTRL_RENEW));
+    CHECK(f.level == 0 && rt.g.state == HV_SDZG_REVOKED && rt.word == 0 && rt.g.reentry_lows == 1);
+    CHECK(HV_SDZG_RESULT_CODE(rt_rd(&rt, 1, HV_SDZG_REG_RESULT)) == HV_SDZG_RESULT_REVOKED);
+    rt.g.poll[0].nest = 0;
+
+    /* the poll's pass with the lock held elsewhere: low at once, revoked when the holder leaves */
+    rt_setup(&rt, &f, &rt_facts_ok);
+    rt.g.poll[0].nest = 1;
+    hv_sdzg_rt_quiesce(&rt, 0, HV_SDZG_QUIESCE_PROXY, 0);
+    rt_run(&rt, &f, MS(HV_SDZG_MIN_LOW_MS));
+    rt_grant(&rt, &f, 100);
+    rt.owner = 7; /* CPU 6 holds the lock (taken before the marker; its entry did not see it) */
+    hv_sdzg_rt_poll(&rt, 5);
+    CHECK(f.level == 0 && rt.g.state == HV_SDZG_GRANTED && rt.pending_any == 1 && rt.low_due == 0);
+    rt.owner = 0;
+    CHECK(hv_sdzg_rt_enter(&rt, 6));
+    hv_sdzg_rt_leave(&rt);
+    CHECK(f.level == 0 && rt.g.state == HV_SDZG_REVOKED && rt.word == 0);
+    rt.g.poll[0].nest = 0;
+
+    /* the pass does not need a published deadline: no grant, the marker still writes low */
+    rt_setup(&rt, &f, &rt_facts_ok);
+    rt.g.poll[3].nest = 1;
+    hv_sdzg_rt_quiesce(&rt, 3, HV_SDZG_QUIESCE_PROXY, 0);
+    rt.g.poll[3].nest = 0;
+    CHECK(rt.word == 0 && rt.low_due != 0);
+    before = f.lows;
+    hv_sdzg_rt_poll(&rt, 5);
+    CHECK(rt.g.reentry_lows == 1 && f.lows > before && rt.low_due == 0);
+
+    /* E5: a 64-bit DROP at 0x00 that times out on the lock is a lock-free quiesce too; a timed-out
+     * write elsewhere, or a 64-bit store at 0x00 with a RENEW half, is just lost */
+    rt_setup(&rt, &f, &rt_facts_ok);
+    rt_grant(&rt, &f, 250);
+    CHECK(hv_sdzg_rt_enter(&rt, 6));
+    f.auto_step = US(100);
+    v = HV_SDZG_CTRL(HV_SDZG_CTRL_DROP, 0, 0);
+    hv_sdzg_rt_mmio(&rt, 1, HV_SDZG_IPA + HV_SDZG_REG_LEASE_MS, true, 2, &v);
+    v = (u64)HV_SDZG_CTRL(HV_SDZG_CTRL_RENEW, 250, 40) << 32;
+    hv_sdzg_rt_mmio(&rt, 1, HV_SDZG_IPA + HV_SDZG_REG_ID, true, 3, &v);
+    CHECK(f.level == 1 && rt.g.access_timeouts == 2);
+    v = (u64)HV_SDZG_CTRL(HV_SDZG_CTRL_DROP, 0, 41) << 32;
+    hv_sdzg_rt_mmio(&rt, 1, HV_SDZG_IPA + HV_SDZG_REG_ID, true, 3, &v);
+    f.auto_step = 0;
+    CHECK(f.level == 0 && rt.g.access_timeouts == 3);
+    hv_sdzg_rt_leave(&rt);
+    CHECK(rt.g.state == HV_SDZG_REVOKED && rt.g.quiesce_revokes[HV_SDZG_QUIESCE_OTHER] == 1);
+    CHECK(((rt_rd(&rt, 0, HV_SDZG_REG_LAST_QUIESCE) >> 8) & 0xffu) == HV_SDZG_DETAIL_DROP_TIMEOUT);
+
+    /* DROP receipts: a malformed DROP is counted as refused and expires a due lease first (the
+     * expiry is counted, last revoke EXPIRED); a width-form DROP echoes sequence 0 and expires a
+     * due lease first too; a 128-bit store at 0x00 is not a DROP */
+    granted(&g, 50, 0);
+    before = g.refused[HV_SDZG_REFUSED_OPCODE];
+    CHECK(hv_sdzg_write(&g, HV_SDZG_REG_CTRL, 2, HV_SDZG_CTRL(HV_SDZG_CTRL_DROP, 0, 0), MS(60)) ==
+          HV_SDZG_EFFECT_LOWER);
+    CHECK(g.refused[HV_SDZG_REFUSED_OPCODE] == before + 1 && g.revokes == 1 && g.last_revoke == HV_SDZG_REASON_EXPIRED);
+    CHECK(g.state == HV_SDZG_LOW);
+    granted(&g, 50, 0);
+    CHECK(hv_sdzg_write(&g, HV_SDZG_REG_CTRL, 2, HV_SDZG_CTRL(HV_SDZG_CTRL_RENEW, 50, 5), MS(10)) ==
+          HV_SDZG_EFFECT_NONE);
+    CHECK(g.last_seq == 5);
+    CHECK(hv_sdzg_write(&g, HV_SDZG_REG_CTRL, 0, 0x70, MS(70)) == HV_SDZG_EFFECT_LOWER);
+    CHECK(g.last_seq == 0 && g.revokes == 1 && g.last_revoke == HV_SDZG_REASON_EXPIRED && g.state == HV_SDZG_LOW);
+    granted(&g, 250, 0);
+    CHECK(hv_sdzg_write(&g, HV_SDZG_REG_ID, 4, (u64)HV_SDZG_CTRL(HV_SDZG_CTRL_DROP, 0, 9) << 32, MS(1)) ==
+          HV_SDZG_EFFECT_NONE);
+    CHECK(g.state == HV_SDZG_GRANTED);
+
+    /* reason clamps: reason 15 (= the count) is OTHER in both layers */
+    test_init(&g, &all_ok, HZ);
+    (void)hv_sdzg_quiesce(&g, HV_SDZG_QUIESCE_COUNT, 0);
+    CHECK(g.quiesce_idle[HV_SDZG_QUIESCE_OTHER] == 1 && (g.last_quiesce & 0xffu) == HV_SDZG_QUIESCE_OTHER);
+    rt_setup(&rt, &f, &rt_facts_ok);
+    hv_sdzg_rt_quiesce(&rt, 1, HV_SDZG_QUIESCE_COUNT, 0);
+    CHECK(rt.g.quiesce_idle[HV_SDZG_QUIESCE_OTHER] == 1 && rt.pending_any == 0);
+
+    /* COVERED_GAP_MAX_US(14) reads its own slot (0: STAGE2 never covers), not the ring after it */
+    rt_setup(&rt, &f, &rt_facts_ok);
+    f.now += MS(100);
+    hv_sdzg_rt_tick(&rt, 0);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_LONG_GAP(0)) == 100000u);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_COVERED_GAP_MAX_US(HV_SDZG_QUIESCE_STAGE2)) == 0u);
+}
+
 int main(void)
 {
     test_id_and_layout();
@@ -2373,6 +2500,7 @@ int main(void)
     test_drop_always_honoured();
     test_stage2_reason();
     test_round4_survivors();
+    test_round6();
     test_quiesce_reasons();
     test_quiesce_idempotent_and_idle();
     test_quiesce_lock_held();

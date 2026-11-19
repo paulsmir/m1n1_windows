@@ -18,12 +18,18 @@
  * alone.  Real pthreads for a ticker (under a "big lock"), pollers, two guests that renew at the
  * deadline, a quiescer and a monitor.  Repeatedly, guests and ticker are frozen together at a
  * random point (mid-lease when a grant is live); then, with only the pollers running, the pin must
- * be low 100 ms after the published deadline (FREEZE_SLACK_MS); it runs until 20 freezes caught a
- * live grant.  Shown to fail for: a poll that never expires, a word
- * that is never published, a claim that does not lower the pin or quiesce.  The monitor checks
- * continuously, with 100 ms of host-scheduling slack (EL2 code is not descheduled), that the pin is
- * never high past a published deadline and never high with word 0.  It is not evidence for the
- * memory orderings: host threads on one machine rarely hit those windows.
+ * go low after the published deadline: within 100 ms in every freeze (FREEZE_CAP_MS), and within
+ * 10 ms (FREEZE_LATE_MS, measured from the deadline to the low write) in all but 4 of the 20
+ * freezes that catch a live grant (review round 5, E2: a poll 30 ms late fails, host-scheduling
+ * hiccups of a few freezes do not).  Bounded (E2): the whole loop has a 60 s budget; 25 attempts
+ * in a row whose 200 ms wait saw no published deadline (5 s) end it, and so does any monitor
+ * violation; each is a failure, never a hang.  Shown to fail (Part B alone) for: a poll that
+ * never expires, a poll 30 ms late (in about 2 s), a word that is never published (in about 6 s),
+ * a claim that does not lower the pin or quiesce.  The
+ * monitor checks continuously, with 100 ms of host-scheduling slack (EL2 code is not
+ * descheduled), that the pin is never high past a published deadline and never high with word 0.
+ * It is not evidence for the memory orderings: host threads on one machine rarely hit those
+ * windows.
  */
 #include <pthread.h>
 #include <stdint.h>
@@ -91,6 +97,20 @@ static void fault_before_sequence(struct hv_sdzg_rt *rt)
     /* exc_sync on CPU 3 while its CONSOLE_FLUSH quiesce had not bumped the sequence yet */
     hv_sdzg_rt_quiesce(rt, 3, HV_SDZG_QUIESCE_EL2_FATAL, 0x25);
     longjmp(r1a_jmp, 1);
+}
+
+/* E3: inside a re-entry's publish (pending set, sequence not yet bumped) the tick runs, CPU 1 is
+ * granted and CPU 5 polls. */
+static struct fake *l6_fake;
+static int l6_level_after;
+static void grant_inside_publish(struct hv_sdzg_rt *rt)
+{
+    l6_fake->now += US(200);
+    hv_sdzg_rt_tick(rt, 0);
+    CHECK(rt_wr(rt, 1, HV_SDZG_REG_LEASE_MS, 100));
+    CHECK(rt_wr(rt, 1, HV_SDZG_REG_CTRL, HV_SDZG_CTRL_RELEASE));
+    hv_sdzg_rt_poll(rt, 5);
+    l6_level_after = l6_fake->level;
 }
 
 static void grant(struct hv_sdzg_rt *rt, struct fake *f, u32 lease)
@@ -179,6 +199,25 @@ static void test_points(void)
     CHECK(f.level == 0 && rt.g.reason == HV_SDZG_REASON_LATCHED);
     tp_where = -1;
 
+    /* E3 (probe L6): the low-due marker is stored after the re-entry's publish.  CPU 3's nest
+     * count is stuck and a level quiesce re-enters; inside its publish the tick clears the inhibit
+     * (the sequence is not bumped yet), CPU 1 is granted (pin high) and CPU 5 polls.  The marker,
+     * stored after the publish, makes the next poll on CPU 5 write low and revoke.  Stored before
+     * the publish, CPU 1's section would take it before the raise and the pin would stay high. */
+    rt_setup(&rt, &f, &rt_facts_ok);
+    rt_run(&rt, &f, MS(HV_SDZG_MIN_LOW_MS));
+    l6_fake = &f;
+    rt.g.poll[3].nest = 1;
+    arm(HV_SDZG_TP_QUIESCE_PUBLISH, grant_inside_publish);
+    hv_sdzg_rt_quiesce(&rt, 3, HV_SDZG_QUIESCE_PROXY, 0);
+    CHECK(tp_hits == 1 && l6_level_after == 1 && rt.low_due == HV_SDZG_QUIESCE_PROXY + 1u);
+    CHECK(f.level == 1 && rt.g.state == HV_SDZG_GRANTED);
+    f.now += US(50);
+    hv_sdzg_rt_poll(&rt, 5);
+    CHECK(f.level == 0 && rt.g.state == HV_SDZG_REVOKED && rt.word == 0 && rt.g.reentry_lows == 1);
+    rt.g.poll[3].nest = 0;
+    tp_where = -1;
+
     /* the grant window: the word is published right after the raise survived its re-check, so a
      * poll in between can only see 0 with a deadline at least 1 ms ahead: nothing to expire */
     tp_where = -1;
@@ -193,13 +232,17 @@ static pthread_mutex_t bhl = PTHREAD_MUTEX_INITIALIZER;
  * latency, so the allowances are generous: 100 ms, against leases of 2-41 ms.  A defect of the kind
  * Part B can see (no expiry, no word, a claim that does nothing) keeps the pin high for good. */
 #define MONITOR_SLACK_MS 100u
-#define FREEZE_SLACK_MS 100u
+#define FREEZE_CAP_MS 100u      /* every freeze: low by deadline + 100 ms */
+#define FREEZE_LATE_MS 10u      /* lateness of the low write after the deadline ... */
+#define FREEZES_LATE_MAX 4u     /* ... above 10 ms in at most 4 of the 20 freezes */
 #define FREEZES_WANTED 20u
+#define PART_B_BUDGET_S 60u     /* the freeze loop ends (failing) after 60 s */
+#define MISSES_MAX 25u          /* or after 25 waits of 200 ms in a row without a published deadline */
 static volatile int stop, tick_on = 1, guest_on = 1, frozen;
 static volatile unsigned paused_tick, paused_guests;
-static unsigned long freezes_live, freeze_failures;
+static unsigned long freezes_live, freeze_failures, freezes_late, misses, misses_max, budget_out;
 static int slevel;
-static u64 high_since;
+static u64 high_since, low_at, late_max;
 static unsigned long viol_past, viol_noword, grants, renews;
 
 static u64 clock_ticks(void)
@@ -214,6 +257,8 @@ static void s_write(void *c, bool high)
     (void)c;
     if (high)
         __atomic_store_n(&high_since, clock_ticks(), __ATOMIC_SEQ_CST);
+    else if (__atomic_load_n(&slevel, __ATOMIC_SEQ_CST))
+        __atomic_store_n(&low_at, clock_ticks(), __ATOMIC_SEQ_CST); /* high -> low */
     __atomic_store_n(&slevel, high, __ATOMIC_SEQ_CST);
 }
 static u32 s_pin(void *c) { (void)c; return 0x202u | (u32)__atomic_load_n(&slevel, __ATOMIC_RELAXED); }
@@ -357,6 +402,7 @@ static void test_threads(void)
 {
     pthread_t t[7];
     unsigned i;
+    u64 budget_end;
 
     hv_sdzg_rt_init(&srt, &rt_facts_ok, HZ, &sops);
     pthread_create(&t[0], NULL, ticker, NULL);
@@ -369,25 +415,43 @@ static void test_threads(void)
     usleep(300000);
     /* Review C8: the count of freezes that catch a live grant depends on host timing (9-22 of 40
      * were seen); a fixed number of attempts with a minimum count could fail with no defect.  So
-     * freeze until 20 freezes have caught a live grant (at most 2000 attempts, about 25 s, which is
-     * only reached if grants stop happening, itself a failure). */
-    for (i = 0; i < 2000 && freezes_live < FREEZES_WANTED; i++) {
+     * freeze until 20 freezes have caught a live grant.  E2: bounded by a 60 s budget, by 25
+     * waits in a row that saw no published deadline, and by any monitor violation. */
+    budget_end = clock_ticks() + MS(PART_B_BUDGET_S * 1000u);
+    for (i = 0; freezes_live < FREEZES_WANTED && misses < MISSES_MAX && !viol_past && !viol_noword; i++) {
         u64 d, until;
         u64 wait_until = clock_ticks() + MS(200);
+        if (clock_ticks() >= budget_end) {
+            budget_out = 1;
+            break;
+        }
         usleep((i * 7919u) % 5000);
         while (!__atomic_load_n(&srt.word, __ATOMIC_SEQ_CST) && clock_ticks() < wait_until)
             usleep(20); /* freeze while a grant is live */
+        if (__atomic_load_n(&srt.word, __ATOMIC_SEQ_CST))
+            misses = 0;
+        else if (++misses > misses_max) /* 200 ms without any published deadline */
+            misses_max = misses;
         frozen = 1;
         while ((!paused_tick || paused_guests < 2) && !stop)
             usleep(20);
         d = __atomic_load_n(&srt.word, __ATOMIC_SEQ_CST);
         if (d) {
+            u64 lo, late;
             freezes_live++;
-            until = d + MS(FREEZE_SLACK_MS);
-            while (clock_ticks() < until)
+            until = d + MS(FREEZE_CAP_MS);
+            while (__atomic_load_n(&slevel, __ATOMIC_SEQ_CST) && clock_ticks() < until)
                 usleep(100);
-            if (__atomic_load_n(&slevel, __ATOMIC_SEQ_CST))
+            if (__atomic_load_n(&slevel, __ATOMIC_SEQ_CST)) {
                 freeze_failures++;
+            } else {
+                lo = __atomic_load_n(&low_at, __ATOMIC_SEQ_CST);
+                late = lo > d ? lo - d : 0;
+                if (late > MS(FREEZE_LATE_MS))
+                    freezes_late++;
+                if (late > late_max)
+                    late_max = late;
+            }
         }
         frozen = 0;
     }
@@ -399,11 +463,14 @@ static void test_threads(void)
     CHECK(viol_past == 0);
     CHECK(viol_noword == 0);
     CHECK(grants > 10);
+    CHECK(budget_out == 0 && misses < MISSES_MAX);
     CHECK(freezes_live == FREEZES_WANTED && freeze_failures == 0);
+    CHECK(freezes_late <= FREEZES_LATE_MAX);
     CHECK(__atomic_load_n(&slevel, __ATOMIC_SEQ_CST) == 0);
     printf("hv_apple_audio_guard_stress_test: threads grants=%lu renews=%lu expiries=%u revokes=%u "
-           "freezes_with_grant=%lu (pin low by the polls alone in each)\n",
-           grants, renews, srt.g.expiries, srt.g.revokes, freezes_live);
+           "freezes_with_grant=%lu late(>%ums)=%lu late_max=%luus misses_max=%lu (pin low by the polls alone)\n",
+           grants, renews, srt.g.expiries, srt.g.revokes, freezes_live, FREEZE_LATE_MS, freezes_late,
+           (unsigned long)(late_max / (HZ / 1000000ull)), misses_max);
 }
 
 int main(void)
