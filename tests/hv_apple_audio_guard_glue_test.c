@@ -290,6 +290,23 @@ int main(void)
     now_ticks += 5000ull * (cntfrq / 1000u);
     hv_apple_audio_guard_poll();
     CHECK(page_rd(HV_SDZG_REG_POLL_GAP_MAX_READ_US(2)) == 0u && page_rd(HV_SDZG_REG_POLL_GAP_MAX_COVERED_US(2)) == 5000000u);
+    /* the report's covered columns: covered_max (us) then covered_long (count), as the page reads
+     * them, after a 50 ms tick gap covered by a host session */
+    hv_apple_audio_guard_quiesce(HV_SDZG_QUIESCE_PROXY, 0);
+    now_ticks += 50ull * (cntfrq / 1000u);
+    advance_ms(1);
+    {
+        char want[96];
+
+        out_n = 0;
+        out[0] = 0;
+        hv_apple_audio_guard_report();
+        snprintf(want, sizeof(want), "covered_max=%uus covered_long=%u ",
+                 (unsigned)page_rd(HV_SDZG_REG_TICK_GAP_MAX_COVERED_US),
+                 (unsigned)page_rd(HV_SDZG_REG_TICK_GAPS_LONG_COVERED));
+        CHECK(page_rd(HV_SDZG_REG_TICK_GAPS_LONG_COVERED) >= 1u &&
+              page_rd(HV_SDZG_REG_TICK_GAP_MAX_COVERED_US) > 40000u && strstr(out, want) != NULL);
+    }
 
     /* plan failed_mask set: PLATFORM refused even though the plan said ok */
     launch.failed_mask = 0x4;
@@ -323,10 +340,27 @@ int main(void)
     CHECK(HV_SDZG_RESULT_REASON(r) == HV_SDZG_REASON_NOT_ARMED && pin_writes == 0);
     launch.sdz_armed = true;
 
-    /* PSCI latch = quiesce(PSCI, 0): latched until re-init */
+    /* C3: the host clear touches only the maxima: not the inhibit, not the liveness stamp, not the
+     * latch */
+    prepare();
+    advance_ms(12);
+    hv_apple_audio_guard_quiesce(HV_SDZG_QUIESCE_PROXY, 0);
+    hv_apple_audio_guard_clear_max();
+    r = release(100, 1);
+    CHECK(HV_SDZG_RESULT_REASON(r) == HV_SDZG_REASON_INHIBITED && !(pin_word & 1u));
+    page_wr(HV_SDZG_REG_CTRL, HV_SDZG_CTRL(HV_SDZG_CTRL_DROP, 0, 2));
+    advance_ms(12);
+    now_ticks += 41ull * (cntfrq / 1000u); /* the tick dies */
+    hv_apple_audio_guard_clear_max();
+    r = release(100, 3);
+    CHECK(HV_SDZG_RESULT_REASON(r) == HV_SDZG_REASON_TICK_STALE && !(pin_word & 1u));
+    page_wr(HV_SDZG_REG_CTRL, HV_SDZG_CTRL(HV_SDZG_CTRL_DROP, 0, 4));
+
+    /* PSCI latch = quiesce(PSCI, 0): latched until re-init, a host clear included */
     prepare();
     hv_apple_audio_guard_psci_latch();
     advance_ms(30);
+    hv_apple_audio_guard_clear_max();
     r = release(100, 1);
     CHECK(HV_SDZG_RESULT_REASON(r) == HV_SDZG_REASON_LATCHED);
 

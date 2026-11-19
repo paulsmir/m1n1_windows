@@ -376,16 +376,16 @@ static void test_refusals(void)
     v = 7;
     CHECK(hv_sdzg_read(&g, HV_SDZG_REG_ID, 3, 0, &v) == HV_SDZG_EFFECT_NONE && v == 0);
     CHECK(hv_sdzg_read(&g, HV_SDZG_REG_ID, 0, 0, &v) == HV_SDZG_EFFECT_NONE && v == 0);
-    CHECK(hv_sdzg_write(&g, HV_SDZG_REG_CTRL, 1, HV_SDZG_CTRL_DROP, 0) == HV_SDZG_EFFECT_NONE);
-    CHECK(hv_sdzg_write(&g, HV_SDZG_REG_CTRL, 3, HV_SDZG_CTRL_DROP, 0) == HV_SDZG_EFFECT_NONE);
+    CHECK(hv_sdzg_write(&g, HV_SDZG_REG_CTRL, 1, HV_SDZG_CTRL_RENEW, 0) == HV_SDZG_EFFECT_NONE);
+    CHECK(hv_sdzg_write(&g, HV_SDZG_REG_CTRL, 3, HV_SDZG_CTRL_RENEW, 0) == HV_SDZG_EFFECT_NONE);
     CHECK(hv_sdzg_write(&g, HV_SDZG_REG_CTRL + 2, 2, HV_SDZG_CTRL_DROP, 0) == HV_SDZG_EFFECT_NONE);
     CHECK(g.refused[HV_SDZG_REFUSED_WIDTH] == 5);
     CHECK(g.state == HV_SDZG_GRANTED); /* none of those reached CTRL */
     /* Unknown opcodes, reserved bits, values above 32 bits: refused and counted, no state change. */
     CHECK(ctrl(&g, 4, 0) == HV_SDZG_EFFECT_NONE);
     CHECK(ctrl(&g, 0xf, 0) == HV_SDZG_EFFECT_NONE);
-    CHECK(wr(&g, HV_SDZG_REG_CTRL, HV_SDZG_CTRL(HV_SDZG_CTRL_DROP, 0, 1) | 0x10000000u, 0) == HV_SDZG_EFFECT_NONE);
-    CHECK(wr(&g, HV_SDZG_REG_CTRL, 0x100000000ull | HV_SDZG_CTRL(HV_SDZG_CTRL_DROP, 0, 2), 0) == HV_SDZG_EFFECT_NONE);
+    CHECK(wr(&g, HV_SDZG_REG_CTRL, HV_SDZG_CTRL(HV_SDZG_CTRL_RENEW, 100, 1) | 0x10000000u, 0) == HV_SDZG_EFFECT_NONE);
+    CHECK(wr(&g, HV_SDZG_REG_CTRL, 0x100000000ull | HV_SDZG_CTRL(HV_SDZG_CTRL_RENEW, 100, 2), 0) == HV_SDZG_EFFECT_NONE);
     CHECK(g.refused[HV_SDZG_REFUSED_OPCODE] == 4);
     CHECK(HV_SDZG_RESULT_CODE(rd(&g, HV_SDZG_REG_RESULT, 0)) == HV_SDZG_RESULT_BAD_OPCODE);
     CHECK(g.state == HV_SDZG_GRANTED);
@@ -1046,7 +1046,8 @@ static void test_abandoned_lock(void)
     f.auto_step = 0;
     hv_sdzg_rt_leave(&rt); /* had it come back */
     CHECK(rt.g.state == HV_SDZG_REVOKED);
-    CHECK(rt.g.quiesce_revokes[HV_SDZG_QUIESCE_LOCK_STUCK] == 1);
+    /* the timed-out DROP became a lock-free quiesce (OTHER, detail 0xd0); applied first at the leave */
+    CHECK(rt.g.quiesce_revokes[HV_SDZG_QUIESCE_OTHER] == 1 && rt.g.quiesce_idle[HV_SDZG_QUIESCE_LOCK_STUCK] >= 1);
     CHECK(rt_rd(&rt, 0, HV_SDZG_REG_ACCESS_TIMEOUTS) == 2);
     CHECK(rt_rd(&rt, 0, HV_SDZG_REG_TICK_SKIPS) >= 5);
 
@@ -1143,7 +1144,8 @@ static void test_quiesce_reasons(void)
 
     CHECK(HV_SDZG_QUIESCE_OTHER == 0 && HV_SDZG_QUIESCE_QUARANTINE == 8 && HV_SDZG_QUIESCE_WDT_BARK == 9 &&
           HV_SDZG_QUIESCE_EXPIRY == 10 && HV_SDZG_QUIESCE_LOCK_STUCK == 11 &&
-          HV_SDZG_QUIESCE_CONSOLE_FLUSH == 12 && HV_SDZG_QUIESCE_CPU_OFF == 13 && HV_SDZG_QUIESCE_COUNT == 14);
+          HV_SDZG_QUIESCE_CONSOLE_FLUSH == 12 && HV_SDZG_QUIESCE_CPU_OFF == 13 && HV_SDZG_QUIESCE_STAGE2 == 14 &&
+          HV_SDZG_QUIESCE_COUNT == 15);
     CHECK(HV_SDZG_REG_LAST_QUIESCE == 0x20 && HV_SDZG_REG_TICK_GAP_MAX_US == 0x24 &&
           HV_SDZG_REG_TICK_GAPS_LONG == 0x28 && HV_SDZG_REG_RESULT == 0x2c && HV_SDZG_REG_REASONS == 0xd8);
     CHECK(HV_SDZG_REG_QUIESCE_REVOKES(0) == 0x40 && HV_SDZG_REG_QUIESCE_REVOKES(7) == 0x5c &&
@@ -1592,8 +1594,10 @@ static void test_split_store(void)
     CHECK(g.deadline == MS(50) && g.lease_ms == 50 && g.refused[HV_SDZG_REFUSED_RO] == 1);
     (void)hv_sdzg_read(&g, HV_SDZG_REG_RESULT, 2, 0, &v);
     CHECK(v == 9u); /* sequence 9, OK, reason NONE */
-    /* an aligned 64-bit access is refused by width */
-    CHECK(hv_sdzg_write(&g, HV_SDZG_REG_CTRL - 4, 3, HV_SDZG_CTRL_DROP, 0) == HV_SDZG_EFFECT_NONE);
+    /* an aligned 64-bit access is refused by width (unless its CTRL half is a DROP, see
+     * test_drop_always_honoured) */
+    CHECK(hv_sdzg_write(&g, HV_SDZG_REG_CTRL - 4, 3, (u64)HV_SDZG_CTRL(HV_SDZG_CTRL_RENEW, 100, 3) << 32, 0) ==
+          HV_SDZG_EFFECT_NONE);
     CHECK(g.state == HV_SDZG_GRANTED && g.refused[HV_SDZG_REFUSED_WIDTH] == 1);
 }
 
@@ -2018,6 +2022,319 @@ static void test_round3_survivors(void)
     CHECK(f.level == 1);
 }
 
+/* C2: a re-entry that came before the outer call's own low write.  The fault is in the pin access
+ * itself (the write never lands); the outer call never resumes; the faulting CPU holds the big lock,
+ * so no tick and no page access run: only the other CPUs' polls (lock waits). */
+static jmp_buf fault_jmp;
+static struct hv_sdzg_rt *fault_rt;
+static int fault_armed;
+static void faulting_write(void *ctx, bool high)
+{
+    if (!high && fault_armed) {
+        fault_armed = 0;
+        /* the access faults before it lands: exc_sync on CPU 3 */
+        hv_sdzg_rt_quiesce(fault_rt, 3, HV_SDZG_QUIESCE_EL2_FATAL, 0x25);
+        hv_sdzg_rt_quiesce(fault_rt, 3, HV_SDZG_QUIESCE_REBOOT, 0);
+        longjmp(fault_jmp, 1);
+    }
+    fake_write(ctx, high);
+}
+
+static void test_reentry_low_due(void)
+{
+    struct hv_sdzg_rt rt;
+    struct fake f;
+    struct hv_sdzg_pin_ops ops;
+
+    rt_setup(&rt, &f, &rt_facts_ok);
+    rt_grant(&rt, &f, 250);
+    ops = fake_ops;
+    ops.write = faulting_write;
+    rt.ops = &ops;
+    fault_rt = &rt;
+    fault_armed = 1;
+    if (!setjmp(fault_jmp))
+        hv_sdzg_rt_quiesce(&rt, 3, HV_SDZG_QUIESCE_CONSOLE_FLUSH, 0);
+    rt.ops = &fake_ops;
+    CHECK(f.level == 1 && rt.low_due == 1 && rt.latched == 1 && rt.g.state == HV_SDZG_GRANTED);
+    /* the faulting CPU's own polls (its lock waits on the fatal path) never touch the pin */
+    f.now += US(50);
+    hv_sdzg_rt_poll(&rt, 3);
+    CHECK(f.level == 1 && rt.low_due == 1);
+    /* the first poll on another CPU writes low at once, long before the deadline */
+    f.now += US(50);
+    hv_sdzg_rt_poll(&rt, 5);
+    CHECK(f.level == 0 && rt.low_due == 0 && rt.g.reentry_lows == 1 && rt.word != 0);
+    hv_sdzg_rt_poll(&rt, 6);
+    CHECK(rt.g.reentry_lows == 1);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_REENTRY_LOWS) == 1);
+    /* the state still revokes at the next section (LATCHED), the word is cleared */
+    CHECK(rt.g.state == HV_SDZG_REVOKED && rt.g.reason == HV_SDZG_REASON_LATCHED && rt.word == 0);
+
+    /* without any poll, a guard section on another CPU does it (the tick) */
+    rt_setup(&rt, &f, &rt_facts_ok);
+    rt_grant(&rt, &f, 250);
+    ops = fake_ops;
+    ops.write = faulting_write;
+    rt.ops = &ops;
+    fault_rt = &rt;
+    fault_armed = 1;
+    if (!setjmp(fault_jmp))
+        hv_sdzg_rt_quiesce(&rt, 3, HV_SDZG_QUIESCE_PROXY, 0);
+    rt.ops = &fake_ops;
+    CHECK(f.level == 1);
+    rt_run(&rt, &f, US(200));
+    CHECK(f.level == 0 && rt.g.reentry_lows == 1 && rt.low_due == 0);
+}
+
+/* C3: the host clear touches the since-clear maxima and nothing else. */
+static void test_clear_max_only_maxima(void)
+{
+    struct hv_sdzg_rt rt;
+    struct fake f;
+    static struct hv_sdzg before, after;
+    u32 c;
+
+    rt_setup(&rt, &f, &rt_facts_ok);
+    rt_grant(&rt, &f, 200);
+    f.now += MS(45);
+    hv_sdzg_rt_tick(&rt, 0);
+    hv_sdzg_rt_quiesce(&rt, 2, HV_SDZG_QUIESCE_PSCI, 0);
+    hv_sdzg_rt_poll(&rt, 1);
+    f.now += MS(1);
+    hv_sdzg_rt_cpu_leaving(&rt, 1);
+    for (c = 0; c < 4; c++) {
+        hv_sdzg_rt_poll(&rt, c);
+        f.now += MS(3);
+        hv_sdzg_rt_poll(&rt, c);
+    }
+    CHECK(rt.g.poll[1].gap_max_covered != 0);
+    memcpy(&before, &rt.g, sizeof(before));
+    hv_sdzg_clear_max(&rt.g);
+    memcpy(&after, &rt.g, sizeof(after));
+    CHECK(after.tick_gap_max_read == 0 && before.tick_gap_max_read != 0);
+    for (c = 0; c < HV_SDZG_MAX_CPUS; c++) {
+        CHECK(after.poll[c].gap_max_read == 0 && after.poll[c].gap_max_covered == 0);
+        before.poll[c].gap_max_read = before.poll[c].gap_max_covered = 0;
+    }
+    before.tick_gap_max_read = 0;
+    CHECK(memcmp(&before, &after, sizeof(before)) == 0);
+    /* and through the CTRL command the same */
+    CHECK(rt.latched == 1 && rt.g.latched);
+}
+
+/* DROP is always honoured: sequence 0, reserved bits, above 32 bits, other widths, a timed-out
+ * access.  RELEASE / RENEW / CLEAR_MAX with the same faults are refused. */
+static void test_drop_always_honoured(void)
+{
+    static const struct {
+        u64 offset;
+        int width;
+        u64 value;
+    } drops[] = {
+        {HV_SDZG_REG_CTRL, 2, HV_SDZG_CTRL(HV_SDZG_CTRL_DROP, 0, 0)},                 /* sequence 0 */
+        {HV_SDZG_REG_CTRL, 2, HV_SDZG_CTRL(HV_SDZG_CTRL_DROP, 0, 5) | 0x30000000u},   /* reserved */
+        {HV_SDZG_REG_CTRL, 2, 0x200000000ull | HV_SDZG_CTRL(HV_SDZG_CTRL_DROP, 0, 6)}, /* > 32 bits */
+        {HV_SDZG_REG_CTRL, 2, HV_SDZG_CTRL(HV_SDZG_CTRL_DROP, 200, 7)},               /* lease field */
+        {HV_SDZG_REG_CTRL, 0, 0x70},                                                  /* byte */
+        {HV_SDZG_REG_CTRL, 1, 0x7000},                                                /* halfword */
+        {HV_SDZG_REG_ID, 3, (u64)HV_SDZG_CTRL(HV_SDZG_CTRL_DROP, 0, 8) << 32},       /* 64-bit at 0 */
+    };
+    struct hv_sdzg g;
+    unsigned i;
+    u64 v;
+
+    for (i = 0; i < sizeof(drops) / sizeof(drops[0]); i++) {
+        granted(&g, 250, 0);
+        CHECK(hv_sdzg_write(&g, drops[i].offset, drops[i].width, drops[i].value, MS(1)) == HV_SDZG_EFFECT_LOWER);
+        CHECK(g.state == HV_SDZG_LOW && g.deadline == 0);
+        (void)hv_sdzg_read(&g, HV_SDZG_REG_RESULT, 2, MS(1), &v);
+        CHECK(HV_SDZG_RESULT_CODE(v) == (i == 3 ? HV_SDZG_RESULT_OK : HV_SDZG_RESULT_BAD_OPCODE));
+        CHECK(HV_SDZG_RESULT_REASON(v) == HV_SDZG_REASON_NONE);
+    }
+    /* the same faults on other opcodes are refused, the grant untouched */
+    granted(&g, 250, 0);
+    CHECK(hv_sdzg_write(&g, HV_SDZG_REG_CTRL, 2, HV_SDZG_CTRL(HV_SDZG_CTRL_RENEW, 100, 0), MS(1)) == HV_SDZG_EFFECT_NONE);
+    CHECK(hv_sdzg_write(&g, HV_SDZG_REG_CTRL, 2, HV_SDZG_CTRL(HV_SDZG_CTRL_CLEAR_MAX, 0, 0), MS(1)) == HV_SDZG_EFFECT_NONE);
+    CHECK(hv_sdzg_write(&g, HV_SDZG_REG_CTRL, 0, HV_SDZG_CTRL_RELEASE, MS(1)) == HV_SDZG_EFFECT_NONE);
+    CHECK(hv_sdzg_write(&g, HV_SDZG_REG_ID, 3, (u64)HV_SDZG_CTRL(HV_SDZG_CTRL_RENEW, 100, 9) << 32, MS(1)) ==
+          HV_SDZG_EFFECT_NONE);
+    CHECK(g.state == HV_SDZG_GRANTED && g.deadline == MS(250));
+    /* a misaligned or read-only "DROP" is not one */
+    CHECK(hv_sdzg_write(&g, HV_SDZG_REG_CTRL + 2, 1, 0, MS(1)) == HV_SDZG_EFFECT_NONE);
+    CHECK(hv_sdzg_write(&g, HV_SDZG_REG_LEASE_MS, 2, 0, MS(1)) == HV_SDZG_EFFECT_NONE);
+    CHECK(g.state == HV_SDZG_GRANTED);
+
+    /* a DROP that cannot get the guard lock within 1 ms: pin low at once, grant revoked when the
+     * lock comes back */
+    {
+        struct hv_sdzg_rt rt;
+        struct fake f;
+        rt_setup(&rt, &f, &rt_facts_ok);
+        rt_grant(&rt, &f, 250);
+        CHECK(hv_sdzg_rt_enter(&rt, 6));
+        f.auto_step = US(100);
+        v = HV_SDZG_CTRL(HV_SDZG_CTRL_DROP, 0, 33);
+        hv_sdzg_rt_mmio(&rt, 1, HV_SDZG_IPA + HV_SDZG_REG_CTRL, true, 2, &v);
+        f.auto_step = 0;
+        CHECK(f.level == 0 && rt.g.access_timeouts == 1);
+        hv_sdzg_rt_leave(&rt);
+        CHECK(rt.g.state == HV_SDZG_REVOKED && rt.g.quiesce_revokes[HV_SDZG_QUIESCE_OTHER] == 1);
+        CHECK(((rt_rd(&rt, 0, HV_SDZG_REG_LAST_QUIESCE) >> 8) & 0xffu) == 0xd0);
+        /* a timed-out RENEW is just lost (the lease bounds it) */
+        rt_setup(&rt, &f, &rt_facts_ok);
+        rt_grant(&rt, &f, 250);
+        CHECK(hv_sdzg_rt_enter(&rt, 6));
+        f.auto_step = US(100);
+        v = HV_SDZG_CTRL(HV_SDZG_CTRL_RENEW, 250, 34);
+        hv_sdzg_rt_mmio(&rt, 1, HV_SDZG_IPA + HV_SDZG_REG_CTRL, true, 2, &v);
+        f.auto_step = 0;
+        CHECK(f.level == 1);
+        hv_sdzg_rt_leave(&rt);
+        CHECK(rt.g.state == HV_SDZG_GRANTED);
+    }
+}
+
+/* C4: a stage-2 edit over the AP GPIO block is a level quiesce: it revokes, inhibits, never covers. */
+static void test_stage2_reason(void)
+{
+    struct hv_sdzg_rt rt;
+    struct fake f;
+
+    CHECK(!hv_sdzg_quiesce_latches(HV_SDZG_QUIESCE_STAGE2) && !hv_sdzg_covers_tick(HV_SDZG_QUIESCE_STAGE2, 0, 0));
+    CHECK(HV_SDZG_REG_QUIESCE_REVOKES(14) == 0x98 && HV_SDZG_REG_QUIESCE_IDLE(14) == 0xb8);
+    rt_setup(&rt, &f, &rt_facts_ok);
+    rt_grant(&rt, &f, 250);
+    hv_sdzg_rt_quiesce(&rt, 0, HV_SDZG_QUIESCE_STAGE2, 0);
+    CHECK(f.level == 0 && rt.g.state == HV_SDZG_REVOKED && rt.g.reason == HV_SDZG_REASON_QUIESCE);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_QUIESCE_REVOKES(HV_SDZG_QUIESCE_STAGE2)) == 1);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_COVERED_GAP_MAX_US(14)) == 0 && rt.g.refused[HV_SDZG_REFUSED_OFFSET] == 0);
+    CHECK(rt_rd(&rt, 0, 0x300 + 4 * 15) == 0 && rt.g.refused[HV_SDZG_REFUSED_OFFSET] == 1); /* r 15 refused */
+    /* the next RELEASE re-samples the filter fact (here: the filter is gone) */
+    f.filter = false;
+    CHECK(rt_wr(&rt, 0, HV_SDZG_REG_CTRL, HV_SDZG_CTRL_DROP));
+    rt_run(&rt, &f, MS(11));
+    CHECK(rt_wr(&rt, 0, HV_SDZG_REG_CTRL, HV_SDZG_CTRL_RELEASE));
+    CHECK(rt.g.reason == HV_SDZG_REASON_FILTER && f.level == 0);
+}
+
+/* Round-4 surviving mutants (C6, C10). */
+static void test_round4_survivors(void)
+{
+    struct hv_sdzg_rt rt;
+    struct fake f;
+    struct hv_sdzg g;
+
+    /* ring slots start with cover reason "none" */
+    rt_setup(&rt, &f, &rt_facts_ok);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_LONG_GAP(5) + 16) == HV_SDZG_NO_COVER_REASON);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_LONG_GAP(5) + 8) == HV_SDZG_NO_QUIESCE_OFFSET);
+    /* COVERED_GAP_MAX_US lives at 0x300 */
+    f.now += MS(1);
+    hv_sdzg_rt_quiesce(&rt, 1, HV_SDZG_QUIESCE_PROXY, 0);
+    f.now += MS(100);
+    hv_sdzg_rt_tick(&rt, 0);
+    CHECK(rt_rd(&rt, 0, 0x300 + 4 * HV_SDZG_QUIESCE_PROXY) == 101000u);
+    /* the tick resets the first-quiesce time: the next long gap without a quiesce has none */
+    f.now += MS(50);
+    hv_sdzg_rt_tick(&rt, 0);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_LONG_GAP(1) + 8) == HV_SDZG_NO_QUIESCE_OFFSET);
+    /* ...and the next long gap with a quiesce records that quiesce's own offset, not none */
+    f.now += MS(2);
+    hv_sdzg_rt_quiesce(&rt, 4, HV_SDZG_QUIESCE_OTHER, 0);
+    f.now += MS(48);
+    hv_sdzg_rt_tick(&rt, 0);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_LONG_GAP(2) + 8) == 2000u);
+    /* the open interval uses the cover time, not the first quiesce: an OTHER quiesce 1 ms into a
+     * stall that nobody announces leaves the open stall uncovered */
+    hv_sdzg_rt_tick(&rt, 0);
+    f.now += MS(1);
+    hv_sdzg_rt_quiesce(&rt, 4, HV_SDZG_QUIESCE_OTHER, 0);
+    f.now += MS(999);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_TICK_GAP_MAX_US) == 1000000u);
+    /* the tick CPU is recorded: with the tick on CPU 2, CPU 2's flush covers and CPU 0's does not */
+    rt_setup(&rt, &f, &rt_facts_ok);
+    hv_sdzg_rt_tick(&rt, 2);
+    f.now += MS(1);
+    hv_sdzg_rt_quiesce(&rt, 0, HV_SDZG_QUIESCE_CONSOLE_FLUSH, 0);
+    f.now += MS(1);
+    hv_sdzg_rt_quiesce(&rt, 2, HV_SDZG_QUIESCE_CONSOLE_FLUSH, 0);
+    f.now += MS(100);
+    hv_sdzg_rt_tick(&rt, 2);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_TICK_GAP_MAX_US) == 2000u);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_LONG_GAP(0) + 16) == HV_SDZG_QUIESCE_CONSOLE_FLUSH);
+    /* a cover time outside the gap does not count */
+    test_init(&g, &all_ok, HZ);
+    hv_sdzg_tick_gap(&g, MS(100), 0, 0, 0, 0, 0xff);
+    hv_sdzg_tick_gap(&g, MS(200), 2, 1, MS(150), MS(50), HV_SDZG_QUIESCE_PROXY);   /* before the start */
+    hv_sdzg_tick_gap(&g, MS(300), 2, 1, MS(250), MS(301), HV_SDZG_QUIESCE_PROXY);  /* after the end */
+    CHECK(g.tick_gaps_long == 2 && g.tick_gaps_long_covered == 0 && g.tick_gap_max == MS(100));
+
+    /* host sessions: a second session is covered too; a PROXY inside an open session does not
+     * restart it; a lock-skipped tick does not close it; session and off time are not counted twice */
+    rt_setup(&rt, &f, &rt_facts_ok);
+    hv_sdzg_rt_poll(&rt, 4);
+    f.now += MS(1);
+    hv_sdzg_rt_quiesce(&rt, 0, HV_SDZG_QUIESCE_PROXY, 0);
+    f.now += MS(500);
+    hv_sdzg_rt_quiesce(&rt, 0, HV_SDZG_QUIESCE_PROXY, 0); /* same session */
+    CHECK(hv_sdzg_rt_enter(&rt, 6));
+    f.now += MS(500);
+    hv_sdzg_rt_tick(&rt, 0); /* skipped: the session stays open */
+    hv_sdzg_rt_leave(&rt);
+    CHECK(rt.g.sess_end == 0);
+    rt_run(&rt, &f, US(200)); /* executed: ends it */
+    f.now += MS(1);
+    hv_sdzg_rt_poll(&rt, 4);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_POLL_GAP_MAX_US(4)) == 2000u); /* 1 ms before, 1 ms after */
+    /* second session */
+    f.now += MS(2);
+    hv_sdzg_rt_quiesce(&rt, 0, HV_SDZG_QUIESCE_PROXY, 0);
+    f.now += MS(300);
+    rt_run(&rt, &f, US(200));
+    f.now += MS(1);
+    hv_sdzg_rt_poll(&rt, 4);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_POLL_GAP_MAX_US(4)) == 3000u);
+    /* union, not sum: session [10, 30], off [20, 40] inside a 40 ms gap: 10 ms uncovered */
+    rt_setup(&rt, &f, &rt_facts_ok);
+    hv_sdzg_rt_poll(&rt, 5);
+    f.now += MS(10);
+    hv_sdzg_rt_quiesce(&rt, 0, HV_SDZG_QUIESCE_PROXY, 0);
+    f.now += MS(10);
+    hv_sdzg_rt_cpu_leaving(&rt, 5);
+    f.now += MS(10);
+    rt_run(&rt, &f, US(200));
+    f.now += MS(10) - US(200);
+    hv_sdzg_rt_poll(&rt, 5);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_POLL_GAP_MAX_US(5)) == 10000u);
+
+    /* cpu_leaving (C6): covers only from its moment; cleared by the next poll; only CPU_OFF (or
+     * cpu_leaving) marks a CPU gone, not any quiesce on it */
+    rt_setup(&rt, &f, &rt_facts_ok);
+    hv_sdzg_rt_poll(&rt, 6);
+    f.now += MS(3);
+    hv_sdzg_rt_cpu_leaving(&rt, 6);
+    f.now += MS(2000);
+    hv_sdzg_rt_poll(&rt, 6);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_POLL_GAP_MAX_US(6)) == 3000u);
+    f.now += MS(70);
+    hv_sdzg_rt_poll(&rt, 6);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_POLL_GAP_MAX_US(6)) == 70000u); /* the stamp was cleared */
+    rt_run(&rt, &f, US(200));
+    hv_sdzg_rt_poll(&rt, 7);
+    hv_sdzg_rt_quiesce(&rt, 7, HV_SDZG_QUIESCE_CONSOLE_FLUSH, 0);
+    f.now += MS(60);
+    hv_sdzg_rt_poll(&rt, 7);
+    CHECK(rt_rd(&rt, 0, HV_SDZG_REG_POLL_GAP_MAX_US(7)) == 60000u);
+
+    /* re-entry with an out-of-range reason is clamped before indexing */
+    rt_setup(&rt, &f, &rt_facts_ok);
+    rt.g.poll[3].nest = 1;
+    hv_sdzg_rt_quiesce(&rt, 3, 99, 0);
+    CHECK(rt.pending[HV_SDZG_QUIESCE_OTHER] == 1 && rt.g.poll[3].nested == 1);
+    rt.g.poll[3].nest = 0;
+}
+
 int main(void)
 {
     test_id_and_layout();
@@ -2051,6 +2368,11 @@ int main(void)
     test_tick_cover_rules();
     test_sequence_zero();
     test_round3_survivors();
+    test_reentry_low_due();
+    test_clear_max_only_maxima();
+    test_drop_always_honoured();
+    test_stage2_reason();
+    test_round4_survivors();
     test_quiesce_reasons();
     test_quiesce_idempotent_and_idle();
     test_quiesce_lock_held();
