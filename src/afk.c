@@ -4,6 +4,9 @@
 #ifdef TBX_DCPEXT
 #include "afk_wait_policy.h"
 #endif /* TBX_DCPEXT */
+#ifndef TBX_DCPEXT
+#line 3
+#endif
 #include "afk_command_internal.h"
 #include "afk_command_owner.h"
 #include "afk_deferred_message.h"
@@ -131,6 +134,9 @@ struct afk_epic_ep {
     bool serve_calls_in_wait;
     u32 calls_served_in_wait;
 #endif /* TBX_DCPEXT */
+#ifndef TBX_DCPEXT
+#line 123
+#endif
 };
 
 enum RBEP_MSG {
@@ -695,6 +701,9 @@ int afk_epic_command_backend_poll_one(afk_epic_ep_t *epic, struct afk_epic_comma
             afk_epic_rx_ack(epic);
             epic->calls_served_in_wait++;
 #endif /* TBX_DCPEXT */
+#ifndef TBX_DCPEXT
+#line 673
+#endif
             return 0;
 #ifndef TBX_DCPEXT
         afk_epic_rx_ack(epic);
@@ -709,6 +718,9 @@ int afk_epic_command_backend_poll_one(afk_epic_ep_t *epic, struct afk_epic_comma
             afk_epic_rx_ack(epic);
             return 0;
 #endif /* TBX_DCPEXT */
+#ifndef TBX_DCPEXT
+#line 676
+#endif
     }
     if (rmsg->size < min_reply_size || sub->length < sizeof(*rcmd) ||
         sub->length > rmsg->size - sizeof(*hdr) - sizeof(*sub)) {
@@ -1120,4 +1132,7 @@ int afk_epic_service_pending(afk_epic_ep_t *epic)
     }
     return n;
 #endif /* TBX_DCPEXT */
+#ifndef TBX_DCPEXT
+#line 1049
+#endif
 }
