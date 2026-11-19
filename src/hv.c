@@ -1435,6 +1435,9 @@ void hv_tick(struct exc_info *ctx)
 #ifdef HV_USB_TYPEC_OBSERVE
     hv_usb_observe_tick();
 #endif
+#ifdef HV_USB_XHCI_OBSERVE
+    hv_vgic_j313_xhci_obs_tick();
+#endif
     hv_fb_stream_tick(&hv_framebuffer_stream);
     hv_cppc_tick();
 #ifndef HV_SCANOUT_SERVICE_EXIT

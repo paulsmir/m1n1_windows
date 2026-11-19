@@ -89,6 +89,14 @@ endif
 ifeq ($(USB_TYPEC_OBSERVE),1)
 CFG += HV_USB_TYPEC_OBSERVE
 endif
+# USB_XHCI_OBSERVE: read-only guest xHCI liveness / root-port observer (src/hv_usb_xhci_obs.h):
+# guest IMAN/ERDP writes counted in the existing xHCI trap hook, PORTSC sampled every 500 ms,
+# console lines on a port change and a 10 s heartbeat.  Maps and routes nothing.  Default off:
+# nothing is compiled and the build is unchanged.
+ifeq ($(USB_XHCI_OBSERVE),1)
+CFG += HV_USB_XHCI_OBSERVE
+USB_XHCI_OBSERVE_OBJECTS := hv_usb_xhci_obs.o
+endif
 # USB_TYPEC_PORT: USB-C port executor building blocks (versioned port mailbox, non-blocking
 # MMIO sequences, DWC3 host init/exit and xHCI halt sequences, per-port glue), the
 # guest-managed/boot-adoption policy and the tps6598x "!CMD" fix.  Default off: nothing
@@ -548,6 +556,7 @@ OBJECTS := \
 	tunables.o tunables_static.o \
 	tps6598x.o \
 	hv_usb_typec.o hv_usb_observe.o hv_usb_pc.o hv_i2c_async.o $(USB_TYPEC_PORT_OBJECTS) \
+	$(USB_XHCI_OBSERVE_OBJECTS) \
 	uart.o \
 	uartproxy.o uartproxy_event.o \
 	usb.o usb_dwc3.o usb_dwc3_bulk_state.o \

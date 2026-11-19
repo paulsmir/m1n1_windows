@@ -612,6 +612,9 @@ void hv_vgic3_write_lr(u32 lr_num, u64 lr_val);
 
 void hv_vgic3_trace_intid(u32 intid, u32 budget);
 void hv_trace_j313_xhci_tick(void);
+#ifdef HV_USB_XHCI_OBSERVE
+void hv_vgic_j313_xhci_obs_tick(void);
+#endif
 void hv_vgic3_inject_irq(u32 vintid, u8 priority, bool active, bool pending, bool hw_status, u64 hw_irq);
 void hv_vgic3_update_vi(void);
 

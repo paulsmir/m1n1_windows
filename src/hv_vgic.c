@@ -43,6 +43,9 @@
 #include "string.h"
 #include "types.h"
 #include "uartproxy.h"
+#ifdef HV_USB_XHCI_OBSERVE
+#include "hv_usb_xhci_obs.h"
+#endif
 
 #define J313_XHCI1_BASE 0x502280000ULL
 #define J313_XHCI_LOW_DMA_END 0x40000000ULL
@@ -137,6 +140,11 @@ static bool handle_j313_xhci_mmio(struct exc_info *ctx, u64 addr, u64 *val, bool
 {
     enum hv_xhci_dma_reg reg = HV_XHCI_DMA_REG_NONE;
     u64 offset = addr - J313_XHCI1_BASE;
+
+#ifdef HV_USB_XHCI_OBSERVE
+    /* USB line: guest IMAN/ERDP writes = the guest's xHCI driver consuming events */
+    hv_usb_xhci_obs_hook(offset, write, j313_xhci_caps.rtsoff);
+#endif
 
     if (write && hv_xhci_cap_state_ready(&j313_xhci_caps))
         reg = hv_xhci_dma_trace_write(&j313_xhci_dma_trace, j313_xhci_caps.caplen,
@@ -354,6 +362,14 @@ vgicv3_its *interrupt_translation_service;
 static u64 dist_base, redist_base, its_base;
 static u16 num_cpus;
 static bool vgic_inited;
+
+#ifdef HV_USB_XHCI_OBSERVE
+void hv_vgic_j313_xhci_obs_tick(void)
+{
+    if (chip_id == T8103 && vgic_inited)
+        hv_usb_xhci_obs_tick(J313_XHCI1_BASE);
+}
+#endif
 static u64 igrpen1;
 
 static bool handle_vgic_its_access(struct exc_info *ctx, u64 addr, u64 *val, bool write, int width)
