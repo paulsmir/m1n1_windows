@@ -208,10 +208,10 @@ typedef enum {
     P_DAPF_INIT,
 
     P_CPUFREQ_INIT = 0x1300,
+#ifdef TBX_ATCPHY
 
     /* 0x1400-0x14ff: external-display (TBX) proxy-only bring-up line.  The ATC PHY
      * opcodes exist with TBX_ATCPHY, the display opcodes with TBX_DCPEXT. */
-#ifdef TBX_ATCPHY
     P_TBX_DCPEXT_SET_MODE = 0x1400,
     P_TBX_DCPEXT_DP_LINK_RATE = 0x1401,
 #endif /* TBX_ATCPHY */

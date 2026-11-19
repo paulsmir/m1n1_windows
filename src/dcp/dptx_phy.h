@@ -3,15 +3,11 @@
 #ifndef DCP_DPTX_PHY_H
 #define DCP_DPTX_PHY_H
 
-#ifdef TBX_DCPEXT
-#ifdef DPTX_PHY_HOST_TEST
+#if defined(TBX_DCPEXT) && defined(DPTX_PHY_HOST_TEST)
 #include "dptx_phy_host_shim.h" /* tests/ */
 #else
-#endif /* TBX_DCPEXT */
 #include "../types.h"
-#ifdef TBX_DCPEXT
 #endif
-#endif /* TBX_DCPEXT */
 
 typedef struct dptx_phy dptx_phy_t;
 
