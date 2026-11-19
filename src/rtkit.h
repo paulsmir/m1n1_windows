@@ -46,6 +46,12 @@ void rtkit_free(rtkit_dev_t *rtk);
 
 bool rtkit_start_ep(rtkit_dev_t *rtk, u8 ep);
 bool rtkit_boot(rtkit_dev_t *rtk);
+#ifdef TBX_DCPEXT
+/* Proxy bring-up only: put every later wait of this device under one absolute
+ * deadline (timeout_calculate value) with the quiet bounded semantics of the
+ * lifecycle APIs; 0 restores the default. */
+void rtkit_set_deadline(rtkit_dev_t *rtk, u64 deadline);
+#endif /* TBX_DCPEXT */
 
 bool rtkit_can_recv(rtkit_dev_t *rtk);
 bool rtkit_can_send(rtkit_dev_t *rtk);

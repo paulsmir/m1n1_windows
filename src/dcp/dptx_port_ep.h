@@ -9,6 +9,9 @@
 typedef struct dcp_dev dcp_dev_t;
 
 typedef struct dptx_phy dptx_phy_t;
+#ifdef TBX_DCPEXT
+typedef struct afk_epic_ep afk_epic_ep_t;
+#endif /* TBX_DCPEXT */
 
 typedef struct dcp_dptx_if dcp_dptx_if_t;
 
@@ -52,10 +55,39 @@ enum dptx_link_rate {
     LINK_RATE_HBR3 = 0x1e,
 };
 
+#ifdef TBX_DCPEXT
+#define DCP_DPTX_CALL_LOG_LEN 64
+struct dcp_dptx_call_log_entry {
+    u32 idx; /* enum dptx_apcall */
+    u64 ticks;
+};
+/* Copies up to <max> logged AP calls; returns the total number of calls. */
+u32 dcp_dptx_call_log(const dcp_dptx_if_t *dptx, struct dcp_dptx_call_log_entry *out, u32 max);
+/* Same, starting at call number <first> (a later window of the log). */
+u32 dcp_dptx_call_log_from(const dcp_dptx_if_t *dptx, u32 first,
+                           struct dcp_dptx_call_log_entry *out, u32 max);
+/* The DPTX port endpoint, for callers that must keep it serviced while they
+ * wait for a command on another endpoint. */
+afk_epic_ep_t *dcp_dptx_epic(dcp_dptx_if_t *dptx);
+
+#endif /* TBX_DCPEXT */
 dcp_dptx_if_t *dcp_dptx_init(dcp_dev_t *dcp, u32 num_dptxports);
 int dcp_dptx_shutdown(dcp_dptx_if_t *dptx);
 
 int dcp_dptx_connect(dcp_dptx_if_t *dptx, dptx_phy_t *phy, u32 die, u32 port);
+#ifdef TBX_DCPEXT
+/* Results of the last CONNECT (remote-port echo check) and REQUEST_DISPLAY,
+ * with the raw CONNECT reply words. */
+struct dcp_dptx_connect_info {
+    s32 connect_ret, request_ret;
+    u32 sent_target, resp_target, resp_unk;
+};
+/* Opt-in for one DPTX port endpoint: answer AP calls that arrive while a
+ * command (CONNECT, REQUEST_DISPLAY, SET_HPD) waits (afk_wait_policy.h). */
+void dcp_dptx_serve_calls_in_wait(dcp_dptx_if_t *dptx, bool on);
+u32 dcp_dptx_calls_served_in_wait(const dcp_dptx_if_t *dptx);
+int dcp_dptx_connect_status(dcp_dptx_if_t *dptx, u32 port, struct dcp_dptx_connect_info *out);
+#endif /* TBX_DCPEXT */
 int dcp_dptx_hpd(dcp_dptx_if_t *dptx, u32 port, bool hpd);
 int dcp_dptx_disconnect(dcp_dptx_if_t *dptx, u32 port);
 int dcp_dptx_hpd(dcp_dptx_if_t *dptx, u32 port, bool hpd);

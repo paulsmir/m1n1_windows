@@ -10,6 +10,7 @@ all_tests="
 hv_agx_retained_ram_test
 afk_raw_router_test
 afk_command_test
+afk_wait_policy_test
 afk_command_owner_test
 afk_deferred_message_test
 afk_tx_reservation_contract_test
@@ -132,6 +133,12 @@ hv_apgpio_filter_test
 hv_usb_observe_test
 hv_usb_pc_test
 hv_i2c_async_test
+atcphy_test
+atcphy_seq_test
+dptx_phy_test
+tbx_dpxbar_plan_test
+tbx_coldplug_plan_test
+tbx_mirror_plan_test
 iodev_console_backpressure_test
 ringbuffer_test
 rtkit_deferred_test
@@ -275,6 +282,10 @@ for name in "$@"; do
         afk_raw_router_test)
             definitions="-DAFK_RAW_ROUTER_HOST_TEST"
             sources="$sources src/afk_raw_router.c"
+            ;;
+        afk_wait_policy_test)
+            definitions="-DAFK_WAIT_POLICY_HOST_TEST"
+            sources="$sources src/afk_wait_policy.c"
             ;;
         afk_command_test)
             sources="$sources src/afk_command.c"
@@ -677,6 +688,32 @@ for name in "$@"; do
         hv_apgpio_filter_test)
             definitions="-DHV_APGPIO_FILTER_HOST_TEST"
             sources="$sources src/hv_apgpio_filter.c"
+            ;;
+        atcphy_test)
+            # atcphy.c keeps the GNU C of its Asahi origin (statement
+            # expressions, void * arithmetic).
+            definitions="-std=gnu11 -DATCPHY_HOST_TEST -Isrc"
+            sources="$sources src/atcphy.c"
+            ;;
+        atcphy_seq_test)
+            definitions="-std=gnu11 -DATCPHY_HOST_TEST -DATCPHY_SEQ_RECORD -Isrc"
+            sources="$sources src/atcphy.c"
+            ;;
+        tbx_dpxbar_plan_test)
+            definitions="-DTBX_DPXBAR_HOST_TEST"
+            sources="$sources src/tbx_dpxbar_plan.c"
+            ;;
+        tbx_coldplug_plan_test)
+            definitions="-DTBX_COLDPLUG_HOST_TEST"
+            sources="$sources src/tbx_coldplug_plan.c"
+            ;;
+        tbx_mirror_plan_test)
+            definitions="-DTBX_MIRROR_HOST_TEST"
+            sources="$sources src/tbx_mirror_plan.c"
+            ;;
+        dptx_phy_test)
+            definitions="-DDPTX_PHY_HOST_TEST -DTBX_DCPEXT=1 -Itests"
+            sources="$sources src/dcp/dptx_phy.c src/dcp/dptx_phy_atc.c"
             ;;
         iodev_console_backpressure_test)
             ;;

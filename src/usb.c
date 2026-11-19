@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "usb.h"
+#ifdef TBX_ATCPHY
+#include "uartproxy.h"
+#endif /* TBX_ATCPHY */
 #include "adt.h"
 #include "dart.h"
 #include "i2c.h"
@@ -453,6 +456,30 @@ void usb_iodev_shutdown(void)
         usb_dwc3_shutdown(usb_iodev->opaque);
         free(usb_iodev);
     }
+#ifdef TBX_ATCPHY
+}
+
+/*
+ * Shut down one USB iodev (DWC3 off) so its Type-C PHY may change mode.
+ * Refused for the iodev carrying the current proxy session.  Returns 0 when
+ * the iodev is down (or was never up), -1 when refused.
+ */
+int usb_iodev_shutdown_one(u32 idx)
+{
+    struct iodev *usb_iodev;
+
+    if (idx >= USB_IODEV_COUNT)
+        return -1;
+    if (uartproxy_iodev == IODEV_USB0 + idx)
+        return -1;
+    usb_iodev = iodev_unregister_device(IODEV_USB0 + idx);
+    if (!usb_iodev)
+        return 0;
+    printf("USB%d: shutdown (single)\n", idx);
+    usb_dwc3_shutdown(usb_iodev->opaque);
+    free(usb_iodev);
+    return 0;
+#endif /* TBX_ATCPHY */
 }
 
 void usb_iodev_vuart_setup(iodev_id_t iodev)

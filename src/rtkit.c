@@ -1134,3 +1134,11 @@ out:
     rtk->bounded = false;
     return ok;
 }
+#ifdef TBX_DCPEXT
+
+void rtkit_set_deadline(rtkit_dev_t *rtk, u64 deadline)
+{
+    rtk->bounded = deadline != 0;
+    rtk->deadline = deadline;
+}
+#endif /* TBX_DCPEXT */

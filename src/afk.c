@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "afk.h"
+#ifdef TBX_DCPEXT
+#include "afk_wait_policy.h"
+#endif /* TBX_DCPEXT */
 #include "afk_command_internal.h"
 #include "afk_command_owner.h"
 #include "afk_deferred_message.h"
@@ -121,6 +124,13 @@ struct afk_epic_ep {
     afk_epic_service_t services[AFK_MAX_CHANNEL];
 
     void (*recv_handler)(afk_epic_ep_t *epic);
+#ifdef TBX_DCPEXT
+
+    /* Opt-in (afk_epic_set_serve_calls_in_wait): answer standard-service
+     * calls that arrive while a command waits; false = old behaviour. */
+    bool serve_calls_in_wait;
+    u32 calls_served_in_wait;
+#endif /* TBX_DCPEXT */
 };
 
 enum RBEP_MSG {
@@ -668,12 +678,37 @@ int afk_epic_command_backend_poll_one(afk_epic_ep_t *epic, struct afk_epic_comma
     reply->sub_type = sub->type;
     reply->sequence = sub->seq;
 
+#ifndef TBX_DCPEXT
     if (rmsg->type != TYPE_REPLY || sub->category != CAT_REPLY) {
         if (!afk_deferred_message_store(&epic->deferred, rmsg->channel, rmsg->type,
                                         rmsg->data, rmsg->size))
+#else /* TBX_DCPEXT */
+    switch (afk_wait_classify(epic->serve_calls_in_wait, rmsg->type, sub->category, sub->type)) {
+        case AFK_WAIT_REPLY:
+            break;
+        case AFK_WAIT_SERVE: {
+            /* same handling as afk_epic_notify_handler, inside the wait */
+            void *payload = rmsg->data + sizeof(*hdr) + sizeof(*sub);
+            size_t payload_size = rmsg->size - sizeof(*hdr) - sizeof(*sub);
+            afk_epic_handle_std_service(epic, rmsg->channel, sub->category, sub->seq, payload,
+                                        payload_size);
+            afk_epic_rx_ack(epic);
+            epic->calls_served_in_wait++;
+#endif /* TBX_DCPEXT */
             return 0;
+#ifndef TBX_DCPEXT
         afk_epic_rx_ack(epic);
         return 0;
+#else /* TBX_DCPEXT */
+        }
+        case AFK_WAIT_DEFER:
+        default:
+            if (!afk_deferred_message_store(&epic->deferred, rmsg->channel, rmsg->type,
+                                            rmsg->data, rmsg->size))
+                return 0;
+            afk_epic_rx_ack(epic);
+            return 0;
+#endif /* TBX_DCPEXT */
     }
     if (rmsg->size < min_reply_size || sub->length < sizeof(*rcmd) ||
         sub->length > rmsg->size - sizeof(*hdr) - sizeof(*sub)) {
@@ -1047,4 +1082,42 @@ int afk_epic_shutdown(afk_epic_t *afk)
     free(afk);
 
     return 0;
+#ifdef TBX_DCPEXT
+}
+
+void afk_epic_set_serve_calls_in_wait(afk_epic_ep_t *epic, bool on)
+{
+    epic->serve_calls_in_wait = on;
+}
+
+u32 afk_epic_calls_served_in_wait(const afk_epic_ep_t *epic)
+{
+    return epic->calls_served_in_wait;
+}
+
+/*
+ * Handle everything already queued on <epic> (deferred slot first, then the
+ * RX ring) with the endpoint's notify handler, without touching the RTKit
+ * mailbox.  For a caller that waits for a command on another endpoint and
+ * must keep this one's AP calls answered (TBX SET_MODE).  Returns the
+ * number of messages handled, or <0.
+ */
+int afk_epic_service_pending(afk_epic_ep_t *epic)
+{
+    int n = 0;
+
+    if (!epic || !epic->recv_handler)
+        return 0;
+    if (epic->deferred.valid) {
+        int ret = afk_epic_dispatch_deferred(epic);
+        if (ret < 0)
+            return ret;
+        n++;
+    }
+    while (epic->rx.hdr->rptr != epic->rx.hdr->wptr && n < 64) {
+        epic->recv_handler(epic);
+        n++;
+    }
+    return n;
+#endif /* TBX_DCPEXT */
 }
