@@ -30,6 +30,9 @@
 #include "string.h"
 #include "utils.h"
 #include "xnuboot.h"
+#ifdef TBX_MIRROR
+#include "tbx_mirror.h"
+#endif
 
 static struct hv_agx_power_broker broker;
 static struct hv_agx_scanout_broker scanout_broker;
@@ -1261,6 +1264,10 @@ void hv_agx_scanout_service_run_once(void)
                                             get_ticks(), 0, 0};
         __atomic_store_n(&broker_lock_holder, BROKER_CLASS_SERVICE, __ATOMIC_RELAXED);
         (void)hv_agx_scanout_service_step(&scanout_service, &scanout_broker);
+#ifdef TBX_MIRROR
+        /* TBX-S1m: read-only on the service and broker; bounded per tick */
+        tbx_mirror_step(&scanout_service, &scanout_broker);
+#endif
         if (hv_vgic3_irq_enabled(HV_AGX_SCANOUT_GUEST_VINTID) &&
             hv_vgic3_get_free_lr() >= 0)
             inject_scanout =

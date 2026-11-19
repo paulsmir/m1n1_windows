@@ -83,6 +83,13 @@ typedef struct dptx_port {
     afk_epic_service_t *service;
     dptx_phy_t *phy;
     u32 link_rate, pending_link_rate;
+#ifdef TBX_DCPEXT
+    /* Last CONNECT/REQUEST_DISPLAY results and the raw CONNECT reply
+     * (dcp_dptx_connect ignores them, as before; read by
+     * dcp_dptx_connect_status for bring-up). */
+    int connect_ret, request_ret;
+    u32 connect_sent_target, connect_resp_target, connect_resp_unk;
+#endif /* TBX_DCPEXT */
 } dptx_port_t;
 
 typedef struct dcp_dptx_if {
@@ -90,6 +97,13 @@ typedef struct dcp_dptx_if {
     dcp_dev_t *dcp;
     dptx_phy_t *phy;
 
+#ifdef TBX_DCPEXT
+    /* AP-call log for bring-up diagnostics: index and get_ticks() of the
+     * first DCP_DPTX_CALL_LOG_LEN calls, plus the total count. */
+    struct dcp_dptx_call_log_entry call_log[DCP_DPTX_CALL_LOG_LEN];
+    u32 call_count;
+
+#endif /* TBX_DCPEXT */
     struct dptx_port port[2];
 } dcp_dptx_if_t;
 
@@ -173,13 +187,30 @@ int dptxport_connect(afk_epic_service_t *service, u8 core, u8 atc, u8 die)
     cmd.target = target;
     // cmd.unk = 0x100;
     ret = afk_service_call(service, 0, 11, &cmd, sizeof(cmd), 24, &resp, sizeof(resp), 24);
+#ifdef TBX_DCPEXT
+    if (service->cookie) {
+        /* Raw reply for diagnostics.  Asahi's dptxep.c sends unk 0 and only
+         * logs a reply unk != 0; this file requires 0x100 (TBX-S1c, U5). */
+        dptx_port_t *port = service->cookie;
+        port->connect_sent_target = target;
+        port->connect_resp_target = ret ? 0 : resp.target;
+        port->connect_resp_unk = ret ? 0 : resp.unk;
+    }
+#endif /* TBX_DCPEXT */
     if (ret)
         return ret;
 
+#ifdef TBX_DCPEXT
+    /* The echoed target is the check (Asahi dptxep.c dptxport_connect).  The
+     * reply's unk was required to be 0x100 here, but J313 dcpext answers 0
+     * to a request with unk 0 (EXP2418/2427/2442) and Asahi only logs it. */
+#endif /* TBX_DCPEXT */
     if (resp.target != target)
         return -1;
+#ifndef TBX_DCPEXT
     if (resp.unk != 0x100)
         return -1;
+#endif /* TBX_DCPEXT */
 
     return 0;
 }
@@ -246,14 +277,24 @@ static int dptxport_call_get_max_link_rate(afk_epic_service_t *service, void *re
 static int dptxport_call_get_max_lane_count(afk_epic_service_t *service, void *reply_,
                                             size_t reply_size)
 {
+#ifndef TBX_DCPEXT
     UNUSED(service);
+#else /* TBX_DCPEXT */
+    struct dptx_port *port = service->cookie;
+#endif /* TBX_DCPEXT */
     struct dptxport_apcall_lane_count *reply = reply_;
 
     if (reply_size < sizeof(*reply))
         return -1;
 
     reply->retcode = 0;
+#ifndef TBX_DCPEXT
     reply->lane_count = 4;
+#else /* TBX_DCPEXT */
+    /* The PHY backend knows: 4 for a standalone DPTX PHY, the alt-mode
+     * lanes (2 or 4) for a Type-C PHY.  4 before a PHY is connected. */
+    reply->lane_count = port->phy ? dptx_phy_max_lane_count(port->phy) : 4;
+#endif /* TBX_DCPEXT */
 
     return 0;
 }
@@ -428,6 +469,14 @@ static int dptxport_call(afk_epic_service_t *service, u32 idx, const void *data,
 {
     dcp_dptx_if_t *dptx = (dcp_dptx_if_t *)service->intf;
 
+#ifdef TBX_DCPEXT
+    if (dptx->call_count < DCP_DPTX_CALL_LOG_LEN) {
+        dptx->call_log[dptx->call_count].idx = idx;
+        dptx->call_log[dptx->call_count].ticks = get_ticks();
+    }
+    dptx->call_count++;
+
+#endif /* TBX_DCPEXT */
     switch (idx) {
         case DPTX_APCALL_WILL_CHANGE_LINKG_CONFIG:
             return dptxport_call_will_change_link_config(service);
@@ -521,12 +570,32 @@ int dcp_dptx_connect(dcp_dptx_if_t *dptx, dptx_phy_t *phy, u32 die, u32 port)
 
     dptx->port[port].phy = dptx->phy = phy;
 
+#ifndef TBX_DCPEXT
     dptxport_connect(dptx->port[port].service, 0, dptx_phy_dcp_output(phy), die);
     dptxport_request_display(dptx->port[port].service);
+#else /* TBX_DCPEXT */
+    dptx->port[port].connect_ret =
+        dptxport_connect(dptx->port[port].service, 0, dptx_phy_dcp_output(phy), die);
+    dptx->port[port].request_ret = dptxport_request_display(dptx->port[port].service);
+#endif /* TBX_DCPEXT */
 
     return 0;
 }
 
+#ifdef TBX_DCPEXT
+int dcp_dptx_connect_status(dcp_dptx_if_t *dptx, u32 port, struct dcp_dptx_connect_info *out)
+{
+    if (port > 1 || !dptx->port[port].service)
+        return -1;
+    out->connect_ret = dptx->port[port].connect_ret;
+    out->request_ret = dptx->port[port].request_ret;
+    out->sent_target = dptx->port[port].connect_sent_target;
+    out->resp_target = dptx->port[port].connect_resp_target;
+    out->resp_unk = dptx->port[port].connect_resp_unk;
+    return 0;
+}
+
+#endif /* TBX_DCPEXT */
 int dcp_dptx_hpd(dcp_dptx_if_t *dptx, u32 port, bool hpd)
 {
     if (!dptx->port[port].service)
@@ -580,4 +649,38 @@ int dcp_dptx_shutdown(dcp_dptx_if_t *dptx)
         free(dptx);
     }
     return 0;
+#ifdef TBX_DCPEXT
+}
+
+void dcp_dptx_serve_calls_in_wait(dcp_dptx_if_t *dptx, bool on)
+{
+    afk_epic_set_serve_calls_in_wait(dptx->epic, on);
+}
+
+u32 dcp_dptx_calls_served_in_wait(const dcp_dptx_if_t *dptx)
+{
+    return afk_epic_calls_served_in_wait(dptx->epic);
+}
+
+u32 dcp_dptx_call_log(const dcp_dptx_if_t *dptx, struct dcp_dptx_call_log_entry *out, u32 max)
+{
+    u32 n = dptx->call_count < DCP_DPTX_CALL_LOG_LEN ? dptx->call_count : DCP_DPTX_CALL_LOG_LEN;
+    for (u32 i = 0; i < n && i < max; i++)
+        out[i] = dptx->call_log[i];
+    return dptx->call_count;
+}
+
+u32 dcp_dptx_call_log_from(const dcp_dptx_if_t *dptx, u32 first,
+                           struct dcp_dptx_call_log_entry *out, u32 max)
+{
+    u32 n = dptx->call_count < DCP_DPTX_CALL_LOG_LEN ? dptx->call_count : DCP_DPTX_CALL_LOG_LEN;
+    for (u32 i = 0; first + i < n && i < max; i++)
+        out[i] = dptx->call_log[first + i];
+    return dptx->call_count;
+}
+
+afk_epic_ep_t *dcp_dptx_epic(dcp_dptx_if_t *dptx)
+{
+    return dptx->epic;
+#endif /* TBX_DCPEXT */
 }

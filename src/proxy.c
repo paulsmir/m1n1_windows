@@ -1,6 +1,16 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "proxy.h"
+#ifdef TBX_ATCPHY
+#include "tbx_atc_proxy.h"
+#endif /* TBX_ATCPHY */
+#ifdef TBX_DCPEXT
+#include "tbx_dcpext.h"
+#ifdef TBX_COLDPLUG
+#include "tbx_coldplug.h"
+#endif
+#include "tbx_dpxbar.h"
+#endif /* TBX_DCPEXT */
 #include "proxy_boot_identity.h"
 #include "cpufreq.h"
 #include "dapf.h"
@@ -775,6 +785,38 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
         case P_CPUFREQ_INIT:
             reply->retval = cpufreq_init();
             break;
+#ifdef TBX_ATCPHY
+
+        case P_TBX_DCPEXT_SET_MODE:
+            reply->retval =
+                tbx_atcphy_set_mode(request->args[0], request->args[1], request->args[2]);
+            break;
+        case P_TBX_DCPEXT_DP_LINK_RATE:
+            reply->retval = tbx_atcphy_dp_link_rate(request->args[0], request->args[1]);
+            break;
+#endif /* TBX_ATCPHY */
+#ifdef TBX_DCPEXT
+        case P_TBX_DCPEXT_CONNECT:
+            reply->retval = tbx_dcpext_connect(request->args[0], request->args[1],
+                                               request->args[2], request->args[3],
+                                               request->args[4]);
+            break;
+        case P_TBX_DPXBAR_ROUTE:
+            reply->retval = tbx_dpxbar_route(request->args[0], request->args[1], request->args[2]);
+            break;
+        case P_TBX_DCPEXT_FRAME:
+            reply->retval = tbx_dcpext_frame(request->args[0], request->args[1], request->args[2],
+                                             request->args[3]);
+            break;
+        case P_TBX_DCPEXT_MODES:
+            reply->retval = tbx_dcpext_modes(request->args[0]);
+            break;
+#ifdef TBX_COLDPLUG
+        case P_TBX_COLDPLUG_RESULT:
+            reply->retval = tbx_coldplug_result(request->args[0]);
+            break;
+#endif
+#endif /* TBX_DCPEXT */
 
         default:
             reply->status = S_BADCMD;

@@ -436,3 +436,45 @@ enum dcp_ib_swap_async_result dcp_ib_swap_async_poll(dcp_ib_swap_async_t *swap)
         return DCP_IB_SWAP_ASYNC_FAILED;
     }
 }
+#ifdef TBX_DCPEXT
+
+/*
+ * SET_MODE as Asahi waits for a modeset (iomfb_template.c: the firmware's
+ * own modeset timeout is ~8 s, Asahi waits 8.5 s) while the endpoints in
+ * <serve> keep their AP calls answered (the DPTX port retrains the link
+ * during a modeset).  The plain dcp_ib_set_mode keeps the 500 ms AFK wait.
+ */
+int dcp_ib_set_mode_serving(dcp_iboot_if_t *iboot, dcp_timing_mode_t *tmode,
+                            dcp_color_mode_t *cmode, u32 timeout_ms,
+                            afk_epic_ep_t *const *serve, u32 nserve, u32 *served)
+{
+    struct {
+        dcp_timing_mode_t tmode;
+        dcp_color_mode_t cmode;
+    } *cmd = (void *)iboot->txcmd.payload;
+    afk_epic_command_t command;
+    int ret;
+
+    cmd->tmode = *tmode;
+    cmd->cmode = *cmode;
+    iboot->txcmd.op = IBOOT_SET_MODE;
+    iboot->txcmd.len = sizeof(struct txcmd) + sizeof(*cmd);
+    if (served)
+        *served = 0;
+
+    afk_epic_command_init(&command);
+    ret = afk_epic_command_submit(&command, iboot->epic, iboot->channel, 0xc0, iboot->txbuf,
+                                  iboot->txcmd.len, iboot->rxbuf, RXBUF_LEN,
+                                  timeout_calculate(timeout_ms * 1000));
+    if (ret)
+        return ret;
+    while (afk_epic_command_poll(&command, get_ticks()) == AFK_EPIC_COMMAND_PENDING) {
+        for (u32 i = 0; i < nserve; i++) {
+            int n = afk_epic_service_pending(serve[i]);
+            if (n > 0 && served)
+                *served += (u32)n;
+        }
+    }
+    return afk_epic_command_result(&command);
+}
+#endif /* TBX_DCPEXT */
