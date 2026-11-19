@@ -16,11 +16,12 @@
  *
  * Part B, threaded (review round 3, B4): what it can fail on is the lease bound by the polls
  * alone.  Real pthreads for a ticker (under a "big lock"), pollers, two guests that renew at the
- * deadline, a quiescer and a monitor.  Forty times, guests and ticker are frozen together at a
+ * deadline, a quiescer and a monitor.  Repeatedly, guests and ticker are frozen together at a
  * random point (mid-lease when a grant is live); then, with only the pollers running, the pin must
- * be low 20 ms after the published deadline.  Shown to fail for: a poll that never expires, a word
+ * be low 100 ms after the published deadline (FREEZE_SLACK_MS); it runs until 20 freezes caught a
+ * live grant.  Shown to fail for: a poll that never expires, a word
  * that is never published, a claim that does not lower the pin or quiesce.  The monitor checks
- * continuously, with 50 ms of host-scheduling slack (EL2 code is not descheduled), that the pin is
+ * continuously, with 100 ms of host-scheduling slack (EL2 code is not descheduled), that the pin is
  * never high past a published deadline and never high with word 0.  It is not evidence for the
  * memory orderings: host threads on one machine rarely hit those windows.
  */
@@ -186,6 +187,14 @@ static void test_points(void)
 /* ---- Part B ------------------------------------------------------------------------------- */
 static struct hv_sdzg_rt srt;
 static pthread_mutex_t bhl = PTHREAD_MUTEX_INITIALIZER;
+/* Host-scheduling allowances (review C8).  EL2 code is not descheduled; host threads are, by the
+ * scheduler and under load by whatever else runs.  The properties checked are "the polls alone end
+ * the lease" and "the pin is never high past a published deadline / with word 0", not their
+ * latency, so the allowances are generous: 100 ms, against leases of 2-41 ms.  A defect of the kind
+ * Part B can see (no expiry, no word, a claim that does nothing) keeps the pin high for good. */
+#define MONITOR_SLACK_MS 100u
+#define FREEZE_SLACK_MS 100u
+#define FREEZES_WANTED 20u
 static volatile int stop, tick_on = 1, guest_on = 1, frozen;
 static volatile unsigned paused_tick, paused_guests;
 static unsigned long freezes_live, freeze_failures;
@@ -332,9 +341,9 @@ static void *monitor(void *arg)
             u64 since = __atomic_load_n(&high_since, __ATOMIC_SEQ_CST);
             u64 w = __atomic_load_n(&srt.word, __ATOMIC_SEQ_CST), now = clock_ticks();
             if (__atomic_load_n(&slevel, __ATOMIC_SEQ_CST) && __atomic_load_n(&high_since, __ATOMIC_SEQ_CST) == since) {
-                if (w && now > w + MS(50))
+                if (w && now > w + MS(MONITOR_SLACK_MS))
                     viol_past++;
-                if (!w && now > since + MS(50) && __atomic_load_n(&srt.word, __ATOMIC_SEQ_CST) == 0 &&
+                if (!w && now > since + MS(MONITOR_SLACK_MS) && __atomic_load_n(&srt.word, __ATOMIC_SEQ_CST) == 0 &&
                     __atomic_load_n(&slevel, __ATOMIC_SEQ_CST) && __atomic_load_n(&high_since, __ATOMIC_SEQ_CST) == since)
                     viol_noword++;
             }
@@ -358,7 +367,11 @@ static void test_threads(void)
     pthread_create(&t[5], NULL, guest, (void *)(uintptr_t)5);
     pthread_create(&t[6], NULL, monitor, NULL);
     usleep(300000);
-    for (i = 0; i < 40; i++) {
+    /* Review C8: the count of freezes that catch a live grant depends on host timing (9-22 of 40
+     * were seen); a fixed number of attempts with a minimum count could fail with no defect.  So
+     * freeze until 20 freezes have caught a live grant (at most 2000 attempts, about 25 s, which is
+     * only reached if grants stop happening, itself a failure). */
+    for (i = 0; i < 2000 && freezes_live < FREEZES_WANTED; i++) {
         u64 d, until;
         u64 wait_until = clock_ticks() + MS(200);
         usleep((i * 7919u) % 5000);
@@ -370,7 +383,7 @@ static void test_threads(void)
         d = __atomic_load_n(&srt.word, __ATOMIC_SEQ_CST);
         if (d) {
             freezes_live++;
-            until = d + MS(20);
+            until = d + MS(FREEZE_SLACK_MS);
             while (clock_ticks() < until)
                 usleep(100);
             if (__atomic_load_n(&slevel, __ATOMIC_SEQ_CST))
@@ -386,7 +399,7 @@ static void test_threads(void)
     CHECK(viol_past == 0);
     CHECK(viol_noword == 0);
     CHECK(grants > 10);
-    CHECK(freezes_live >= 10 && freeze_failures == 0);
+    CHECK(freezes_live == FREEZES_WANTED && freeze_failures == 0);
     CHECK(__atomic_load_n(&slevel, __ATOMIC_SEQ_CST) == 0);
     printf("hv_apple_audio_guard_stress_test: threads grants=%lu renews=%lu expiries=%u revokes=%u "
            "freezes_with_grant=%lu (pin low by the polls alone in each)\n",
