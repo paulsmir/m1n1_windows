@@ -26,7 +26,7 @@ bool hv_agx_gpuva_v5_mmio(struct hv_agx_gpuva_v5_wire *s, uint64_t offset,
             q.Command >= AGX_GPUVA_V5_CREATE &&
             q.Command <= AGX_GPUVA_V5_ATTACH_MAILBOX && execute) {
             s->last_sequence = q.Sequence;
-            execute(context, &q, &r);
+            HV_V5_CMD(q.Command, execute(context, &q, &r));
         }
         s->response = r;
         /* The page that carried the request carries its response, even when
