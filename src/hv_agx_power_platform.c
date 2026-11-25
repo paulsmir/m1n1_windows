@@ -59,6 +59,11 @@ static bool j313_sgx_on(void *opaque)
     printf("HV: TUNAGX applied entries=%d mismatch=%d power_on=%u full-block", n, bad, tun_agx_count);
     for (int i = 0; i < bad && i < 8; i++)
         printf(" %x=%x/want %x", off[i], val[i], want[i]);
+#ifdef HV_LEVER_TUN_AGX_SEQ
+    printf(" strobes=%d 82bc-after-strobe=", tun_agx_strobe_n);
+    for (int i = 0; i < tun_agx_strobe_n; i++)
+        printf("%s%x", i ? "/" : "", tun_agx_strobe_rb[i]);
+#endif
     printf("\n");
     return true;
 }

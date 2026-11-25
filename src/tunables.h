@@ -45,5 +45,9 @@ int tunables_apply_agx_t8103(void);
 int tunables_apply_agx_t8103_full(u32 *mismatch_off, u32 *mismatch_val, u32 *mismatch_want, int max,
                                   int *mismatches);
 #endif
+#ifdef HV_LEVER_TUN_AGX_SEQ
+extern u32 tun_agx_strobe_rb[3];
+extern int tun_agx_strobe_n;
+#endif
 
 #endif

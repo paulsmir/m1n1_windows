@@ -238,6 +238,9 @@ static struct entry t8103_agx_full_entry[] = {
     {0x8298, 0xffffffff, 0x78}, /* seq 24: plain */
     {0x829c, 0xffffffff, 0xff}, /* seq 25: plain */
     {0x82b8, 0xffffffff, 0x1}, /* seq 26: plain */
+#ifdef HV_LEVER_TUN_AGX_SEQ
+    {0x82bc, 0xffffffff, 0x1}, /* seq 27: strobe (arm B) */
+#endif
     {0x82c0, 0xffffffff, 0x1}, /* seq 28: plain */
     {0x7a8, 0xffffffff, 0x1}, /* seq 29: plain */
     {0x820c, 0xffffffff, 0x5}, /* seq 30: plain */
@@ -249,6 +252,9 @@ static struct entry t8103_agx_full_entry[] = {
     {0x82b0, 0xffffffff, 0x78}, /* seq 36: plain */
     {0x82b4, 0xffffffff, 0xff}, /* seq 37: plain */
     {0x82b8, 0xffffffff, 0x3}, /* seq 38: plain */
+#ifdef HV_LEVER_TUN_AGX_SEQ
+    {0x82bc, 0xffffffff, 0x2}, /* seq 39: strobe (arm B) */
+#endif
     {0x82c0, 0xffffffff, 0x3}, /* seq 40: plain */
     {0x8210, 0xffffffff, 0x0}, /* seq 41: plain */
     {0x8408, 0xffffffff, 0xd}, /* seq 42: plain */
@@ -258,19 +264,42 @@ static struct entry t8103_agx_full_entry[] = {
     {0x8424, 0xffffffff, 0x0}, /* seq 46: plain */
     {0x8428, 0xffffffff, 0xfff}, /* seq 47: plain */
     {0x82b8, 0xffffffff, 0x7}, /* seq 48: plain */
+#ifdef HV_LEVER_TUN_AGX_SEQ
+    {0x82bc, 0xffffffff, 0x4}, /* seq 49: strobe (arm B) */
+#endif
     {0x82c0, 0xffffffff, 0x7}, /* seq 50: plain */
     {-1, 0, 0},
 };
+
+#ifdef HV_LEVER_TUN_AGX_SEQ
+#ifndef HV_LEVER_TUN_AGX_FULL
+#error "HV_LEVER_TUN_AGX_SEQ (arm B) builds on HV_LEVER_TUN_AGX_FULL"
+#endif
+u32 tun_agx_strobe_rb[3];   /* 0x82bc read right after each strobe write (self-clearing -> 0, I) */
+int tun_agx_strobe_n;
+#endif
 
 int tunables_apply_agx_t8103_full(u32 *mismatch_off, u32 *mismatch_val, u32 *mismatch_want, int max,
                                   int *mismatches)
 {
     int n = 0, bad = 0;
-    for (struct entry *e = t8103_agx_full_entry; e->offset != UINT32_MAX; e++, n++)
+#ifdef HV_LEVER_TUN_AGX_SEQ
+    tun_agx_strobe_n = 0;
+#endif
+    for (struct entry *e = t8103_agx_full_entry; e->offset != UINT32_MAX; e++, n++) {
         mask32(0x205000000UL + e->offset, e->clear, e->set);
+#ifdef HV_LEVER_TUN_AGX_SEQ
+        if (e->offset == 0x82bc && tun_agx_strobe_n < 3)
+            tun_agx_strobe_rb[tun_agx_strobe_n++] = read32(0x205000000UL + e->offset);
+#endif
+    }
     /* read back every offset against the value its LAST entry leaves (masked fields only) */
     for (struct entry *e = t8103_agx_full_entry; e->offset != UINT32_MAX; e++) {
         bool last = true;
+#ifdef HV_LEVER_TUN_AGX_SEQ
+        if (e->offset == 0x82bc)
+            continue; /* strobe: its read-back is reported separately */
+#endif
         for (struct entry *f = e + 1; f->offset != UINT32_MAX; f++)
             if (f->offset == e->offset)
                 last = false;

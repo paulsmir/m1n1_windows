@@ -37,8 +37,10 @@ assert tun.count("#ifdef HV_LEVER_TUN_AGX\n") == 1
 print("hv_tun_agx_contract_test: OK")
 
 # ---- TUN-AGX-FULL: the macOS 15.7.8 SGX power-on block in macOS order (EXP2915 c2c3 seq 1..50)
-fb = tun[tun.index("static struct entry t8103_agx_full_entry[] = {"):]
-fb = fb[:fb.index("};")]
+fb_all = tun[tun.index("static struct entry t8103_agx_full_entry[] = {"):]
+fb_all = fb_all[:fb_all.index("};")]
+armb = re.findall(r"#ifdef HV_LEVER_TUN_AGX_SEQ\n(.*?)#endif\n", fb_all, re.S)
+fb = re.sub(r"#ifdef HV_LEVER_TUN_AGX_SEQ\n.*?#endif\n", "", fb_all, flags=re.S)
 full = [tuple(int(x, 16) for x in m) for m in re.findall(r"\{0x([0-9a-f]+), 0x([0-9a-f]+), 0x([0-9a-f]+)\}", fb)]
 seqs = [int(s) for s in re.findall(r"/\* seq (\d+):", fb)]
 assert len(full) == 46 and len(seqs) == 46 and seqs == sorted(seqs) and seqs[0] == 1 and seqs[-1] == 50
@@ -70,3 +72,17 @@ op = plat[k2:plat.index("#else", k2)]
 assert op.index('pmgr_adt_power_enable("/arm-io/sgx") != 0') < op.index("tunables_apply_agx_t8103_full(")
 assert "mismatch=%d" in op
 print("hv_tun_agx_contract_test (full block): OK")
+
+# ---- arm B (TUN-AGX-SEQ): the three 0x82bc strobes at their macOS positions, nothing else
+assert len(armb) == 3
+strobes = [re.search(r"\{0x82bc, 0xffffffff, 0x([0-9a-f]+)\}, /\* seq (\d+): strobe", b) for b in armb]
+assert [(int(m.group(1), 16), int(m.group(2))) for m in strobes] == [(1, 27), (2, 39), (4, 49)]
+lines = [l for l in fb_all.splitlines() if l.strip().startswith("{0x")]
+for want_prev, want_next, val in ((1, 1, 1), (3, 3, 2), (7, 7, 4)):
+    i = next(k for k, l in enumerate(lines) if l.strip().startswith("{0x82bc") and ("0x%x}" % val) in l)
+    assert lines[i - 1].strip().startswith("{0x82b8, 0xffffffff, 0x%x}" % want_prev)   # enable0 then strobe
+    assert lines[i + 1].strip().startswith("{0x82c0, 0xffffffff, 0x%x}" % want_next)   # then enable1
+assert "0x8014" not in fb_all
+assert "ifeq ($(HV_LEVER_TUN_AGX_SEQ),1)\nCFG += HV_LEVER_TUN_AGX_SEQ\nCFLAGS += -DHV_LEVER_TUN_AGX_SEQ=1\nendif" in mk
+assert '#error "HV_LEVER_TUN_AGX_SEQ (arm B) builds on HV_LEVER_TUN_AGX_FULL"' in tun
+print("hv_tun_agx_contract_test (arm B strobes): OK")
