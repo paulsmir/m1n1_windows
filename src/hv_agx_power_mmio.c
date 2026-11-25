@@ -1506,7 +1506,8 @@ static void v6_sgx_step(u64 now)
         v6_sgx_off = true;
         printf("HV: SGXRD FAULT why=%s at read %d (0x%lx) faults=%d ps_post=%d -> SGX reads off for this boot\n",
                whyn[why], nread,
-               nread < V6_SGX_C2_N ? V6_SGX_C2_BASE + v6_sgx_c2[nread].off : V6_SGX_C3, faults, post);
+               (unsigned long)(nread < V6_SGX_C2_N ? V6_SGX_C2_BASE + v6_sgx_c2[nread].off : V6_SGX_C3),
+               faults, post);
         return;
     }
     int diff = 0;
