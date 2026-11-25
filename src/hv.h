@@ -235,6 +235,13 @@ struct hv_el2t_row {
     u64 sp_n[HV_EL2T_SP_COUNT], sp_t[HV_EL2T_SP_COUNT];
     u64 dp_page[HV_EL2T_DP_SLOTS], dp_n[HV_EL2T_DP_SLOTS], dp_t[HV_EL2T_DP_SLOTS];
     u64 dov_n, dov_t;
+    /* v3: AGX power-broker page (IPA 0x300000000) accesses by (offset, dir, guest PC) */
+    u64 esr, far, elr;
+    u64 bk_n;
+    u64 bk_pc[HV_EL2T_DP_SLOTS];
+    u32 bk_key[HV_EL2T_DP_SLOTS]; /* offset | write << 15 */
+    u64 bk_cnt[HV_EL2T_DP_SLOTS];
+    u64 bk_ov;
 } ALIGNED(128);
 extern struct hv_el2t_row hv_el2t[];
 #define HV_EL2T_NOTE(c) (hv_el2t[smp_id()].cls = (c))

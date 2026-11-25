@@ -2643,18 +2643,47 @@ static void hv_el2t_dabt_note(struct hv_el2t_row *r, u64 dt)
     r->dov_t += dt;
 }
 
+#define HV_EL2T_BROKER_PAGE (0x300000000ULL >> 12)
+static void hv_el2t_broker_note(struct hv_el2t_row *r)
+{
+    if (((r->hpfar >> 4) & 0xffffffffffULL) != HV_EL2T_BROKER_PAGE)
+        return;
+    u32 key = (u32)(r->far & 0xfff) | ((u32)!!(r->esr & BIT(6)) << 15); /* ISS.WnR */
+    r->bk_n++;
+    for (int i = 0; i < HV_EL2T_DP_SLOTS; i++) {
+        if (r->bk_cnt[i] && r->bk_key[i] == key && r->bk_pc[i] == r->elr) {
+            r->bk_cnt[i]++;
+            return;
+        }
+        if (!r->bk_cnt[i]) {
+            r->bk_key[i] = key;
+            r->bk_pc[i] = r->elr;
+            r->bk_cnt[i] = 1;
+            return;
+        }
+    }
+    r->bk_ov++;
+}
+
 void hv_exc_sync(struct exc_info *ctx)
 {
     struct hv_el2t_row *r = &hv_el2t[smp_id()];
     u64 t0 = mrs(CNTPCT_EL0);
     r->cls = XC_OTHER;
     r->hpfar = mrs(HPFAR_EL2);
+    r->esr = mrs(ESR_EL2);
+    if (FIELD_GET(ESR_EC, r->esr) == ESR_EC_DABORT_LOWER) {
+        r->far = mrs(FAR_EL2);
+        r->elr = mrs(ELR_EL2); /* before the handler advances it */
+    }
     hv_exc_sync_body(ctx);
     r = &hv_el2t[smp_id()];
     u64 dt = mrs(CNTPCT_EL0) - t0;
     r->t[r->cls] += dt;
-    if (r->cls == XC_DABT)
+    if (r->cls == XC_DABT) {
         hv_el2t_dabt_note(r, dt);
+        hv_el2t_broker_note(r);
+    }
 }
 
 void hv_exc_irq(struct exc_info *ctx)
@@ -2690,6 +2719,8 @@ static void hv_el2t_report2(void)
     u64 sp_n[HV_EL2T_SP_COUNT] = {0}, sp_t[HV_EL2T_SP_COUNT] = {0};
     u64 pg[64], pn[64], pt[64], ovn = 0, ovt = 0;
     u32 np = 0;
+    u64 bk_cpu[MAX_CPUS], bk_total = 0, bk_ov = 0, bpc[64], bcn[64];
+    u32 bk[64], nb = 0;
     char line[640];
     int used;
 
@@ -2728,6 +2759,28 @@ static void hv_el2t_report2(void)
         ovn += r->dov_n;
         ovt += r->dov_t;
         r->dov_n = r->dov_t = 0;
+        bk_cpu[cpu] = r->bk_n;
+        bk_total += r->bk_n;
+        bk_ov += r->bk_ov;
+        r->bk_n = r->bk_ov = 0;
+        for (int i = 0; i < HV_EL2T_DP_SLOTS; i++) {
+            if (!r->bk_cnt[i])
+                continue;
+            u32 j;
+            for (j = 0; j < nb && !(bk[j] == r->bk_key[i] && bpc[j] == r->bk_pc[i]); j++)
+                ;
+            if (j == nb && nb < 64) {
+                bk[nb] = r->bk_key[i];
+                bpc[nb] = r->bk_pc[i];
+                bcn[nb] = 0;
+                nb++;
+            }
+            if (j < 64)
+                bcn[j] += r->bk_cnt[i];
+            else
+                bk_ov += r->bk_cnt[i];
+            r->bk_cnt[i] = 0;
+        }
     }
     used = snprintf(line, sizeof(line), "HV: EL2FIQ");
     static const char *const fsn[HV_EL2T_FS_COUNT] = {"fast", "tick0", "ticksec", "other"};
@@ -2757,6 +2810,28 @@ static void hv_el2t_report2(void)
         used += snprintf(line + used, sizeof(line) - used, " %lx000:%lu/%luus",
                          (unsigned long)pg[bi], (unsigned long)pn[bi], (unsigned long)(pt[bi] / 24));
         pt[bi] = 0;
+    }
+    printf("%s\n", line);
+
+    /* v3: broker page accesses, key = off:r|w:guestPC:count, plus per-CPU totals (CPU0..7) */
+    used = snprintf(line, sizeof(line), "HV: EL2BRK n=%lu other=%lu cpu=", (unsigned long)bk_total,
+                    (unsigned long)bk_ov);
+    for (int cpu = 0; cpu < 8 && cpu < MAX_CPUS && used < (int)sizeof(line); cpu++)
+        used += snprintf(line + used, sizeof(line) - used, cpu ? ",%lu" : "%lu",
+                         (unsigned long)bk_cpu[cpu]);
+    for (int k = 0; k < 8 && used < (int)sizeof(line); k++) {
+        u64 best = 0;
+        u32 bi = 0;
+        for (u32 j = 0; j < nb; j++)
+            if (bcn[j] > best) {
+                best = bcn[j];
+                bi = j;
+            }
+        if (!best)
+            break;
+        used += snprintf(line + used, sizeof(line) - used, " %03x:%c:%lx:%lu", bk[bi] & 0xfff,
+                         (bk[bi] >> 15) ? 'w' : 'r', (unsigned long)bpc[bi], (unsigned long)bcn[bi]);
+        bcn[bi] = 0;
     }
     printf("%s\n", line);
 }
