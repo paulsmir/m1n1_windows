@@ -197,6 +197,10 @@ endif
 ifeq ($(HV_EL2_TIME),1)
 HV_EL2_LEVER_OBJECTS := hv_el2_levers.o
 endif
+ifeq ($(HV_LEVER_TUN_AGX),1)
+CFG += HV_LEVER_TUN_AGX
+CFLAGS += -DHV_LEVER_TUN_AGX=1
+endif
 ifeq ($(HV_INSTR_V6),1)
 CFG += HV_INSTR_V6
 CFLAGS += -DHV_INSTR_V6=1

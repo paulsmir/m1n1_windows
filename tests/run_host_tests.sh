@@ -105,6 +105,7 @@ hv_sgi_diag_test
 hv_vgic_diag_test
 hv_el2_levers_test
 hv_gfx_probe_test
+hv_tun_agx_contract_test
 hv_vgic_redist_test
 hv_xhci_handoff_test
 hv_usb_typec_test
@@ -146,6 +147,11 @@ for name in "$@"; do
     if [ "$name" = hv_irq_pace_contract_test ]; then
         echo "  PYTEST  $name"
         python3 tests/hv_irq_pace_contract_test.py
+        continue
+    fi
+    if [ "$name" = hv_tun_agx_contract_test ]; then
+        echo "  PYTEST  $name"
+        python3 tests/hv_tun_agx_contract_test.py
         continue
     fi
     if [ "$name" = hv_irq_stat_contract_test ]; then

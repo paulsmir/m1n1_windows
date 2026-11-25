@@ -190,6 +190,20 @@ static void tunables_apply(struct sequence *seq)
     }
 }
 
+#ifdef HV_LEVER_TUN_AGX
+/* Lever TUN-AGX: the T8103 AGX entry only, without the power enable/disable around it.  Called by
+ * the AGX power broker right after each SGX power-on (hv_agx_power_platform.c), the point where
+ * macOS 15.7.8 writes the same values (EXP2915: 39-1888 us after GFX.pstate).  Returns the entry
+ * count written. */
+int tunables_apply_agx_t8103(void)
+{
+    int n = 0;
+    for (struct entry *e = t8103_agx_entry; e->offset != UINT32_MAX; e++, n++)
+        mask32(t8103_agx_tunables[0].base + e->offset, e->clear, e->set);
+    return n;
+}
+#endif
+
 int power_and_apply(const char *path, struct sequence *seqs)
 {
     if (pmgr_adt_power_enable(path) < 0) {

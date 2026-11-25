@@ -38,5 +38,8 @@ int tunables_apply_local(const char *path, const char *prop, u32 reg_idx);
 int tunables_apply_local_addr(const char *path, const char *prop, uintptr_t base);
 
 int tunables_apply_static(void);
+#ifdef HV_LEVER_TUN_AGX
+int tunables_apply_agx_t8103(void);
+#endif
 
 #endif
