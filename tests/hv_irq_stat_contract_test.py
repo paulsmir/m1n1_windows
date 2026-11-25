@@ -14,7 +14,8 @@ assert "$(OBJECTS_IRQ_STAT)" in mk
 assert re.search(r"#ifdef HV_IRQ_STAT\n.*#define HV_IRQ_STAT_NOTE\(v\)    hv_irq_stat_note_vintid\(v\)\n"
                  r".*#else\n#define HV_IRQ_STAT_NOTE\(v\)    do \{ \} while \(0\)", hv, re.S)
 
-irq = exc[exc.index("void hv_exc_irq(struct exc_info *ctx)"):]
+# The handler body is the first definition: plain, or HV_EXC_BODY(...) when HV_EL2_TIME may wrap it.
+irq = exc[re.search(r"(?:void hv_exc_irq|HV_EXC_BODY\(hv_exc_irq\))\(struct exc_info \*ctx\)", exc).start():]
 irq = irq[:irq.index("\n}\n")]
 # Counted once per forwarded interrupt, after the vINTID is resolved and before the
 # level mask / injection, whose code stays as it was.

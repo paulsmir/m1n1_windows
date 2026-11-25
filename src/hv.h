@@ -272,4 +272,72 @@ int hv_el2t_append(char *line, int size, int used, u64 dt_ticks);
 #define HV_EXC_BODY(name) void name
 #endif
 
+/* EL2 levers (EL2-LEVERS-DESIGN), each its own flag, default off.  Flag off: every
+ * hook is the original statement or expression. */
+#if defined(HV_LEVER_C1) || defined(HV_LEVER_C2)
+extern u32 hv_lever_tick;
+#define HV_LEVER_TICK() (hv_lever_tick++)
+#else
+#define HV_LEVER_TICK() ((void)0)
+#endif
+#ifdef HV_LEVER_C1
+bool hv_tick_due(u32 counter, u32 every_n);
+bool hv_vuart_poll_due(u32 counter, u32 every_n, bool rx_pending);
+#define HV_C1_EVERY 50u /* 5 kHz tick -> 100 Hz */
+#define HV_C1_PROXY(stmt)                                               \
+    do {                                                                \
+        if (hv_tick_due(hv_lever_tick, HV_C1_EVERY))                    \
+            stmt;                                                       \
+    } while (0)
+#define HV_C1_PROXY_COND(expr) (hv_tick_due(hv_lever_tick, HV_C1_EVERY) && (expr))
+/* vUART: 100 Hz, but every tick while the last update saw guest RX data pending
+ * (utrstat & UTRSTAT_RXD, visible at the hv_vuart.c call site). */
+#define HV_C1_VUART(stmt)                                               \
+    do {                                                                \
+        if (hv_vuart_poll_due(hv_lever_tick, HV_C1_EVERY, !!(utrstat & UTRSTAT_RXD))) \
+            stmt;                                                       \
+    } while (0)
+#else
+#define HV_C1_VUART(stmt) stmt
+#define HV_C1_PROXY(stmt) stmt
+#define HV_C1_PROXY_COND(expr) (expr)
+#endif
+#ifdef HV_LEVER_C2
+bool hv_tick_due(u32 counter, u32 every_n);
+#define HV_C2_EVERY 5u /* 5 kHz tick -> 1 kHz */
+#define HV_C2_CPPC(stmt)                                                \
+    do {                                                                \
+        if (hv_tick_due(hv_lever_tick, HV_C2_EVERY))                    \
+            stmt;                                                       \
+    } while (0)
+#else
+#define HV_C2_CPPC(stmt) stmt
+#endif
+#ifdef HV_LEVER_L5
+bool hv_l5_skip_now(struct exc_info *ctx);
+#define HV_L5_UPDFIQ(ctx, stmt)                                         \
+    do {                                                                \
+        if (!hv_l5_skip_now(ctx))                                       \
+            stmt;                                                       \
+    } while (0)
+#else
+#define HV_L5_UPDFIQ(ctx, stmt) stmt
+#endif
+#if defined(HV_LEVER_A2) || defined(HV_EL2_TIME)
+/* A2 throttle (HV_LEVER_A2) and the present-latency receipt (also with HV_EL2_TIME,
+ * so the instrument reports the same receipt before and after A2). */
+bool hv_a2_skip(void);
+void hv_a2_after_step(int state_before);
+#define HV_A2_SKIP() hv_a2_skip()
+#define HV_A2_STEP(state_expr, stmt)                                    \
+    do {                                                                \
+        int _a2s0 = (int)(state_expr);                                  \
+        stmt;                                                           \
+        hv_a2_after_step(_a2s0);                                        \
+    } while (0)
+#else
+#define HV_A2_SKIP() false
+#define HV_A2_STEP(state_expr, stmt) stmt
+#endif
+
 #endif

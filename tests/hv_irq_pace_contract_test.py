@@ -23,7 +23,8 @@ assert "#define HV_IRQ_PACE_UNMASK_NOW(r, v)  true" in off
 assert "#define HV_IRQ_PACE_NOTE(r, v)        do { } while (0)" in off
 assert "#define HV_IRQ_PACE_TICK()            do { } while (0)" in off
 
-irq = exc[exc.index("void hv_exc_irq(struct exc_info *ctx)"):]
+# The handler body is the first definition: plain, or HV_EXC_BODY(...) when HV_EL2_TIME may wrap it.
+irq = exc[re.search(r"(?:void hv_exc_irq|HV_EXC_BODY\(hv_exc_irq\))\(struct exc_info \*ctx\)", exc).start():]
 irq = irq[:irq.index("\n}\n")]
 # Injection: noted after the level mask, once.
 assert irq.index("if (route && route->level)\n        aic_set_mask(route->hw_irq, true);") < irq.index("HV_IRQ_PACE_NOTE(route, vintid);")

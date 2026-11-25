@@ -173,6 +173,30 @@ ifeq ($(HV_EL2_TIME),1)
 CFG += HV_EL2_TIME
 CFLAGS += -DHV_EL2_TIME=1
 endif
+HV_EL2_LEVER_OBJECTS :=
+ifeq ($(HV_LEVER_C1),1)
+CFG += HV_LEVER_C1
+CFLAGS += -DHV_LEVER_C1=1
+HV_EL2_LEVER_OBJECTS := hv_el2_levers.o
+endif
+ifeq ($(HV_LEVER_C2),1)
+CFG += HV_LEVER_C2
+CFLAGS += -DHV_LEVER_C2=1
+HV_EL2_LEVER_OBJECTS := hv_el2_levers.o
+endif
+ifeq ($(HV_LEVER_L5),1)
+CFG += HV_LEVER_L5
+CFLAGS += -DHV_LEVER_L5=1
+HV_EL2_LEVER_OBJECTS := hv_el2_levers.o
+endif
+ifeq ($(HV_LEVER_A2),1)
+CFG += HV_LEVER_A2
+CFLAGS += -DHV_LEVER_A2=1
+HV_EL2_LEVER_OBJECTS := hv_el2_levers.o
+endif
+ifeq ($(HV_EL2_TIME),1)
+HV_EL2_LEVER_OBJECTS := hv_el2_levers.o
+endif
 ifeq ($(AGX_GPUVA_MAP_NO_TLBI),1)
 CFG += AGX_GPUVA_MAP_NO_TLBI
 CFLAGS += -DAGX_GPUVA_MAP_NO_TLBI=1
@@ -518,7 +542,7 @@ OBJECTS := \
 	firmware.o \
 	gxf.o gxf_asm.o \
 	heapblock.o \
-	hv.o hv_vm.o hv_exc.o hv_ans_platform.o hv_ans_service.o hv_ans_broker.o hv_ans_prp.o hv_ans_memory.o hv_ans_pins.o hv_guest_ipa_pa.o hv_fiq_fast_path.o hv_vuart.o hv_pl011.o hv_pci.o hv_nvme.o hv_nvme_fast_path.o hv_nvme_queue.o hv_fb_stream.o hv_diag.o hv_irq_routes.o $(HV_SMC_IRQ_OBJECTS) hv_apple_input.o hv_agx_g2_policy.o hv_agx_local_reserve.o hv_agx_pool_window.o hv_agx_config_snapshot.o hv_agx_firmware_prefix.o hv_agx_retained_root.o hv_agx_retained_tables.o hv_agx_retained_mmio.o hv_agx_gpuva_v5.o hv_agx_gpuva_v5_mmio.o hv_agx_retained_platform.o hv_agx_retained_backing.o hv_agx_power_broker.o hv_agx_scanout_broker.o hv_agx_scanout_service.o hv_agx_power_platform.o hv_agx_power_mmio.o hv_cppc.o hv_sgi_diag.o hv_sgi_pending.o hv_ntos_identity.o hv_xhci_handoff.o hv_bootstrap.o hv_bootstrap_manifest.o hv_autonomous_manifest.o hv_autonomous_memory.o hv_autonomous.o hv_autonomous_runtime.o hv_autonomous_boot.o hv_autonomous_boot_runtime.o hv_wdt.o hv_asm.o hv_aic.o hv_virtio.o hv_psci.o hv_vgic.o hv_vgic_diag.o hv_vgic_redist.o \
+	hv.o hv_vm.o hv_exc.o hv_ans_platform.o hv_ans_service.o hv_ans_broker.o hv_ans_prp.o hv_ans_memory.o hv_ans_pins.o hv_guest_ipa_pa.o hv_fiq_fast_path.o hv_vuart.o hv_pl011.o hv_pci.o hv_nvme.o hv_nvme_fast_path.o hv_nvme_queue.o hv_fb_stream.o hv_diag.o hv_irq_routes.o $(HV_SMC_IRQ_OBJECTS) hv_apple_input.o hv_agx_g2_policy.o hv_agx_local_reserve.o hv_agx_pool_window.o hv_agx_config_snapshot.o hv_agx_firmware_prefix.o hv_agx_retained_root.o hv_agx_retained_tables.o hv_agx_retained_mmio.o hv_agx_gpuva_v5.o hv_agx_gpuva_v5_mmio.o hv_agx_retained_platform.o hv_agx_retained_backing.o hv_agx_power_broker.o hv_agx_scanout_broker.o hv_agx_scanout_service.o hv_agx_power_platform.o hv_agx_power_mmio.o hv_cppc.o hv_sgi_diag.o hv_sgi_pending.o hv_ntos_identity.o hv_xhci_handoff.o hv_bootstrap.o hv_bootstrap_manifest.o hv_autonomous_manifest.o hv_autonomous_memory.o hv_autonomous.o hv_autonomous_runtime.o hv_autonomous_boot.o hv_autonomous_boot_runtime.o hv_wdt.o hv_asm.o hv_aic.o hv_virtio.o hv_psci.o hv_vgic.o hv_vgic_diag.o hv_vgic_redist.o $(HV_EL2_LEVER_OBJECTS) \
 	hv_tick_policy.o \
 	hv_autonomous_profile.o hv_assisted_layout.o hv_launch_golden_j313.o \
 	i2c.o \

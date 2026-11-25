@@ -1254,13 +1254,13 @@ void hv_agx_scanout_service_run_once(void)
 {
     bool inject_scanout = false;
 
-    if (!resources_mapped || !spin_try_lock(&service_lock))
+    if (!resources_mapped || HV_A2_SKIP() || !spin_try_lock(&service_lock))
         return;
     if (spin_try_lock(&broker_lock)) {
         struct broker_lock_ticket ticket = {BROKER_CLASS_SERVICE, BROKER_LOCKS_BROKER,
                                             get_ticks(), 0, 0};
         __atomic_store_n(&broker_lock_holder, BROKER_CLASS_SERVICE, __ATOMIC_RELAXED);
-        (void)hv_agx_scanout_service_step(&scanout_service, &scanout_broker);
+        HV_A2_STEP(scanout_service.state, (void)hv_agx_scanout_service_step(&scanout_service, &scanout_broker));
         if (hv_vgic3_irq_enabled(HV_AGX_SCANOUT_GUEST_VINTID) &&
             hv_vgic3_get_free_lr() >= 0)
             inject_scanout =
@@ -1278,3 +1278,64 @@ void hv_agx_scanout_service_run_once(void)
         scanout_guest_surface_register_sample();
     spin_unlock(&service_lock);
 }
+
+#if defined(HV_LEVER_A2) || defined(HV_EL2_TIME)
+/*
+ * A2 (EL2-LEVERS-DESIGN A): in the DCP POLL states run the step at most every
+ * HV_A2_POLL_US; every other state keeps one step per tick (EXP2257 invariant: one
+ * bounded step per tick on CPU0, try-lock only, never from the MMIO handler).
+ * Receipt (also under HV_EL2_TIME): present latency = swap submit to latched, and the
+ * poll/skip counts, one line every 10 s.
+ */
+#include "hv_el2_levers.h"
+#define HV_A2_POLL_US 1000u
+static u64 a2_last_poll_us, a2_runs, a2_skips, a2_lat_n, a2_lat_sum, a2_lat_max, a2_report_at;
+
+static bool a2_poll_state(int s)
+{
+    return s == HV_AGX_SCANOUT_SERVICE_PRESENT_POLL ||
+           s == HV_AGX_SCANOUT_SERVICE_PRESENT_LATCH_POLL ||
+           s == HV_AGX_SCANOUT_SERVICE_QUIESCE_POLL;
+}
+
+bool hv_a2_skip(void)
+{
+#ifdef HV_LEVER_A2
+    int s = (int)__atomic_load_n(&scanout_service.state, __ATOMIC_RELAXED);
+    if (!a2_poll_state(s)) {
+        a2_last_poll_us = 0;
+        return false;
+    }
+    u64 now = ticks_to_usecs(get_ticks());
+    if (!hv_a2_poll_due(true, now, a2_last_poll_us, HV_A2_POLL_US)) {
+        a2_skips++;
+        return true;
+    }
+    a2_last_poll_us = now ? now : 1;
+#endif
+    return false;
+}
+
+void hv_a2_after_step(int state_before)
+{
+    if (a2_poll_state(state_before))
+        a2_runs++;
+    if (state_before == HV_AGX_SCANOUT_SERVICE_PRESENT_LATCH_POLL &&
+        scanout_service.state == HV_AGX_SCANOUT_SERVICE_IDLE && scanout_service.swap_submit_ms) {
+        u64 lat = scanout_now_ms(NULL) - scanout_service.swap_submit_ms;
+        a2_lat_n++;
+        a2_lat_sum += lat;
+        if (lat > a2_lat_max)
+            a2_lat_max = lat;
+    }
+    u64 now = get_ticks();
+    if (now >= a2_report_at) {
+        if (a2_report_at)
+            printf("HV: SCANOUTLAT polls=%lu skipped=%lu latched=%lu lat_ms_sum=%lu lat_ms_max=%lu\n",
+                   (unsigned long)a2_runs, (unsigned long)a2_skips, (unsigned long)a2_lat_n,
+                   (unsigned long)a2_lat_sum, (unsigned long)a2_lat_max);
+        a2_runs = a2_skips = a2_lat_n = a2_lat_sum = a2_lat_max = 0;
+        a2_report_at = now + 10 * mrs(CNTFRQ_EL0);
+    }
+}
+#endif

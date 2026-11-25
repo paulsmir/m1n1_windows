@@ -2166,7 +2166,7 @@ HV_EXC_BODY(hv_exc_sync)(struct exc_info *ctx)
         if (FIELD_GET(ESR_EC, ctx->esr) != ESR_EC_HVC)
             ctx->elr += 4;
         hv_set_elr(ctx->elr);
-        HV_EL2T_SPAN(HV_EL2T_SP_TRAP_UPDFIQ, hv_update_fiq());
+        HV_EL2T_SPAN(HV_EL2T_SP_TRAP_UPDFIQ, HV_L5_UPDFIQ(ctx, hv_update_fiq()));
         hv_wdt_breadcrumb('s');
         return;
     }
@@ -2888,5 +2888,28 @@ int hv_el2t_append(char *line, int size, int used, u64 dt_ticks)
         used += snprintf(line + used, size - used, cpu ? ",%lu" : "%lu", (unsigned long)(cpu_busy[cpu] / 24));
     hv_el2t_report2();
     return used;
+}
+#endif
+
+#ifdef HV_LEVER_L5
+/*
+ * L5 (EL2-LEVERS-DESIGN B): skip hv_update_fiq on the unlocked trap return only for a
+ * PMCCNTR_EL0 read while neither guest-timer latch is set.  Failures it must not
+ * reintroduce: the 6x fast clock (re-injection while ISTATUS stays set; the latch logic
+ * is untouched and always runs while a latch is set) and the masked-route
+ * CLOCK_WATCHDOG stall (a route is masked only while its latch is set, and then the
+ * full update runs on every exit).  Covered by hv_el2_levers_test.
+ */
+#include "hv_el2_levers.h"
+bool hv_l5_skip_now(struct exc_info *ctx)
+{
+    int cpu = smp_id();
+    if (cpu < 0 || cpu >= MAX_CPUS)
+        return false;
+    if (FIELD_GET(ESR_EC, ctx->esr) != ESR_EC_IMPDEF ||
+        FIELD_GET(ESR_ISS, ctx->esr) != ESR_ISS_IMPDEF_MSR || ctx->afsr1 == 0x1c00000)
+        return false;
+    return hv_l5_updfiq_skip(timer_p_injected[cpu], timer_v_injected[cpu],
+                             hv_l5_is_pmccntr_read(ctx->afsr1));
 }
 #endif

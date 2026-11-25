@@ -150,7 +150,7 @@ void hv_vuart_poll(void)
     if (!active)
         return;
 
-    update_irq();
+    HV_C1_VUART(update_irq());
 }
 
 bool hv_map_vuart(u64 base, int irq, iodev_id_t iodev)

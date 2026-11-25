@@ -1410,15 +1410,15 @@ static void hv_sample_pc(struct exc_info *ctx)
 
 void hv_tick(struct exc_info *ctx)
 {
-    hv_wdt_pet();
+    HV_LEVER_TICK(); hv_wdt_pet();
     struct hv_diag_sample_v1 diag_sample;
     if (hv_diag_tick(ctx, &diag_sample) && hv_runtime_diag_enabled())
         hv_diag_delivery_offer(&hv_diag_event_delivery, &diag_sample);
     if (hv_runtime_diag_enabled())
         hv_diag_delivery_flush(&hv_diag_event_delivery, hv_send_diag_sample, NULL);
     hv_sample_pc(ctx);
-    iodev_handle_events(uartproxy_iodev);
-    if (iodev_can_read(uartproxy_iodev)) {
+    HV_C1_PROXY(iodev_handle_events(uartproxy_iodev));
+    if (HV_C1_PROXY_COND(iodev_can_read(uartproxy_iodev))) {
         /*
          * Publish diagnostics before entering uartproxy.  A wedged secondary
          * may make the later time-stealing rendezvous fail, but these records
@@ -1436,7 +1436,7 @@ void hv_tick(struct exc_info *ctx)
     hv_usb_observe_tick();
 #endif
     HV_EL2T_SPAN(HV_EL2T_SP_FB, hv_fb_stream_tick(&hv_framebuffer_stream));
-    HV_EL2T_SPAN(HV_EL2T_SP_CPPC, hv_cppc_tick());
+    HV_EL2T_SPAN(HV_EL2T_SP_CPPC, HV_C2_CPPC(hv_cppc_tick()));
 #ifndef HV_SCANOUT_SERVICE_EXIT
     /* EXP2257: one bounded scanout step per HV tick (5 kHz, CPU0) instead of one per
      * slow guest exit (~77k/s idle steps, EXP2256 BROKERLOCK service class). */
@@ -1471,3 +1471,7 @@ void hv_quarantine_guest(void)
         if(i!=(unsigned)smp_id() && hv_started_cpus[i])smp_send_ipi(i);
     hv_quarantine_park();
 }
+
+#if defined(HV_LEVER_C1) || defined(HV_LEVER_C2)
+u32 hv_lever_tick; /* hv_tick count on the interruptible CPU (only writer) */
+#endif
