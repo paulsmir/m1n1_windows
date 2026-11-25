@@ -2622,6 +2622,60 @@ void hv_exc_serr(struct exc_info *ctx)
  * unbiased because exit phase is uncorrelated with the counter. */
 struct hv_el2t_row hv_el2t[MAX_CPUS];
 
+#include "hv_agx_gpuva_v5.h"
+struct hv_el2t_v5_row {
+    u64 sp_n[HV_V5_SP_COUNT], sp_t[HV_V5_SP_COUNT];
+    u64 cmd_n[HV_V5_CMD_SLOTS], cmd_t[HV_V5_CMD_SLOTS];
+} ALIGNED(128);
+static struct hv_el2t_v5_row hv_el2t_v5[MAX_CPUS];
+
+void hv_el2t_v5_add(int span, uint64_t ticks)
+{
+    struct hv_el2t_v5_row *r = &hv_el2t_v5[smp_id()];
+    if (span >= 0 && span < HV_V5_SP_COUNT) {
+        r->sp_n[span]++;
+        r->sp_t[span] += ticks;
+    }
+}
+
+void hv_el2t_v5_cmd(unsigned command, uint64_t ticks)
+{
+    struct hv_el2t_v5_row *r = &hv_el2t_v5[smp_id()];
+    unsigned c = command < HV_V5_CMD_SLOTS ? command : 0; /* 0 = out of range */
+    r->cmd_n[c]++;
+    r->cmd_t[c] += ticks;
+}
+
+static void hv_el2t_v5_report(void)
+{
+    u64 sn[HV_V5_SP_COUNT] = {0}, st[HV_V5_SP_COUNT] = {0};
+    u64 cn[HV_V5_CMD_SLOTS] = {0}, ct[HV_V5_CMD_SLOTS] = {0};
+    char line[640];
+    int used;
+
+    for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
+        struct hv_el2t_v5_row *r = &hv_el2t_v5[cpu];
+        for (int i = 0; i < HV_V5_SP_COUNT; i++) {
+            sn[i] += r->sp_n[i];
+            st[i] += r->sp_t[i];
+        }
+        for (int i = 0; i < HV_V5_CMD_SLOTS; i++) {
+            cn[i] += r->cmd_n[i];
+            ct[i] += r->cmd_t[i];
+        }
+        memset(r, 0, sizeof(*r));
+    }
+    used = snprintf(line, sizeof(line), "HV: EL2V5 check=%lu/%luus translate=%lu/%luus sync=%lu/%luus inval=%lu/%luus cmd",
+                    (unsigned long)sn[0], (unsigned long)(st[0] / 24), (unsigned long)sn[1],
+                    (unsigned long)(st[1] / 24), (unsigned long)sn[2], (unsigned long)(st[2] / 24),
+                    (unsigned long)sn[3], (unsigned long)(st[3] / 24));
+    for (int i = 0; i < HV_V5_CMD_SLOTS && used < (int)sizeof(line); i++)
+        if (cn[i])
+            used += snprintf(line + used, sizeof(line) - used, " %d:%lu/%luus", i,
+                             (unsigned long)cn[i], (unsigned long)(ct[i] / 24));
+    printf("%s\n", line);
+}
+
 static void hv_el2t_dabt_note(struct hv_el2t_row *r, u64 dt)
 {
     /* HPFAR_EL2.FIPA [43:4] = IPA[55:12] of the stage-2 fault (read at entry) */
@@ -2812,6 +2866,7 @@ static void hv_el2t_report2(void)
         pt[bi] = 0;
     }
     printf("%s\n", line);
+    hv_el2t_v5_report();
 
     /* v3: broker page accesses, key = off:r|w:guestPC:count, plus per-CPU totals (CPU0..7) */
     used = snprintf(line, sizeof(line), "HV: EL2BRK n=%lu other=%lu cpu=", (unsigned long)bk_total,

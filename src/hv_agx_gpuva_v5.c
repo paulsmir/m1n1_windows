@@ -203,7 +203,7 @@ static enum hv_agx_gpuva_v5_result check(struct hv_agx_gpuva_v5 *b)
 
 enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_verify(struct hv_agx_gpuva_v5 *b)
 {
-    return check(b);
+    return HV_V5_SPAN(HV_V5_SP_CHECK, check(b));
 }
 
 enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_validate_envelope(
@@ -271,7 +271,7 @@ static enum hv_agx_gpuva_v5_result table_add(struct hv_agx_gpuva_v5 *b,
     uint64_t pa, *entries;
     if (!ipa || (ipa & (HV_AGX_GPUVA_V5_PAGE - 1)) || level > 2)
         return HV_AGX_GPUVA_V5_INVALID;
-    pa = b->ops.translate_page(b->ops.context, ipa);
+    pa = HV_V5_SPAN(HV_V5_SP_TRANSLATE, b->ops.translate_page(b->ops.context, ipa));
     if (!pa || (pa & (HV_AGX_GPUVA_V5_PAGE - 1)) || pa >= (UINT64_C(1) << 40) ||
         pa == b->mailbox_pa)
         return HV_AGX_GPUVA_V5_OWNERSHIP;
@@ -309,7 +309,7 @@ static enum hv_agx_gpuva_v5_result publish_entry(struct hv_agx_gpuva_v5 *b,
         if (b->slots[slot].occupied && b->slots[slot].owner == owner &&
             b->slots[slot].jobs) return HV_AGX_GPUVA_V5_BUSY;
     *entry = descriptor;
-    if (!b->ops.sync_tables(b->ops.context)) goto rollback;
+    if (!HV_V5_SPAN(HV_V5_SP_SYNC, b->ops.sync_tables(b->ops.context))) goto rollback;
 #ifdef AGX_GPUVA_MAP_NO_TLBI
     /* EXP2261 (Asahi UAT semantics): an entry that was invalid cannot be cached by the
      * GPU TLB, so invalid -> valid needs only the store barrier above; changing or
@@ -319,19 +319,19 @@ static enum hv_agx_gpuva_v5_result publish_entry(struct hv_agx_gpuva_v5 *b,
 #endif
     for (slot = 1; slot < HV_AGX_GPUVA_V5_SLOTS; ++slot)
         if (b->slots[slot].occupied && b->slots[slot].owner == owner &&
-            !b->ops.invalidate(b->ops.context, slot)) goto rollback;
+            !HV_V5_SPAN(HV_V5_SP_INVALIDATE, b->ops.invalidate(b->ops.context, slot))) goto rollback;
 #ifdef AGX_GPUVA_MAP_NO_TLBI
 published:
 #endif
-    if (check(b) != HV_AGX_GPUVA_V5_OK) return HV_AGX_GPUVA_V5_TAINTED;
+    if (HV_V5_SPAN(HV_V5_SP_CHECK, check(b)) != HV_AGX_GPUVA_V5_OK) return HV_AGX_GPUVA_V5_TAINTED;
     ++b->processes[owner].map_generation;
     return HV_AGX_GPUVA_V5_OK;
 rollback:
     *entry = old;
-    if (!b->ops.sync_tables(b->ops.context)) b->tainted = true;
+    if (!HV_V5_SPAN(HV_V5_SP_SYNC, b->ops.sync_tables(b->ops.context))) b->tainted = true;
     for (slot = 1; slot < HV_AGX_GPUVA_V5_SLOTS; ++slot)
         if (b->slots[slot].occupied && b->slots[slot].owner == owner &&
-            !b->ops.invalidate(b->ops.context, slot)) b->tainted = true;
+            !HV_V5_SPAN(HV_V5_SP_INVALIDATE, b->ops.invalidate(b->ops.context, slot))) b->tainted = true;
     return b->tainted ? HV_AGX_GPUVA_V5_TAINTED : HV_AGX_GPUVA_V5_TLB;
 }
 
@@ -439,7 +439,7 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_create(
     uint64_t root_ipa, bool paging)
 {
     unsigned i;
-    enum hv_agx_gpuva_v5_result result = check(b);
+    enum hv_agx_gpuva_v5_result result = HV_V5_SPAN(HV_V5_SP_CHECK, check(b));
     if (result) return result;
     if (!id || !generation) return HV_AGX_GPUVA_V5_INVALID;
     for (i = 0; i < HV_AGX_GPUVA_V5_PROCESSES; ++i)
@@ -462,7 +462,7 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_register_table(
     uint64_t table_ipa, unsigned level)
 {
     int owner;
-    enum hv_agx_gpuva_v5_result result = check(b);
+    enum hv_agx_gpuva_v5_result result = HV_V5_SPAN(HV_V5_SP_CHECK, check(b));
     if (result) return result;
     owner = process_index(b, id, generation);
     if (owner < 0) return HV_AGX_GPUVA_V5_STALE;
@@ -479,13 +479,13 @@ static enum hv_agx_gpuva_v5_result register_backing(
     uint32_t ref;
     bool private_page;
     struct hv_agx_gpuva_v5_backing *by_pa, *by_ipa, *record;
-    enum hv_agx_gpuva_v5_result result = check(b);
+    enum hv_agx_gpuva_v5_result result = HV_V5_SPAN(HV_V5_SP_CHECK, check(b));
     if (result) return result;
     owner = process_index(b, id, generation);
     if (owner < 0) return HV_AGX_GPUVA_V5_STALE;
     if (!allocation_generation || !page_ipa ||
         (page_ipa & (HV_AGX_GPUVA_V5_PAGE - 1))) return HV_AGX_GPUVA_V5_INVALID;
-    pa = b->ops.translate_page(b->ops.context, page_ipa);
+    pa = HV_V5_SPAN(HV_V5_SP_TRANSLATE, b->ops.translate_page(b->ops.context, page_ipa));
     if (!pa || (pa & (HV_AGX_GPUVA_V5_PAGE - 1)) || pa >= (UINT64_C(1) << 40) ||
         pa == b->mailbox_pa)
         return HV_AGX_GPUVA_V5_OWNERSHIP;
@@ -557,7 +557,7 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_revoke_backing(
     int owner;
     unsigned local_page;
     struct hv_agx_gpuva_v5_backing *record;
-    enum hv_agx_gpuva_v5_result result = check(b);
+    enum hv_agx_gpuva_v5_result result = HV_V5_SPAN(HV_V5_SP_CHECK, check(b));
     if (result) return result;
     owner = process_index(b, id, generation);
     if (owner < 0) return HV_AGX_GPUVA_V5_STALE;
@@ -590,7 +590,7 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_revoke_table(
     uint64_t table_ipa, unsigned level)
 {
     int owner, table;
-    enum hv_agx_gpuva_v5_result result = check(b);
+    enum hv_agx_gpuva_v5_result result = HV_V5_SPAN(HV_V5_SP_CHECK, check(b));
     if (result) return result;
     owner = process_index(b, id, generation);
     if (owner < 0) return HV_AGX_GPUVA_V5_STALE;
@@ -612,7 +612,7 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_update_parent(
     unsigned level;
     unsigned long long encoded = 0;
     uint64_t descriptor = 0;
-    enum hv_agx_gpuva_v5_result result = check(b);
+    enum hv_agx_gpuva_v5_result result = HV_V5_SPAN(HV_V5_SP_CHECK, check(b));
     if (result) return result;
     owner = process_index(b, id, generation);
     if (owner < 0) return HV_AGX_GPUVA_V5_STALE;
@@ -643,7 +643,7 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_update_leaf(
     unsigned long long encoded = 0, ro = 0, rw = 0;
     unsigned i, local_page, final_valid = 0, final_write = 0;
     struct hv_agx_gpuva_v5_backing *record;
-    enum hv_agx_gpuva_v5_result result = check(b);
+    enum hv_agx_gpuva_v5_result result = HV_V5_SPAN(HV_V5_SP_CHECK, check(b));
     if (result) return result;
     owner = process_index(b, id, generation);
     if (owner < 0) return HV_AGX_GPUVA_V5_STALE;
@@ -688,7 +688,7 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_update_leaf(
         if ((ipa[0] & (HV_AGX_GPUVA_V5_PAGE - 1)) ||
             (final_write != 0u && final_write != 15u))
             return HV_AGX_GPUVA_V5_INVALID;
-        pa = b->ops.translate_page(b->ops.context, ipa[0]);
+        pa = HV_V5_SPAN(HV_V5_SP_TRANSLATE, b->ops.translate_page(b->ops.context, ipa[0]));
         if (!pa || (pa & (HV_AGX_GPUVA_V5_PAGE - 1)))
             return HV_AGX_GPUVA_V5_OWNERSHIP;
         for (i = 0; i < 4; ++i)
@@ -724,7 +724,7 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_relocate_root(
 {
     int owner, table;
     unsigned i;
-    enum hv_agx_gpuva_v5_result result = check(b);
+    enum hv_agx_gpuva_v5_result result = HV_V5_SPAN(HV_V5_SP_CHECK, check(b));
     if (result) return result;
     owner = process_index(b, id, generation);
     if (owner < 0) return HV_AGX_GPUVA_V5_STALE;
@@ -744,7 +744,7 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_lease(
 {
     int owner;
     uint64_t prior0, prior1, expected;
-    enum hv_agx_gpuva_v5_result result = check(b);
+    enum hv_agx_gpuva_v5_result result = HV_V5_SPAN(HV_V5_SP_CHECK, check(b));
     if (result) return result;
     owner = process_index(b, id, generation);
     if (owner < 0) return HV_AGX_GPUVA_V5_STALE;
@@ -758,23 +758,23 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_lease(
     expected = b->processes[owner].root_pa | UINT64_C(1) |
                ((uint64_t)slot << 48);
     if (!b->ops.write_slot(b->ops.context, slot, expected, 0) ||
-        !b->ops.invalidate(b->ops.context, slot)) goto rollback;
+        !HV_V5_SPAN(HV_V5_SP_INVALIDATE, b->ops.invalidate(b->ops.context, slot))) goto rollback;
     if (!b->ops.read_slot(b->ops.context, slot, &prior0, &prior1) ||
-        prior0 != expected || prior1 || check(b)) goto rollback;
+        prior0 != expected || prior1 || HV_V5_SPAN(HV_V5_SP_CHECK, check(b))) goto rollback;
     b->slots[slot] = (struct hv_agx_gpuva_v5_slot){++b->next_token,
                                                     (unsigned)owner, 0, true};
     *token = b->next_token;
     return HV_AGX_GPUVA_V5_OK;
 rollback:
     if (!b->ops.write_slot(b->ops.context, slot, 0, 0) ||
-        !b->ops.invalidate(b->ops.context, slot)) b->tainted = true;
+        !HV_V5_SPAN(HV_V5_SP_INVALIDATE, b->ops.invalidate(b->ops.context, slot))) b->tainted = true;
     return b->tainted ? HV_AGX_GPUVA_V5_TAINTED : HV_AGX_GPUVA_V5_TLB;
 }
 
 enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_job_begin(
     struct hv_agx_gpuva_v5 *b, unsigned slot, uint64_t token)
 {
-    enum hv_agx_gpuva_v5_result result = check(b);
+    enum hv_agx_gpuva_v5_result result = HV_V5_SPAN(HV_V5_SP_CHECK, check(b));
     if (result) return result;
     if (!slot || slot >= HV_AGX_GPUVA_V5_SLOTS || !token ||
         !b->slots[slot].occupied || b->slots[slot].token != token)
@@ -787,7 +787,7 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_job_begin(
 enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_job_end(
     struct hv_agx_gpuva_v5 *b, unsigned slot, uint64_t token)
 {
-    enum hv_agx_gpuva_v5_result result = check(b);
+    enum hv_agx_gpuva_v5_result result = HV_V5_SPAN(HV_V5_SP_CHECK, check(b));
     if (result) return result;
     if (!slot || slot >= HV_AGX_GPUVA_V5_SLOTS || !token ||
         !b->slots[slot].occupied || b->slots[slot].token != token ||
@@ -799,19 +799,19 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_job_end(
 enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_release(
     struct hv_agx_gpuva_v5 *b, unsigned slot, uint64_t token)
 {
-    enum hv_agx_gpuva_v5_result result = check(b);
+    enum hv_agx_gpuva_v5_result result = HV_V5_SPAN(HV_V5_SP_CHECK, check(b));
     if (result) return result;
     if (!slot || slot >= HV_AGX_GPUVA_V5_SLOTS || !token ||
         !b->slots[slot].occupied || b->slots[slot].token != token)
         return HV_AGX_GPUVA_V5_STALE;
     if (b->slots[slot].jobs) return HV_AGX_GPUVA_V5_BUSY;
     if (!b->ops.write_slot(b->ops.context, slot, 0, 0) ||
-        !b->ops.invalidate(b->ops.context, slot)) {
+        !HV_V5_SPAN(HV_V5_SP_INVALIDATE, b->ops.invalidate(b->ops.context, slot))) {
         b->tainted = true;
         return HV_AGX_GPUVA_V5_TAINTED;
     }
     memset(&b->slots[slot], 0, sizeof(b->slots[slot]));
-    return check(b);
+    return HV_V5_SPAN(HV_V5_SP_CHECK, check(b));
 }
 
 enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_flush_tlb(
@@ -820,7 +820,7 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_flush_tlb(
 {
     int owner, root;
     unsigned slot;
-    enum hv_agx_gpuva_v5_result result = check(b);
+    enum hv_agx_gpuva_v5_result result = HV_V5_SPAN(HV_V5_SP_CHECK, check(b));
     if (result) return result;
     owner = process_index(b, id, generation);
     if (owner < 0) return HV_AGX_GPUVA_V5_STALE;
@@ -834,17 +834,17 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_flush_tlb(
     for (slot = 1; slot < HV_AGX_GPUVA_V5_SLOTS; ++slot)
         if (b->slots[slot].occupied && b->slots[slot].owner == (unsigned)owner &&
             b->slots[slot].jobs) return HV_AGX_GPUVA_V5_BUSY;
-    if (!b->ops.sync_tables(b->ops.context)) {
+    if (!HV_V5_SPAN(HV_V5_SP_SYNC, b->ops.sync_tables(b->ops.context))) {
         b->tainted = true;
         return HV_AGX_GPUVA_V5_TLB;
     }
     for (slot = 1; slot < HV_AGX_GPUVA_V5_SLOTS; ++slot)
         if (b->slots[slot].occupied && b->slots[slot].owner == (unsigned)owner &&
-            !b->ops.invalidate(b->ops.context, slot)) {
+            !HV_V5_SPAN(HV_V5_SP_INVALIDATE, b->ops.invalidate(b->ops.context, slot))) {
             b->tainted = true;
             return HV_AGX_GPUVA_V5_TLB;
         }
-    return check(b);
+    return HV_V5_SPAN(HV_V5_SP_CHECK, check(b));
 }
 
 enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_destroy(
@@ -852,7 +852,7 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_destroy(
 {
     int owner;
     unsigned i;
-    enum hv_agx_gpuva_v5_result result = check(b);
+    enum hv_agx_gpuva_v5_result result = HV_V5_SPAN(HV_V5_SP_CHECK, check(b));
     if (result) return result;
     owner = process_index(b, id, generation);
     if (owner < 0) return HV_AGX_GPUVA_V5_STALE;
@@ -870,7 +870,7 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_destroy(
             memset(&b->tables[i], 0, sizeof(b->tables[i]));
     memset(b->local_grants[owner], 0, sizeof(b->local_grants[owner]));
     memset(&b->processes[owner], 0, sizeof(b->processes[owner]));
-    return check(b);
+    return HV_V5_SPAN(HV_V5_SP_CHECK, check(b));
 }
 
 enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_attach_mailbox(
@@ -878,7 +878,7 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_attach_mailbox(
 {
     unsigned i, local_page;
     uint64_t pa;
-    enum hv_agx_gpuva_v5_result result = check(b);
+    enum hv_agx_gpuva_v5_result result = HV_V5_SPAN(HV_V5_SP_CHECK, check(b));
     if (result) return result;
     if (!mailbox_pa || (ipa & (HV_AGX_GPUVA_V5_PAGE - 1)))
         return HV_AGX_GPUVA_V5_INVALID;
@@ -890,7 +890,7 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_attach_mailbox(
     /* The response store targets this page, so it must be ordinary guest RAM
      * that no process can map as a table or GPU backing while attached. */
     if (local_index(b, ipa, &local_page)) return HV_AGX_GPUVA_V5_OWNERSHIP;
-    pa = b->ops.translate_page(b->ops.context, ipa);
+    pa = HV_V5_SPAN(HV_V5_SP_TRANSLATE, b->ops.translate_page(b->ops.context, ipa));
     if (!pa || (pa & (HV_AGX_GPUVA_V5_PAGE - 1)) || pa >= (UINT64_C(1) << 40))
         return HV_AGX_GPUVA_V5_OWNERSHIP;
     for (i = 0; i < HV_AGX_GPUVA_V5_TABLES; ++i)

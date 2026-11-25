@@ -186,4 +186,39 @@ const struct hv_agx_gpuva_v5_backing *hv_agx_gpuva_v5_backing_by_ipa(
 bool hv_agx_gpuva_v5_backing_owned(const struct hv_agx_gpuva_v5_backing *,
                                    unsigned owner);
 
+/* instr-v5 (HV_EL2_TIME): EL2 time of the v5 broker phases and commands.  Flag off
+ * (and in host tests) every hook is the original expression. */
+#if defined(HV_EL2_TIME) && !defined(HV_AGX_GPUVA_V5_HOST_TEST)
+#define HV_V5_SP_CHECK 0
+#define HV_V5_SP_TRANSLATE 1
+#define HV_V5_SP_SYNC 2
+#define HV_V5_SP_INVALIDATE 3
+#define HV_V5_SP_COUNT 4
+#define HV_V5_CMD_SLOTS 24
+void hv_el2t_v5_add(int span, uint64_t ticks);
+void hv_el2t_v5_cmd(unsigned command, uint64_t ticks);
+static inline uint64_t hv_v5_now(void)
+{
+    uint64_t v;
+    __asm__ volatile("mrs %0, cntpct_el0" : "=r"(v));
+    return v;
+}
+#define HV_V5_SPAN(i, expr)                                             \
+    ({                                                                  \
+        uint64_t _v5t0 = hv_v5_now();                                   \
+        __typeof__(expr) _v5r = (expr);                                 \
+        hv_el2t_v5_add((i), hv_v5_now() - _v5t0);                       \
+        _v5r;                                                           \
+    })
+#define HV_V5_CMD(cmd, stmt)                                            \
+    do {                                                                \
+        uint64_t _v5c0 = hv_v5_now();                                   \
+        stmt;                                                           \
+        hv_el2t_v5_cmd((cmd), hv_v5_now() - _v5c0);                     \
+    } while (0)
+#else
+#define HV_V5_SPAN(i, expr) (expr)
+#define HV_V5_CMD(cmd, stmt) stmt
+#endif
+
 #endif

@@ -15,4 +15,5 @@ typedef void (*hv_agx_gpuva_v5_execute)(void *, const AGX_GPUVA_V5_REQUEST *,
 bool hv_agx_gpuva_v5_mmio(struct hv_agx_gpuva_v5_wire *, uint64_t offset,
                           uint64_t *value, bool write, unsigned width,
                           hv_agx_gpuva_v5_execute execute, void *context);
+#include "hv_agx_gpuva_v5.h" /* instr-v5 HV_V5_CMD (no-op without HV_EL2_TIME) */
 #endif
