@@ -203,4 +203,32 @@ void hv_irq_pace_hv_tick(void);
 #define HV_IRQ_PACE_TICK()            do { } while (0)
 #endif
 
+/* EL2 time accounting (diagnostic, HV_EL2_TIME=1): per-CPU CNTPCT ticks spent in the C exception
+ * handlers per exit class, plus the physical-WFI sleep inside WFI exits, appended to "HV: EXITS".
+ * Flag off: every hook below is the original statement, so the object code is unchanged. */
+#ifdef HV_EL2_TIME
+#define HV_EL2T_CLASSES 12
+struct hv_el2t_row {
+    u64 t[HV_EL2T_CLASSES];
+    u64 sleep;
+    int cls;
+} ALIGNED(128);
+extern struct hv_el2t_row hv_el2t[];
+#define HV_EL2T_NOTE(c) (hv_el2t[smp_id()].cls = (c))
+#define HV_EL2T_WFI()                                                   \
+    do {                                                                \
+        u64 _w0 = mrs(CNTPCT_EL0);                                      \
+        sysop("wfi");                                                   \
+        hv_el2t[smp_id()].sleep += mrs(CNTPCT_EL0) - _w0;               \
+    } while (0)
+int hv_el2t_append(char *line, int size, int used, u64 dt_ticks);
+#define HV_EL2T_APPEND(line, used) ((used) = hv_el2t_append((line), sizeof(line), (used), now - hv_exit_report_last))
+#define HV_EXC_BODY(name) static void name##_body
+#else
+#define HV_EL2T_NOTE(c) ((void)0)
+#define HV_EL2T_WFI() sysop("wfi")
+#define HV_EL2T_APPEND(line, used) ((void)0)
+#define HV_EXC_BODY(name) void name
+#endif
+
 #endif

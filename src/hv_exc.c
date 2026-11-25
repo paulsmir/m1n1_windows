@@ -1959,7 +1959,7 @@ static u64 hv_exit_report_at, hv_exit_report_last;
 
 static inline void hv_exit_count(int cls)
 {
-    hv_exit_census[smp_id()].c[cls]++;
+    hv_exit_census[smp_id()].c[cls]++; HV_EL2T_NOTE(cls);
 }
 
 /* Top sysreg encodings (EXP2253): key = class<<24 | (ISS & 0x3ffc1e) for MSR
@@ -1999,7 +1999,7 @@ void hv_exit_census_report(void)
                     hv_exit_report_last ? ticks_to_msecs(now - hv_exit_report_last) : 0UL);
     for (int c = 0; c < XC_COUNT && used < (int)sizeof(line); c++)
         used += snprintf(line + used, sizeof(line) - used, " %s=%u", xc_names[c], total[c]);
-    printf("%s\n", line);
+    HV_EL2T_APPEND(line, used); printf("%s\n", line);
     HV_IRQ_STAT_REPORT(hv_exit_report_last ? ticks_to_msecs(now - hv_exit_report_last) : 0);
     hv_exit_report_last = now;
 
@@ -2027,7 +2027,7 @@ void hv_exit_census_report(void)
     printf("%s\n", line);
 }
 
-void hv_exc_sync(struct exc_info *ctx)
+HV_EXC_BODY(hv_exc_sync)(struct exc_info *ctx)
 {
     hv_wdt_breadcrumb('S');
     hv_get_context(ctx);
@@ -2072,7 +2072,7 @@ void hv_exc_sync(struct exc_info *ctx)
             switch (hv_wfx_trap_action(FIELD_GET(ESR_ISS, ctx->esr),
                                        !!(mrs(HCR_EL2) & HCR_VI))) {
                 case HV_WFX_WAIT_WFI:
-                    sysop("wfi");
+                    HV_EL2T_WFI();
                     break;
                 case HV_WFX_RESUME_GUEST:
                     break;
@@ -2238,7 +2238,7 @@ void hv_exc_sync(struct exc_info *ctx)
     hv_wdt_breadcrumb('s');
 }
 
-void hv_exc_irq(struct exc_info *ctx)
+HV_EXC_BODY(hv_exc_irq)(struct exc_info *ctx)
 {
     hv_exit_count(XC_IRQ);
 #ifdef ENABLE_VGIC_MODULE
@@ -2343,7 +2343,7 @@ void hv_exc_irq(struct exc_info *ctx)
 #endif
 }
 
-void hv_exc_fiq(struct exc_info *ctx)
+HV_EXC_BODY(hv_exc_fiq)(struct exc_info *ctx)
 {
     hv_exit_count(XC_FIQ);
     bool tick = false;
@@ -2614,3 +2614,70 @@ void hv_exc_serr(struct exc_info *ctx)
     hv_exc_exit(ctx);
     hv_wdt_breadcrumb('e');
 }
+
+#ifdef HV_EL2_TIME
+/* EL2 time accounting: wrappers around the three C handlers.  Covers the C handler only; the vector
+ * stub (_hv_entry: 31 register stores + dsb sy + isb, _hv_return, eret) is outside and is reported as
+ * an estimate by the bench from the exit count.  CNTPCT_EL0 is 24 MHz; sums over many exits are
+ * unbiased because exit phase is uncorrelated with the counter. */
+struct hv_el2t_row hv_el2t[MAX_CPUS];
+
+#define HV_EL2T_WRAP(name, defcls)                                      \
+    void name(struct exc_info *ctx)                                     \
+    {                                                                   \
+        struct hv_el2t_row *r = &hv_el2t[smp_id()];                     \
+        u64 t0 = mrs(CNTPCT_EL0);                                       \
+        r->cls = (defcls);                                              \
+        name##_body(ctx);                                               \
+        r = &hv_el2t[smp_id()];                                         \
+        r->t[r->cls] += mrs(CNTPCT_EL0) - t0;                           \
+    }
+HV_EL2T_WRAP(hv_exc_sync, XC_OTHER)
+HV_EL2T_WRAP(hv_exc_irq, XC_IRQ)
+HV_EL2T_WRAP(hv_exc_fiq, XC_FIQ)
+
+int hv_el2t_append(char *line, int size, int used, u64 dt_ticks)
+{
+    u64 tot[HV_EL2T_CLASSES] = {0}, sleep = 0, busy = 0;
+    int ncpu = 0;
+
+    for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
+        u64 any = 0;
+        for (int c = 0; c < XC_COUNT; c++) {
+            tot[c] += hv_el2t[cpu].t[c];
+            any |= hv_el2t[cpu].t[c];
+            hv_el2t[cpu].t[c] = 0;
+        }
+        sleep += hv_el2t[cpu].sleep;
+        hv_el2t[cpu].sleep = 0;
+        if (any)
+            ncpu++;
+    }
+    /* cost of one accounting pair on this CPU (two CNTPCT reads + the class store + the add) */
+    u64 s0 = mrs(CNTPCT_EL0);
+    for (int i = 0; i < 1024; i++) {
+        struct hv_el2t_row *r = &hv_el2t[smp_id()];
+        u64 t0 = mrs(CNTPCT_EL0);
+        __atomic_signal_fence(__ATOMIC_SEQ_CST);
+        r->cls = XC_OTHER;
+        r->t[HV_EL2T_CLASSES - 1] += mrs(CNTPCT_EL0) - t0;
+    }
+    u64 stamp_ps = (mrs(CNTPCT_EL0) - s0) * 1000000ULL / 24ULL / 1024ULL;
+    hv_el2t[smp_id()].t[HV_EL2T_CLASSES - 1] = 0;
+
+    if (used < 0 || used >= size)
+        return used;
+    used += snprintf(line + used, size - used, " el2_us=");
+    for (int c = 0; c < XC_COUNT && used < size; c++) {
+        used += snprintf(line + used, size - used, c ? ",%lu" : "%lu", (unsigned long)(tot[c] / 24));
+        busy += tot[c];
+    }
+    busy = busy > sleep ? busy - sleep : 0;
+    u64 pm = (dt_ticks && ncpu) ? busy * 1000ULL / (dt_ticks * (u64)ncpu) : 0;
+    if (used < size)
+        used += snprintf(line + used, size - used, " sleep_us=%lu busy_us=%lu busy_pm=%lu ncpu=%d stamp_ns=%lu.%03lu",
+                         (unsigned long)(sleep / 24), (unsigned long)(busy / 24), (unsigned long)pm, ncpu,
+                         (unsigned long)(stamp_ps / 1000), (unsigned long)(stamp_ps % 1000));
+    return used;
+}
+#endif
