@@ -1363,6 +1363,7 @@ void hv_a2_after_step(int state_before)
 #include "exception.h"
 #include "hv_gfx_probe.h"
 #include "pmgr.h"
+#include "smp.h"
 
 #define V6_PS_MAX 8
 static bool v6_inited, v6_scr_ok, v6_sgx_off;
