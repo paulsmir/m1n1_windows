@@ -1443,6 +1443,7 @@ void hv_tick(struct exc_info *ctx)
     HV_EL2T_SPAN(HV_EL2T_SP_SCANOUT, hv_agx_scanout_service_run_once());
 #endif
     HV_IRQ_PACE_TICK();
+    HV_V6_TICK();
     hv_exit_census_report();
     mcc_dsid_report();
 }

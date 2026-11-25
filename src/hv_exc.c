@@ -2843,7 +2843,11 @@ static void hv_el2t_report2(void)
                          (unsigned long)fs_n[i], (unsigned long)(fs_t[i] / 24));
     static const char *const spn[HV_EL2T_SP_COUNT] = {"tick", "scanout", "ans", "cppc", "fb",
                                                       "vuart", "fiq_entry", "fiq_exit",
-                                                      "trap_updfiq"};
+                                                      "trap_updfiq",
+#ifdef HV_INSTR_V6
+                                                      "pmgrscr", "sgxrd",
+#endif
+                                                      };
     for (int i = 0; i < HV_EL2T_SP_COUNT && used < (int)sizeof(line); i++)
         used += snprintf(line + used, sizeof(line) - used, " sp_%s=%lu/%luus", spn[i],
                          (unsigned long)sp_n[i], (unsigned long)(sp_t[i] / 24));

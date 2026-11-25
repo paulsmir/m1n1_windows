@@ -32,4 +32,9 @@ int pmgr_set_mode(uintptr_t addr, u8 target_mode);
 
 u32 pmgr_get_feature(const char *name);
 
+#ifdef HV_INSTR_V6
+int pmgr_adt_psregs(const char *path, u64 *addrs, int max);
+u32 pmgr_ps_actual(u32 reg);
+#endif
+
 #endif

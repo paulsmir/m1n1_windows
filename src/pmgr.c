@@ -250,6 +250,38 @@ static int pmgr_adt_device_set_mode(const char *path, u32 index, u8 target_mode,
     return ret;
 }
 
+#ifdef HV_INSTR_V6
+/* instr-v6: the PS register address of each of a node's own clock-gates devices (no parents,
+ * no writes).  Returns the count, or -1. */
+int pmgr_adt_psregs(const char *path, u64 *addrs, int max)
+{
+    const u32 *devices;
+    u32 n_devices;
+    int n = 0;
+
+    if (pmgr_adt_find_devices(path, &devices, &n_devices) < 0)
+        return -1;
+    for (u32 i = 0; i < n_devices && n < max; ++i) {
+        const struct pmgr_device *dev;
+        u16 id = FIELD_GET(PMGR_DEVICE_ID, devices[i]);
+        u8 die = FIELD_GET(PMGR_DIE_ID, devices[i]);
+        if (pmgr_find_device(id, &dev) < 0)
+            return -1;
+        uintptr_t addr = pmgr_device_get_addr(die, dev);
+        if (!addr)
+            return -1;
+        addrs[n++] = addr;
+    }
+    return n;
+}
+
+/* PS_ACTUAL field of a PS register value (0xf = active) */
+u32 pmgr_ps_actual(u32 reg)
+{
+    return FIELD_GET(PMGR_PS_ACTUAL, reg);
+}
+#endif
+
 int pmgr_adt_power_enable(const char *path)
 {
     int ret = pmgr_adt_devices_set_mode(path, PMGR_PS_ACTIVE, true);

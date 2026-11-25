@@ -197,6 +197,11 @@ endif
 ifeq ($(HV_EL2_TIME),1)
 HV_EL2_LEVER_OBJECTS := hv_el2_levers.o
 endif
+ifeq ($(HV_INSTR_V6),1)
+CFG += HV_INSTR_V6
+CFLAGS += -DHV_INSTR_V6=1
+HV_EL2_LEVER_OBJECTS += hv_gfx_probe.o
+endif
 ifeq ($(AGX_GPUVA_MAP_NO_TLBI),1)
 CFG += AGX_GPUVA_MAP_NO_TLBI
 CFLAGS += -DAGX_GPUVA_MAP_NO_TLBI=1

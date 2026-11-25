@@ -223,7 +223,13 @@ void hv_irq_pace_hv_tick(void);
 #define HV_EL2T_SP_FIQ_ENTRY   6 /* hv_exc_entry() on the FIQ slow path (includes the bhl wait) */
 #define HV_EL2T_SP_FIQ_EXIT    7 /* hv_exc_exit() on the FIQ slow path (guest timers, CNTVOFF) */
 #define HV_EL2T_SP_TRAP_UPDFIQ 8 /* hv_update_fiq() on the unlocked trap return (L5 target) */
+#ifdef HV_INSTR_V6
+#define HV_EL2T_SP_PMGRSCR     9  /* instr-v6 C1 PMGRScratch sample (10 Hz) */
+#define HV_EL2T_SP_SGXRD       10 /* instr-v6 C2/C3 SGX read step (every tick, reads rarely) */
+#define HV_EL2T_SP_COUNT       11
+#else
 #define HV_EL2T_SP_COUNT       9
+#endif
 #define HV_EL2T_DP_SLOTS       8
 struct hv_el2t_row {
     u64 t[HV_EL2T_CLASSES];
@@ -270,6 +276,21 @@ int hv_el2t_append(char *line, int size, int used, u64 dt_ticks);
 #define HV_EL2T_WFI() sysop("wfi")
 #define HV_EL2T_APPEND(line, used) ((void)0)
 #define HV_EXC_BODY(name) void name
+#endif
+
+/* instr-v6 (HV_INSTR_V6, read-only): PMGRScratch change log + SGX C2/C3 reads, see hv_gfx_probe.h.
+ * Flag off: every hook is empty. */
+#ifdef HV_INSTR_V6
+void hv_v6_tick(void);
+void hv_v6_act(u64 offset);
+void hv_v6_power(unsigned state);
+#define HV_V6_TICK() hv_v6_tick()
+#define HV_V6_ACT(offset) hv_v6_act(offset)
+#define HV_V6_POWER(state) hv_v6_power(state)
+#else
+#define HV_V6_TICK() ((void)0)
+#define HV_V6_ACT(offset) ((void)0)
+#define HV_V6_POWER(state) ((void)0)
 #endif
 
 /* EL2 levers (EL2-LEVERS-DESIGN), each its own flag, default off.  Flag off: every

@@ -1123,6 +1123,7 @@ static bool handle_agx_power_broker_locked(struct exc_info *ctx, u64 addr, u64 *
         hv_agx_power_broker_snapshot(&broker, &snapshot);
         printf("HV: AGX power receipt seq=%lu cmd=%lu state=%u result=%u\n",
                snapshot.receipt_sequence, *value, snapshot.state, snapshot.result);
+        HV_V6_POWER(snapshot.state);
     }
     broker_lock_exit(&ticket);
     return handled;
@@ -1141,6 +1142,7 @@ void hv_agx_ov5_beacon_report(void)
 static bool handle_agx_power_broker(struct exc_info *ctx, u64 addr, u64 *value, bool write,
                                     int width)
 {
+    HV_V6_ACT(addr - HV_AGX_G2_POWER_BROKER_BASE);
     bool handled = handle_agx_power_broker_locked(ctx, addr, value, write, width);
     broker_lock_report();
     return handled;
@@ -1336,6 +1338,222 @@ void hv_a2_after_step(int state_before)
                    (unsigned long)a2_lat_sum, (unsigned long)a2_lat_max);
         a2_runs = a2_skips = a2_lat_n = a2_lat_sum = a2_lat_max = 0;
         a2_report_at = now + 10 * mrs(CNTFRQ_EL0);
+    }
+}
+#endif
+
+#ifdef HV_INSTR_V6
+/*
+ * instr-v6 (read-only): C1 PMGRScratch change log, C2/C3 SGX reads (hv_gfx_probe.h).  Runs from
+ * hv_tick on the interruptible CPU, i.e. inside hv_exc_entry() with bhl held.
+ *
+ * SGX MMIO is read only while the GFX domain is powered:
+ *   1. the broker (sole EL2 owner of the sgx/gfx-asc PMGR transitions, hv_agx_power_platform.c)
+ *      reports HV_AGX_POWER_ON, re-checked under broker_lock (try-lock: never waits), and every
+ *      broker power transition takes broker_lock, so none can start until the reads are done;
+ *   2. every own clock-gates PS register of /arm-io/sgx reads PS_ACTUAL = 0xf right before the
+ *      reads (a firmware- or hardware-initiated gate, which the broker lock cannot exclude, U),
+ *      and again right after; the result is printed (ps_pre/ps_post);
+ *   3. backstop only: the 45 reads run in one exc_guard GUARD_SKIP|GUARD_SILENT window with
+ *      SError unmasked and dsb+isb after each read (the hv_pa_read / ECAM-probe pattern, under
+ *      bhl), so a fault is counted instead of rebooting.  The first fault disables all further
+ *      SGX reads for this boot (fail closed) and is reported.
+ * Nothing is ever written.
+ */
+#include "exception.h"
+#include "hv_gfx_probe.h"
+#include "pmgr.h"
+
+#define V6_PS_MAX 8
+static bool v6_inited, v6_scr_ok, v6_sgx_off;
+static u64 v6_ps[V6_PS_MAX];
+static int v6_nps;
+static u64 v6_freq, v6_scr_next, v6_report_at, v6_power_on_ticks, v6_ps_skips, v6_lock_skips;
+static volatile u64 v6_act_ticks;
+static struct v6_scr_log v6_log;
+static struct v6_sched v6_s;
+static u32 v6_prev[V6_SGX_C2_N + 1];
+static bool v6_prev_valid;
+
+void hv_v6_act(u64 offset)
+{
+    /* KMD activity = any broker access outside the scanout status/layer window 0x400..0x53f,
+     * which the KMD polls at 60 Hz even when idle (EXP2914 idle: only 0x414 reads). */
+    if (offset < 0x400 || offset >= 0x540)
+        v6_act_ticks = mrs(CNTPCT_EL0);
+}
+
+void hv_v6_power(unsigned state)
+{
+    if (state == HV_AGX_POWER_ON)
+        v6_power_on_ticks = mrs(CNTPCT_EL0);
+}
+
+static u64 v6_ms(u64 t)
+{
+    return t / (v6_freq / 1000);
+}
+
+static void v6_init(void)
+{
+    int path[8];
+    u64 base, size;
+
+    v6_inited = true;
+    v6_freq = mrs(CNTFRQ_EL0);
+    /* C1: the scratch words must lie inside a /arm-io/pmgr reg range of this ADT */
+    int node = adt_path_offset_trace(adt, "/arm-io/pmgr", path);
+    for (int i = 0; node >= 0 && adt_get_reg(adt, path, "reg", i, &base, &size) >= 0; i++)
+        if (base <= V6_SCR_BASE && V6_SCR_BASE + 4 * V6_SCR_WORDS <= base + size)
+            v6_scr_ok = true;
+    v6_nps = pmgr_adt_psregs("/arm-io/sgx", v6_ps, V6_PS_MAX);
+    if (v6_nps <= 0)
+        v6_sgx_off = true;
+    printf("HV: INSTRV6 init scratch=%s sgx_psregs=%d%s\n", v6_scr_ok ? "ok" : "OUTSIDE_PMGR(off)",
+           v6_nps, v6_sgx_off ? " (SGX reads off)" : "");
+    for (int i = 0; i < v6_nps; i++)
+        printf("HV: INSTRV6 sgx psreg[%d]=0x%lx now=0x%x\n", i, v6_ps[i], read32(v6_ps[i]));
+}
+
+static bool v6_ps_active(void)
+{
+    for (int i = 0; i < v6_nps; i++)
+        if (pmgr_ps_actual(read32(v6_ps[i])) != PMGR_PS_ACTIVE)
+            return false;
+    return v6_nps > 0;
+}
+
+static void v6_scr_sample(u64 now)
+{
+    u32 w[V6_SCR_WORDS];
+    for (int i = 0; i < V6_SCR_WORDS; i++)
+        w[i] = read32(V6_SCR_BASE + 4 * i);
+    v6_scr_add(&v6_log, w, v6_ms(now), broker.state == HV_AGX_POWER_ON);
+}
+
+static void v6_scr_report(void)
+{
+    char line[512];
+    printf("HV: PMGRSCR samples=%u (10 s; per word: value n_on/n_off first-last ms)\n", v6_log.samples);
+    for (int w = 0; w < V6_SCR_WORDS; w++) {
+        int used = snprintf(line, sizeof(line), "HV: PMGRSCR w%d +0x%02x", w, 4 * w);
+        for (u32 i = 0; i < v6_log.n[w] && used < (int)sizeof(line); i++) {
+            const struct v6_scr_ent *e = &v6_log.e[w][i];
+            used += snprintf(line + used, sizeof(line) - used, " 0x%x:%u/%u@%lu-%lu", e->v, e->n_on,
+                             e->n_off, (unsigned long)e->first_ms, (unsigned long)e->last_ms);
+        }
+        if (v6_log.ov[w] && used < (int)sizeof(line))
+            snprintf(line + used, sizeof(line) - used, " ov=%u", v6_log.ov[w]);
+        printf("%s\n", line);
+    }
+    v6_scr_reset(&v6_log);
+}
+
+static void v6_sgx_step(u64 now)
+{
+    static const char *const whyn[] = {"none", "pwron", "load", "gap"};
+    u32 val[V6_SGX_C2_N + 1];
+    int faults = 0, nread = 0;
+    bool pre = false, post = false;
+
+    if (v6_sgx_off)
+        return;
+    enum v6_why why = v6_due(&v6_s, v6_ms(now), broker.state == HV_AGX_POWER_ON,
+                             v6_act_ticks ? v6_ms(v6_act_ticks) : 0);
+    if (why == V6_NONE)
+        return;
+    if (!spin_try_lock(&broker_lock)) {
+        v6_lock_skips++;
+        return;
+    }
+    struct broker_lock_ticket ticket = {BROKER_CLASS_POWER, BROKER_LOCKS_BROKER, get_ticks(), 0, 0};
+    __atomic_store_n(&broker_lock_holder, BROKER_CLASS_POWER, __ATOMIC_RELAXED);
+    if (broker.state != HV_AGX_POWER_ON) {
+        broker_lock_exit(&ticket);
+        return;
+    }
+    pre = v6_ps_active();
+    if (pre) {
+        u64 daif = mrs(DAIF);
+        exc_count = 0;
+        exc_guard = GUARD_SKIP | GUARD_SILENT;
+        sysop("msr daifclr, 4");
+        sysop("isb");
+        for (; nread <= V6_SGX_C2_N; nread++) {
+            u64 a = nread < V6_SGX_C2_N ? V6_SGX_C2_BASE + v6_sgx_c2[nread].off : V6_SGX_C3;
+            val[nread] = read32(a);
+            sysop("dsb sy");
+            sysop("isb");
+            if (exc_count) {
+                faults = exc_count;
+                break;
+            }
+        }
+        exc_guard = GUARD_OFF;
+        msr(DAIF, daif);
+        sysop("isb");
+        post = v6_ps_active();
+    }
+    broker_lock_exit(&ticket);
+    if (!pre) {
+        v6_ps_skips++;          /* stays pending: retried on a later tick */
+        return;
+    }
+    v6_done(&v6_s, v6_ms(now));
+    u64 since = v6_power_on_ticks ? now - v6_power_on_ticks : 0;
+    if (faults) {
+        v6_sgx_off = true;
+        printf("HV: SGXRD FAULT why=%s at read %d (0x%lx) faults=%d ps_post=%d -> SGX reads off for this boot\n",
+               whyn[why], nread,
+               nread < V6_SGX_C2_N ? V6_SGX_C2_BASE + v6_sgx_c2[nread].off : V6_SGX_C3, faults, post);
+        return;
+    }
+    int diff = 0;
+    for (int i = 0; i < V6_SGX_C2_N; i++)
+        diff += val[i] != v6_sgx_c2[i].mac;
+    printf("HV: SGXRD why=%s since_pwron_us=%lu ps_pre=%d ps_post=%d n=%d d14000=0x%x mac=0x%x eq=%d "
+           "c2_diff=%d/44 ps_skips=%lu lock_skips=%lu\n",
+           whyn[why], (unsigned long)(since / (v6_freq / 1000000)), pre, post, nread,
+           val[V6_SGX_C2_N], V6_SGX_C3_MAC, val[V6_SGX_C2_N] == V6_SGX_C3_MAC, diff,
+           (unsigned long)v6_ps_skips, (unsigned long)v6_lock_skips);
+    /* full table (ours/macOS) on the first read and on every power-on read; otherwise the offsets
+     * whose value changed since the previous read */
+    char line[640];
+    int used = 0;
+    for (int i = 0; i < V6_SGX_C2_N; i++) {
+        bool full = !v6_prev_valid || why == V6_PWRON;
+        if (!full && val[i] == v6_prev[i])
+            continue;
+        if (!used)
+            used = snprintf(line, sizeof(line), "HV: SGXRD %s off=ours/mac%s", whyn[why], full ? "" : " changed:");
+        used += snprintf(line + used, sizeof(line) - used, " %x=%x/%x", v6_sgx_c2[i].off, val[i],
+                         v6_sgx_c2[i].mac);
+        if (used > (int)sizeof(line) - 40) {
+            printf("%s\n", line);
+            used = 0;
+        }
+    }
+    if (used)
+        printf("%s\n", line);
+    for (int i = 0; i <= V6_SGX_C2_N; i++)
+        v6_prev[i] = val[i];
+    v6_prev_valid = true;
+}
+
+void hv_v6_tick(void)
+{
+    if (!v6_inited)
+        v6_init();
+    u64 now = mrs(CNTPCT_EL0);
+    if (v6_scr_ok && now >= v6_scr_next) {
+        HV_EL2T_SPAN(HV_EL2T_SP_PMGRSCR, v6_scr_sample(now));
+        v6_scr_next = now + v6_freq / 10;
+    }
+    HV_EL2T_SPAN(HV_EL2T_SP_SGXRD, v6_sgx_step(now));
+    if (now >= v6_report_at) {
+        if (v6_report_at)
+            v6_scr_report();
+        v6_report_at = now + 10 * v6_freq;
     }
 }
 #endif

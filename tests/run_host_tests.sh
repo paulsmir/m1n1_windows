@@ -104,6 +104,7 @@ hv_sgi_pending_test
 hv_sgi_diag_test
 hv_vgic_diag_test
 hv_el2_levers_test
+hv_gfx_probe_test
 hv_vgic_redist_test
 hv_xhci_handoff_test
 hv_usb_typec_test
@@ -535,6 +536,10 @@ for name in "$@"; do
         hv_el2_levers_test)
             definitions="-DHV_EL2_LEVERS_HOST_TEST"
             sources="$sources src/hv_el2_levers.c"
+            ;;
+        hv_gfx_probe_test)
+            definitions="-DHV_GFX_PROBE_HOST_TEST"
+            sources="$sources src/hv_gfx_probe.c"
             ;;
         hv_vgic_diag_test)
             definitions="-DHV_VGIC_DIAG_HOST_TEST"
