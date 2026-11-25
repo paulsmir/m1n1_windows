@@ -87,8 +87,10 @@ enum v6_why v6_due(struct v6_sched *s, u64 now_ms, bool gpu_on, u64 act_ms)
 {
     if (act_ms != s->seen_act_ms) {
         /* new activity after an idle gap: a gap read (strongest reason after power-on) */
-        if (s->seen_act_ms && act_ms > s->seen_act_ms + V6_GAP_MS && s->pending != V6_PWRON)
+        if (s->seen_act_ms && act_ms > s->seen_act_ms + V6_GAP_MS && s->pending != V6_PWRON) {
             s->pending = V6_GAP;
+            s->gap_end_ms = act_ms;
+        }
         s->seen_act_ms = act_ms;
     }
     if (!gpu_on) {
@@ -102,9 +104,15 @@ enum v6_why v6_due(struct v6_sched *s, u64 now_ms, bool gpu_on, u64 act_ms)
         s->on_ms = now_ms;
         s->pending = V6_PWRON;
     }
-    if (s->pending == V6_NONE && act_ms && now_ms < act_ms + V6_ACTIVE_MS &&
-        now_ms >= s->last_read_ms + V6_LOAD_MS)
+    bool active = act_ms && now_ms < act_ms + V6_ACTIVE_MS;
+    if (s->pending == V6_NONE && active && now_ms >= s->last_read_ms + V6_LOAD_MS)
         s->pending = V6_LOAD;
+    if (s->pending == V6_PWRON)
+        return V6_PWRON;
+    if (!active)
+        return V6_NONE;                   /* load/gap stay pending until the GPU is busy again */
+    if (s->pending == V6_GAP && now_ms < s->gap_end_ms + V6_GAP_SETTLE_MS)
+        return V6_NONE;
     return s->pending;
 }
 

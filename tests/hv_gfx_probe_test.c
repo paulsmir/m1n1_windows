@@ -35,29 +35,36 @@ static void test_schedule(void)
     /* off: nothing, ever */
     assert(v6_due(&s, 0, false, 0) == V6_NONE);
     assert(v6_due(&s, 10, false, 5) == V6_NONE);
-    /* power-on edge: one PWRON read, pending until done (lock busy -> retried) */
+    /* power-on edge: one PWRON read regardless of activity, pending until done (lock busy -> retried) */
     assert(v6_due(&s, 100, true, 5) == V6_PWRON && s.on_ms == 100);
     assert(v6_due(&s, 101, true, 5) == V6_PWRON);
     v6_done(&s, 101);
     assert(v6_due(&s, 102, true, 5) == V6_NONE);
-    /* load: activity within the last second and 10 s since the last read */
-    assert(v6_due(&s, 5000, true, 4900) == V6_NONE);
-    assert(v6_due(&s, 8000, true, 7900) == V6_NONE);     /* 9.9 s since the read: not yet */
-    assert(v6_due(&s, 10101, true, 10050) == V6_LOAD);
-    v6_done(&s, 10101);
-    assert(v6_due(&s, 15000, true, 14999) == V6_NONE);
-    /* idle (no activity) at load time: no read */
-    assert(v6_due(&s, 30000, true, 14999) == V6_NONE);
-    /* activity resumes after > 5 s gap: GAP read */
-    assert(v6_due(&s, 30001, true, 30001) == V6_GAP);
-    v6_done(&s, 30001);
-    /* gap that ends while powered off: read waits for power, then the power-on read wins */
-    assert(v6_due(&s, 40000, false, 40000) == V6_NONE);   /* 30001 -> 40000 is a gap, but off */
+    /* load: only while busy (activity within 10 ms) and 10 s after the last read */
+    for (u64 t = 200; t <= 10100; t += 8)                   /* present writes every 8 ms */
+        assert(v6_due(&s, t + 1, true, t) == V6_NONE);
+    assert(v6_due(&s, 10105, true, 10104) == V6_LOAD);
+    v6_done(&s, 10105);
+    /* due time passes while idle (SGX may be gated) -> no read until the GPU is busy again */
+    assert(v6_due(&s, 14001, true, 14000) == V6_NONE);    /* activity, < 10 s since the read */
+    assert(v6_due(&s, 18001, true, 18000) == V6_NONE);
+    assert(v6_due(&s, 20200, true, 20100) == V6_NONE);    /* 10 s passed, last activity 100 ms ago */
+    assert(v6_due(&s, 20300, true, 20100) == V6_NONE);    /* still idle */
+    assert(v6_due(&s, 20305, true, 20304) == V6_LOAD);     /* busy again: read */
+    v6_done(&s, 20305);
+    /* > 5 s gap, then activity resumes: the gap read waits 30 ms of renewed activity */
+    assert(v6_due(&s, 30000, true, 30000) == V6_NONE);    /* gap 20304 -> 30000 */
+    assert(s.pending == V6_GAP);
+    assert(v6_due(&s, 30020, true, 30018) == V6_NONE);    /* 20 ms after: settling */
+    assert(v6_due(&s, 30031, true, 30030) == V6_GAP);
+    v6_done(&s, 30031);
+    /* gap ending while powered off waits for power; the power-on read wins */
+    assert(v6_due(&s, 40000, false, 40000) == V6_NONE);
     assert(s.pending == V6_GAP);
     assert(v6_due(&s, 40010, true, 40000) == V6_PWRON);
     v6_done(&s, 40010);
     /* activity within 5 s is not a gap */
-    assert(v6_due(&s, 44000, true, 44000) == V6_NONE);
+    assert(v6_due(&s, 44000, true, 44000) == V6_NONE && s.pending == V6_NONE);
 }
 
 int main(void)

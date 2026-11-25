@@ -29,7 +29,10 @@ typedef uint64_t u64;
 #define V6_SGX_C2_N   44
 #define V6_GAP_MS     5000         /* idle gap before a "gap" read */
 #define V6_LOAD_MS    10000        /* one "load" read per 10 s while active */
-#define V6_ACTIVE_MS  1000         /* active = KMD broker activity within the last second */
+#define V6_ACTIVE_MS  10           /* active = KMD activity within the last 10 ms (firmware gates SGX
+                                      * 20 ms after its last work: initdata idle_to_off 20, EXP2027) */
+#define V6_GAP_SETTLE_MS 30        /* a gap read waits 30 ms of renewed activity (GPU woken by then) */
+#define V6_FAULT_MAX  8            /* guarded faults tolerated before SGX reads stop for the boot */
 
 struct v6_scr_ent {
     u32 v, n_on, n_off;
@@ -50,8 +53,11 @@ struct v6_sched {
     u64 on_ms;         /* tick time the power-on was first seen */
     u64 seen_act_ms;   /* last activity stamp already accounted for */
     u64 last_read_ms;  /* last completed read of any kind */
+    u64 gap_end_ms;    /* first activity after the last > 5 s gap */
 };
-/* now_ms: tick time; act_ms: last KMD broker activity (0 = none yet). Returns the pending read. */
+/* now_ms: tick time; act_ms: last KMD activity (0 = none yet). Returns the read that is due now: the
+ * power-on read at once; load and gap reads only within V6_ACTIVE_MS of activity (GPU busy), a gap
+ * read only V6_GAP_SETTLE_MS after the activity resumed. */
 enum v6_why v6_due(struct v6_sched *s, u64 now_ms, bool gpu_on, u64 act_ms);
 void v6_done(struct v6_sched *s, u64 now_ms);
 

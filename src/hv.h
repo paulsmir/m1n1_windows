@@ -282,14 +282,14 @@ int hv_el2t_append(char *line, int size, int used, u64 dt_ticks);
  * Flag off: every hook is empty. */
 #ifdef HV_INSTR_V6
 void hv_v6_tick(void);
-void hv_v6_act(u64 offset);
+void hv_v6_act(u64 offset, bool write);
 void hv_v6_power(unsigned state);
 #define HV_V6_TICK() hv_v6_tick()
-#define HV_V6_ACT(offset) hv_v6_act(offset)
+#define HV_V6_ACT(offset, write) hv_v6_act(offset, write)
 #define HV_V6_POWER(state) hv_v6_power(state)
 #else
 #define HV_V6_TICK() ((void)0)
-#define HV_V6_ACT(offset) ((void)0)
+#define HV_V6_ACT(offset, write) ((void)0)
 #define HV_V6_POWER(state) ((void)0)
 #endif
 

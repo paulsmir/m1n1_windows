@@ -1142,7 +1142,7 @@ void hv_agx_ov5_beacon_report(void)
 static bool handle_agx_power_broker(struct exc_info *ctx, u64 addr, u64 *value, bool write,
                                     int width)
 {
-    HV_V6_ACT(addr - HV_AGX_G2_POWER_BROKER_BASE);
+    HV_V6_ACT(addr - HV_AGX_G2_POWER_BROKER_BASE, write);
     bool handled = handle_agx_power_broker_locked(ctx, addr, value, write, width);
     broker_lock_report();
     return handled;
@@ -1367,6 +1367,7 @@ void hv_a2_after_step(int state_before)
 
 #define V6_PS_MAX 8
 static bool v6_inited, v6_scr_ok, v6_sgx_off;
+static int v6_faults_total;
 static u64 v6_ps[V6_PS_MAX];
 static int v6_nps;
 static u64 v6_freq, v6_scr_next, v6_report_at, v6_power_on_ticks, v6_ps_skips, v6_lock_skips;
@@ -1376,11 +1377,12 @@ static struct v6_sched v6_s;
 static u32 v6_prev[V6_SGX_C2_N + 1];
 static bool v6_prev_valid;
 
-void hv_v6_act(u64 offset)
+void hv_v6_act(u64 offset, bool write)
 {
-    /* KMD activity = any broker access outside the scanout status/layer window 0x400..0x53f,
-     * which the KMD polls at 60 Hz even when idle (EXP2914 idle: only 0x414 reads). */
-    if (offset < 0x400 || offset >= 0x540)
+    /* KMD activity = any broker write (under GravityMark: the per-present scanout writes 0x414 and
+     * 0x4b0..0x4c0, EXP2914) or any access outside the scanout window 0x400..0x53f.  Excluded: the
+     * idle 60 Hz 0x414 status reads (EXP2914 idle: reads only). */
+    if (write || offset < 0x400 || offset >= 0x540)
         v6_act_ticks = mrs(CNTPCT_EL0);
 }
 
@@ -1503,11 +1505,15 @@ static void v6_sgx_step(u64 now)
     v6_done(&v6_s, v6_ms(now));
     u64 since = v6_power_on_ticks ? now - v6_power_on_ticks : 0;
     if (faults) {
-        v6_sgx_off = true;
-        printf("HV: SGXRD FAULT why=%s at read %d (0x%lx) faults=%d ps_post=%d -> SGX reads off for this boot\n",
-               whyn[why], nread,
+        /* EXP2027: the firmware gates SGX ~20 ms after its last work, possibly without a PMGR PS
+         * change.  A guarded fault ends this read (the rest stay unread) and is counted; after
+         * V6_FAULT_MAX faults SGX reads stop for the boot. */
+        v6_faults_total++;
+        if (v6_faults_total >= V6_FAULT_MAX)
+            v6_sgx_off = true;
+        printf("HV: SGXRD FAULT why=%s at read %d (0x%lx) faults=%d total=%d ps_post=%d%s\n", whyn[why], nread,
                (unsigned long)(nread < V6_SGX_C2_N ? V6_SGX_C2_BASE + v6_sgx_c2[nread].off : V6_SGX_C3),
-               faults, post);
+               faults, v6_faults_total, post, v6_sgx_off ? " -> SGX reads off for this boot" : "");
         return;
     }
     int diff = 0;
