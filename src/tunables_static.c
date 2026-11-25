@@ -204,6 +204,93 @@ int tunables_apply_agx_t8103(void)
 }
 #endif
 
+#ifdef HV_LEVER_TUN_AGX_FULL
+/* Lever TUN-AGX-FULL: the macOS 15.7.8 SGX power-on block (EXP2915, GPU line c2c3-sgx-writes.tsv sha256
+ * 4c0821708cf1c086575644a13e643e2518172f9d14aca38c7034df7dc867b377, seq 1..50, written 39-1850 us after
+ * GFX.pstate) in macOS order, base 0x205000000.  The 7 upstream t8103_agx_entry offsets keep upstream's masks;
+ * every other entry is a full write, allowed because our reset value (instr-v6 EXP2926 power-on read) has no
+ * bits outside the macOS value.  0x8000 and 0x8420 carry the macOS 13.5 values (stub EXP2918: 1 / 0x3ff;
+ * 15.7.8: 9 / 0xffffffff) because we run the 13.5 firmware.  Left out (U): the 0x8014 and 0x82bc writes (seq 15,
+ * 27, 39, 49), which read back 0 under 13.5 (self-clearing strobes or not issued: unknown). */
+static struct entry t8103_agx_full_entry[] = {
+    {0x0, 0xffffffff, 0x10}, /* seq 1: plain */
+    {0x30, 0xffffffff, 0x50014}, /* seq 2: upstream mask */
+    {0x34, 0xffffffff, 0xa003c}, /* seq 3: upstream mask */
+    {0x400, 0x400103ff, 0x40010001}, /* seq 4: upstream mask */
+    {0x600, 0x1ffffff, 0x1ffffff}, /* seq 5: upstream mask */
+    {0x738, 0x1ff01ff, 0x140034}, /* seq 6: upstream mask */
+    {0x798, 0x1ff01ff, 0x14003c}, /* seq 7: upstream mask */
+    {0x800, 0x100, 0x100}, /* seq 8: upstream mask */
+    {0x410, 0xffffffff, 0x1100}, /* seq 9: plain */
+    {0x420, 0xffffffff, 0x1100}, /* seq 10: plain */
+    {0x430, 0xffffffff, 0x1100}, /* seq 11: plain */
+    {0x8000, 0xffffffff, 0x1}, /* seq 12: 13.5 value (15.7.8 0x9) */
+    {0x820, 0xffffffff, 0x80}, /* seq 13: plain */
+    {0x8008, 0xffffffff, 0x7}, /* seq 14: plain */
+    {0x8018, 0xffffffff, 0x1}, /* seq 16: plain */
+    {0x748, 0xffffffff, 0x1}, /* seq 17: plain */
+    {0x8208, 0xffffffff, 0x2}, /* seq 18: plain */
+    {0x8280, 0xffffffff, 0x20}, /* seq 19: plain */
+    {0x8288, 0xffffffff, 0x3}, /* seq 20: plain */
+    {0x828c, 0xffffffff, 0xc}, /* seq 21: plain */
+    {0x8290, 0xffffffff, 0x18}, /* seq 22: plain */
+    {0x8294, 0xffffffff, 0x30}, /* seq 23: plain */
+    {0x8298, 0xffffffff, 0x78}, /* seq 24: plain */
+    {0x829c, 0xffffffff, 0xff}, /* seq 25: plain */
+    {0x82b8, 0xffffffff, 0x1}, /* seq 26: plain */
+    {0x82c0, 0xffffffff, 0x1}, /* seq 28: plain */
+    {0x7a8, 0xffffffff, 0x1}, /* seq 29: plain */
+    {0x820c, 0xffffffff, 0x5}, /* seq 30: plain */
+    {0x8284, 0xffffffff, 0x20}, /* seq 31: plain */
+    {0x82a0, 0xffffffff, 0x3}, /* seq 32: plain */
+    {0x82a4, 0xffffffff, 0xc}, /* seq 33: plain */
+    {0x82a8, 0xffffffff, 0x18}, /* seq 34: plain */
+    {0x82ac, 0xffffffff, 0x30}, /* seq 35: plain */
+    {0x82b0, 0xffffffff, 0x78}, /* seq 36: plain */
+    {0x82b4, 0xffffffff, 0xff}, /* seq 37: plain */
+    {0x82b8, 0xffffffff, 0x3}, /* seq 38: plain */
+    {0x82c0, 0xffffffff, 0x3}, /* seq 40: plain */
+    {0x8210, 0xffffffff, 0x0}, /* seq 41: plain */
+    {0x8408, 0xffffffff, 0xd}, /* seq 42: plain */
+    {0x8418, 0xffffffff, 0x3}, /* seq 43: plain */
+    {0x841c, 0xffffffff, 0x0}, /* seq 44: plain */
+    {0x8420, 0xffffffff, 0x3ff}, /* seq 45: 13.5 value (15.7.8 0xffffffff) */
+    {0x8424, 0xffffffff, 0x0}, /* seq 46: plain */
+    {0x8428, 0xffffffff, 0xfff}, /* seq 47: plain */
+    {0x82b8, 0xffffffff, 0x7}, /* seq 48: plain */
+    {0x82c0, 0xffffffff, 0x7}, /* seq 50: plain */
+    {-1, 0, 0},
+};
+
+int tunables_apply_agx_t8103_full(u32 *mismatch_off, u32 *mismatch_val, u32 *mismatch_want, int max,
+                                  int *mismatches)
+{
+    int n = 0, bad = 0;
+    for (struct entry *e = t8103_agx_full_entry; e->offset != UINT32_MAX; e++, n++)
+        mask32(0x205000000UL + e->offset, e->clear, e->set);
+    /* read back every offset against the value its LAST entry leaves (masked fields only) */
+    for (struct entry *e = t8103_agx_full_entry; e->offset != UINT32_MAX; e++) {
+        bool last = true;
+        for (struct entry *f = e + 1; f->offset != UINT32_MAX; f++)
+            if (f->offset == e->offset)
+                last = false;
+        if (!last)
+            continue;
+        u32 v = read32(0x205000000UL + e->offset);
+        if ((v & e->clear) != (e->set & e->clear)) {
+            if (bad < max) {
+                mismatch_off[bad] = e->offset;
+                mismatch_val[bad] = v;
+                mismatch_want[bad] = e->set;
+            }
+            bad++;
+        }
+    }
+    *mismatches = bad;
+    return n;
+}
+#endif
+
 int power_and_apply(const char *path, struct sequence *seqs)
 {
     if (pmgr_adt_power_enable(path) < 0) {

@@ -39,6 +39,29 @@ static bool j313_sgx_on(void *opaque)
            read32(0x205000600), read32(0x205000738), read32(0x205000798), read32(0x205000800));
     return true;
 }
+#elif defined(HV_LEVER_TUN_AGX_FULL)
+#include "tunables.h"
+#include "utils.h"
+/* Lever TUN-AGX-FULL (default off): after every successful SGX power-on the broker writes the macOS SGX
+ * power-on block (tunables_static.c t8103_agx_full_entry, 46 entries in macOS order) and reads every offset
+ * back.  Runs inside the broker's ON transition (broker_lock held, PS_ACTUAL polled active), i.e. after the
+ * PMGR pstate and before the KMD's d14000 poke and firmware RUN, the macOS order. */
+static unsigned tun_agx_count;
+static bool j313_sgx_on(void *opaque)
+{
+    u32 off[8], val[8], want[8];
+    int bad;
+    (void)opaque;
+    if (pmgr_adt_power_enable("/arm-io/sgx") != 0)
+        return false;
+    int n = tunables_apply_agx_t8103_full(off, val, want, 8, &bad);
+    tun_agx_count++;
+    printf("HV: TUNAGX applied entries=%d mismatch=%d power_on=%u full-block", n, bad, tun_agx_count);
+    for (int i = 0; i < bad && i < 8; i++)
+        printf(" %x=%x/want %x", off[i], val[i], want[i]);
+    printf("\n");
+    return true;
+}
 #else
 static bool j313_sgx_on(void *opaque)
 {

@@ -33,5 +33,40 @@ i_ap = on.index("tunables_apply_agx_t8103()")
 assert i_pw < i_ap
 off = plat[plat.index("#else", k):]
 assert 'return pmgr_adt_power_enable("/arm-io/sgx") == 0;' in off[:off.index("#endif")]
-assert tun.count("#ifdef HV_LEVER_TUN_AGX") == 1
+assert tun.count("#ifdef HV_LEVER_TUN_AGX\n") == 1
 print("hv_tun_agx_contract_test: OK")
+
+# ---- TUN-AGX-FULL: the macOS 15.7.8 SGX power-on block in macOS order (EXP2915 c2c3 seq 1..50)
+fb = tun[tun.index("static struct entry t8103_agx_full_entry[] = {"):]
+fb = fb[:fb.index("};")]
+full = [tuple(int(x, 16) for x in m) for m in re.findall(r"\{0x([0-9a-f]+), 0x([0-9a-f]+), 0x([0-9a-f]+)\}", fb)]
+seqs = [int(s) for s in re.findall(r"/\* seq (\d+):", fb)]
+assert len(full) == 46 and len(seqs) == 46 and seqs == sorted(seqs) and seqs[0] == 1 and seqs[-1] == 50
+offs = [e[0] for e in full]
+# strobes left out (U): 0x8014 (seq 15), 0x82bc (seq 27, 39, 49)
+assert 0x8014 not in offs and 0x82bc not in offs and set(range(1, 51)) - set(seqs) == {15, 27, 39, 49}
+# upstream's 7 keep upstream's masks and values; every other entry is a full write
+upstream = {e[0]: e for e in entries}
+for o, c, s in full:
+    if o in upstream:
+        assert (o, c, s) == upstream[o], hex(o)
+    else:
+        assert c == 0xffffffff, hex(o)
+# 13.5 values for the two offsets where macOS 13.5 and 15.7.8 differ (stub EXP2918)
+last = {}
+for o, c, s in full:
+    last[o] = s
+assert last[0x8000] == 0x1 and last[0x8420] == 0x3ff
+# staged enables in macOS order: 0x82b8 and 0x82c0 = 1, 3, 7
+assert [s for o, c, s in full if o == 0x82b8] == [1, 3, 7] and [s for o, c, s in full if o == 0x82c0] == [1, 3, 7]
+# final values agree with the macOS last values (instr-v6 C2 table) except the 13.5 substitutions
+for o, v in mac.items():
+    if o in last and o not in (0x8000, 0x8420) and o not in upstream:
+        assert last[o] == v, (hex(o), hex(last[o]), hex(v))
+# flag wiring: its own op, readback with mismatch count
+assert "ifeq ($(HV_LEVER_TUN_AGX_FULL),1)\nCFG += HV_LEVER_TUN_AGX_FULL\nCFLAGS += -DHV_LEVER_TUN_AGX_FULL=1\nendif" in mk
+k2 = plat.index("#elif defined(HV_LEVER_TUN_AGX_FULL)")
+op = plat[k2:plat.index("#else", k2)]
+assert op.index('pmgr_adt_power_enable("/arm-io/sgx") != 0') < op.index("tunables_apply_agx_t8103_full(")
+assert "mismatch=%d" in op
+print("hv_tun_agx_contract_test (full block): OK")

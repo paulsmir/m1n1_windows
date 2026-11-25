@@ -41,5 +41,9 @@ int tunables_apply_static(void);
 #ifdef HV_LEVER_TUN_AGX
 int tunables_apply_agx_t8103(void);
 #endif
+#ifdef HV_LEVER_TUN_AGX_FULL
+int tunables_apply_agx_t8103_full(u32 *mismatch_off, u32 *mismatch_val, u32 *mismatch_want, int max,
+                                  int *mismatches);
+#endif
 
 #endif
