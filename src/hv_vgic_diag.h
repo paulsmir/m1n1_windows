@@ -41,4 +41,30 @@ u32 hv_vgic_diag_priority_word_write(u32 word, u32 byte_offset, u32 width_log2, 
 u64 hv_vgic_diag_priority_word_read(u32 word, u32 byte_offset, u32 width_log2);
 u32 hv_vgic_diag_spi_priority(const u32 *regs, u32 intid);
 
+/*
+ * S1/S2 of VGIC-HW-CPUIF-DESIGN (diagnostic flags, default off).  Flag off: every
+ * hook is ((void)0) on an existing line, so object code is unchanged.
+ */
+#if defined(HV_VGIC_MI_CENSUS) && !defined(HV_VGIC_DIAG_HOST_TEST)
+void hv_vgicmi_queued(void);
+void hv_vgicmi_note(bool noevent, u64 misr, u64 eisr);
+void hv_vgicmi_after_drain(void);
+void hv_vgicmi_report(unsigned long dt_ms);
+#define HV_VGICMI_QUEUED()             hv_vgicmi_queued()
+#define HV_VGICMI_NOTE(noev, misr, eisr) hv_vgicmi_note((noev), (misr), (eisr))
+#define HV_VGICMI_AFTER_DRAIN()        hv_vgicmi_after_drain()
+#define HV_VGICMI_REPORT(dt)           hv_vgicmi_report(dt)
+#else
+#define HV_VGICMI_QUEUED()             ((void)0)
+#define HV_VGICMI_NOTE(noev, misr, eisr) ((void)0)
+#define HV_VGICMI_AFTER_DRAIN()        ((void)0)
+#define HV_VGICMI_REPORT(dt)           ((void)0)
+#endif
+#if defined(HV_VGIC_HW_SELFTEST) && !defined(HV_VGIC_DIAG_HOST_TEST)
+void hv_vgichw_selftest(void);
+#define HV_VGICHW_SELFTEST() hv_vgichw_selftest()
+#else
+#define HV_VGICHW_SELFTEST() ((void)0)
+#endif
+
 #endif

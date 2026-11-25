@@ -1944,7 +1944,7 @@ int hv_vgicv3_enable_virtual_interrupts(void)
     //
     // TC (bit 10) traps the registers common to both groups -- SRE, CTLR, PMR -- which
     // TALL1 does not cover. All three are served in hv_handle_msr_unlocked().
-    msr(ICH_HCR_EL2, (BIT(0) | BIT(2) | BIT(10) | BIT(12)));
+    msr(ICH_HCR_EL2, (BIT(0) | BIT(2) | BIT(10) | BIT(12))); HV_VGICHW_SELFTEST();
 
 
     return 0;
@@ -2476,3 +2476,46 @@ void hv_vgicv3_init(void)
     return;
 #endif //ENABLE_VGIC_MODULE
 }
+
+#ifdef HV_VGIC_HW_SELFTEST
+/*
+ * S2 pre-guest readback (diagnostic).  Runs where the virtual interface is set up,
+ * before the guest exists: decodes ICH_VTR_EL2, checks that VPMR/VENG1 and one free
+ * LR read back, then restores both.  The test LR is written Invalid (no Pending or
+ * Active bit), and VMCR is restored before returning, so nothing can be signalled.
+ * It does not prove that the hardware signals a vIRQ; that needs an EL1 context and
+ * is the S3 checkpoint.
+ */
+#include "hv_vgic_hw.h"
+void hv_vgichw_selftest(void)
+{
+    struct hv_vgic_hw_selftest t = {0};
+    u64 vmcr0 = mrs(ICH_VMCR_EL2);
+    u64 elrsr = mrs(ICH_ELRSR_EL2);
+    int lr = elrsr ? __builtin_ctzll(elrsr) : -1;
+
+    t.vtr = mrs(ICH_VTR_EL2);
+    t.lrs_in_use = (u32)hv_vgic3_num_lrs();
+    t.vmcr_written = (0xffULL << 24) | BIT(1);
+    msr(ICH_VMCR_EL2, t.vmcr_written);
+    sysop("isb");
+    t.vmcr_read = mrs(ICH_VMCR_EL2);
+    msr(ICH_VMCR_EL2, vmcr0);
+    if (lr >= 0) {
+        t.lr_written = hv_vgic_hw_lr_make(31, 0xa0, false, 0, false, false) | (0xffULL << HV_ICH_LR_PRIO_SHIFT);
+        hv_vgic3_write_lr((u32)lr, t.lr_written);
+        sysop("isb");
+        t.lr_read = hv_vgic3_read_lr((u32)lr);
+        hv_vgic3_write_lr((u32)lr, 0);
+    }
+    sysop("isb");
+    struct hv_vgic_hw_vtr v = hv_vgic_hw_vtr_decode(t.vtr);
+    enum hv_vgic_hw_selftest_result r =
+        lr >= 0 ? hv_vgic_hw_selftest_verdict(&t) : HV_VGIC_HW_SELFTEST_LR_READBACK;
+    printf("HV: VGICHW SELFTEST cpu=%d %s vtr=0x%lx lrs=%u pri=%u pre=%u id=%u seis=%d a3v=%d "
+           "vmcr_w=0x%lx vmcr_r=0x%lx lr=%d lr_w=0x%lx lr_r=0x%lx elrsr=0x%lx\n",
+           smp_id(), hv_vgic_hw_selftest_name(r), t.vtr, v.list_regs, v.pri_bits, v.pre_bits,
+           v.id_bits, v.seis, v.a3v, t.vmcr_written, t.vmcr_read, lr, t.lr_written, t.lr_read,
+           elrsr);
+}
+#endif

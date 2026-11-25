@@ -225,7 +225,7 @@ static void hv_vgic3_drain_sgi_mask(u32 pending)
         }
 
         /* A maintenance interrupt will retry after an LR becomes free. */
-        __atomic_fetch_or(&PERCPU(sgi_pending_mask), pending | bit, __ATOMIC_RELEASE);
+        __atomic_fetch_or(&PERCPU(sgi_pending_mask), pending | bit, __ATOMIC_RELEASE); HV_VGICMI_QUEUED();
         hv_sgi_diag_note(&PERCPU(sgi_diag), HV_SGI_DIAG_NO_LR);
         break;
     }
@@ -2000,7 +2000,7 @@ void hv_exit_census_report(void)
     for (int c = 0; c < XC_COUNT && used < (int)sizeof(line); c++)
         used += snprintf(line + used, sizeof(line) - used, " %s=%u", xc_names[c], total[c]);
     printf("%s\n", line);
-    HV_IRQ_STAT_REPORT(hv_exit_report_last ? ticks_to_msecs(now - hv_exit_report_last) : 0);
+    HV_IRQ_STAT_REPORT(hv_exit_report_last ? ticks_to_msecs(now - hv_exit_report_last) : 0); HV_VGICMI_REPORT(hv_exit_report_last ? ticks_to_msecs(now - hv_exit_report_last) : 0);
     hv_exit_report_last = now;
 
     u32 mk[64], mc[64], n = 0, ovf = 0;
@@ -2252,7 +2252,7 @@ void hv_exc_irq(struct exc_info *ctx)
     u64 misr = mrs(ICH_MISR_EL2);
     u64 eisr = mrs(ICH_EISR_EL2);
 
-    if(irq == 0 || type == 0){//maintenance IRQ?
+    HV_VGICMI_NOTE(irq == 0 || type == 0, misr, eisr); if(irq == 0 || type == 0){//maintenance IRQ?
         if(misr != 0 && eisr != 0){
             for(int lr = 0; lr < hv_vgic3_num_lrs(); lr++){
                 if(eisr & BIT(lr)){
@@ -2275,7 +2275,7 @@ void hv_exc_irq(struct exc_info *ctx)
                                 pending.hw_status, pending.hw_irq);
         }
         hv_vgic3_drain_sgis();
-        hv_vgic3_drain_irq_queue();
+        hv_vgic3_drain_irq_queue(); HV_VGICMI_AFTER_DRAIN();
         /*
          * The maintenance path is the one LR mutation that does not pass
          * through inject/IAR/EOI, all of which already update HCR.VI.  Recompute
@@ -2614,3 +2614,60 @@ void hv_exc_serr(struct exc_info *ctx)
     hv_exc_exit(ctx);
     hv_wdt_breadcrumb('e');
 }
+
+#ifdef HV_VGIC_MI_CENSUS
+/*
+ * S1 maintenance census.  UIE (underflow) is level-sensitive, so it is armed only
+ * while this CPU holds overflow work (an LR was not free) and cleared once the
+ * maintenance path has drained every queue.  Everything else is unchanged.
+ */
+#include "hv_vgic_hw.h"
+static struct hv_vgic_hw_census hv_vgicmi[MAX_CPUS];
+
+static bool hv_vgicmi_queues_empty(void)
+{
+    return PERCPU(irq_queue).head == PERCPU(irq_queue).tail &&
+           PERCPU(timer_queue).head == PERCPU(timer_queue).tail &&
+           !__atomic_load_n(&PERCPU(sgi_pending_mask), __ATOMIC_ACQUIRE);
+}
+
+void hv_vgicmi_queued(void)
+{
+    u64 hcr = mrs(ICH_HCR_EL2);
+    if (!(hcr & HV_ICH_HCR_UIE)) {
+        msr(ICH_HCR_EL2, hcr | HV_ICH_HCR_UIE);
+        hv_vgicmi[smp_id()].uie_arm++;
+    }
+}
+
+void hv_vgicmi_note(bool noevent, u64 misr, u64 eisr)
+{
+    if (!noevent && !misr)
+        return; /* an ordinary AIC event with no maintenance condition */
+    hv_vgic_hw_census_note(&hv_vgicmi[smp_id()],
+                           noevent ? HV_VGIC_HW_MI_PATH_NOEVENT : HV_VGIC_HW_MI_PATH_SHADOW, misr,
+                           eisr);
+}
+
+void hv_vgicmi_after_drain(void)
+{
+    u64 hcr = mrs(ICH_HCR_EL2);
+    if ((hcr & HV_ICH_HCR_UIE) && hv_vgicmi_queues_empty()) {
+        msr(ICH_HCR_EL2, hcr & ~HV_ICH_HCR_UIE);
+        hv_vgicmi[smp_id()].uie_clear++;
+    }
+}
+
+void hv_vgicmi_report(unsigned long dt_ms)
+{
+    struct hv_vgic_hw_census sum = {0};
+    char line[256];
+
+    for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
+        hv_vgic_hw_census_add(&sum, &hv_vgicmi[cpu]);
+        memset(&hv_vgicmi[cpu], 0, sizeof(hv_vgicmi[cpu]));
+    }
+    hv_vgic_hw_census_format(line, sizeof(line), &sum, dt_ms);
+    printf("%s\n", line);
+}
+#endif

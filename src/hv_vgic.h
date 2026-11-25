@@ -654,7 +654,7 @@ static inline bool virq_queue_push(virq_queue_t *q, const virq_t *v)
     u32 tail = __atomic_load_n(&q->tail, __ATOMIC_ACQUIRE);
     if ((head - tail) < VIRQ_QUEUE_SIZE) {
         q->buf[head & (VIRQ_QUEUE_SIZE - 1)] = *v;
-        __atomic_store_n(&q->head, head + 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&q->head, head + 1, __ATOMIC_RELEASE); HV_VGICMI_QUEUED();
         result = true;
     }
 
