@@ -253,11 +253,20 @@ static tps6598x_dev_t *hpm_init(i2c_dev_t *i2c, const char *hpm_path)
         return NULL;
     }
 
+#ifdef HPM_DUMP
+    tps6598x_dump(tps, hpm_path, "before");
+#endif
     if (tps6598x_powerup(tps) < 0) {
         printf("usb: tps6598x_powerup failed for %s.\n", hpm_path);
+#ifdef HPM_DUMP
+        tps6598x_dump(tps, hpm_path, "after-fail");
+#endif
         tps6598x_shutdown(tps);
         return NULL;
     }
+#ifdef HPM_DUMP
+    tps6598x_dump(tps, hpm_path, "after");
+#endif
 
     return tps;
 }

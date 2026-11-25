@@ -8,6 +8,7 @@
 #include "i2c.h"
 #include "iodev.h"
 #include "malloc.h"
+#include "string.h"
 #include "types.h"
 #include "utils.h"
 
@@ -173,6 +174,55 @@ int tps6598x_restore_irqs(tps6598x_dev_t *dev, tps6598x_irq_state_t *state)
 
     return 0;
 }
+
+#ifdef HPM_DUMP
+/*
+ * HPM_DUMP (read-only diagnostic, default off): one boot-log line per Type-C port controller with
+ * its status registers, before and after tps6598x_powerup.  Reads only (SMBus block reads through
+ * the bounded i2c.c timeouts); a controller that does not answer the first read is reported and
+ * skipped.  Register offsets: CMD1 0x08, DATA1 0x09, INT_EVENT1 0x14, INT_MASK1 0x16 and
+ * POWER_STATE 0x20 as above (R); VID 0x00, DID 0x01, MODE 0x03, VERSION 0x0f, STATUS 0x1a,
+ * BOOT_STATUS 0x2d, POWER_STATUS 0x3f, PD_STATUS 0x40, DATA_STATUS 0x5f from the TI TPS6598x
+ * register map as the Linux tipd driver names it (I); unknown registers on a CD321x read back
+ * whatever the controller returns.
+ */
+static const struct {
+    const char *name;
+    u8 reg, len;
+} hpm_dump_regs[] = {
+    {"vid", 0x00, 4},       {"did", 0x01, 4},        {"mode", 0x03, 4},   {"ver", 0x0f, 4},
+    {"cmd1", 0x08, 4},      {"data1", 0x09, 16},     {"int_ev", 0x14, CD3218B12_IRQ_WIDTH},
+    {"int_mask", 0x16, CD3218B12_IRQ_WIDTH},         {"status", 0x1a, 4}, {"pwrst", 0x20, 1},
+    {"boot", 0x2d, 5},      {"pwrstat", 0x3f, 2},    {"pd", 0x40, 4},     {"data", 0x5f, 5},
+};
+
+void tps6598x_dump(tps6598x_dev_t *dev, const char *path, const char *phase)
+{
+    char line[600];
+    u8 buf[16];
+    int used = snprintf(line, sizeof(line), "HPMDUMP %s %s addr=0x%02x", path, phase, dev->addr);
+
+    for (size_t i = 0; i < sizeof(hpm_dump_regs) / sizeof(hpm_dump_regs[0]); i++) {
+        size_t len = hpm_dump_regs[i].len;
+        int got = i2c_smbus_read(dev->i2c, dev->addr, hpm_dump_regs[i].reg, buf, len);
+        if (got != (int)len) {
+            used += snprintf(line + used, sizeof(line) - used, " %s=ERR(%ld)", hpm_dump_regs[i].name,
+                             (long)got);
+            if (i == 0)
+                break; /* not answering: do not walk the rest through every timeout */
+            continue;
+        }
+        used += snprintf(line + used, sizeof(line) - used, " %s=", hpm_dump_regs[i].name);
+        for (size_t b = 0; b < len && used < (int)sizeof(line) - 3; b++)
+            used += snprintf(line + used, sizeof(line) - used, "%02x", buf[b]);
+        if (!strcmp(hpm_dump_regs[i].name, "mode") && used < (int)sizeof(line) - 8)
+            used += snprintf(line + used, sizeof(line) - used, "(%c%c%c%c)",
+                             buf[0] >= 32 && buf[0] < 127 ? buf[0] : '.', buf[1] >= 32 && buf[1] < 127 ? buf[1] : '.',
+                             buf[2] >= 32 && buf[2] < 127 ? buf[2] : '.', buf[3] >= 32 && buf[3] < 127 ? buf[3] : '.');
+    }
+    printf("%s\n", line);
+}
+#endif
 
 int tps6598x_powerup(tps6598x_dev_t *dev)
 {

@@ -222,6 +222,10 @@ ifeq ($(IRQ_PACE),1)
 CFLAGS += -DHV_IRQ_PACE=1
 OBJECTS_IRQ_PACE := hv_irq_pace.o hv_irq_pace_hv.o
 endif
+ifeq ($(HPM_DUMP),1)
+CFG += HPM_DUMP
+CFLAGS += -DHPM_DUMP=1
+endif
 ifeq ($(IRQ_STAT),1)
 CFLAGS += -DHV_IRQ_STAT=1
 OBJECTS_IRQ_STAT := hv_irq_stat.o hv_irq_stat_hv.o

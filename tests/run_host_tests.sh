@@ -28,6 +28,7 @@ hv_irq_pace_test
 hv_irq_pace_route_test
 hv_irq_pace_contract_test
 hv_irq_stat_contract_test
+hpm_dump_contract_test
 apcie_bar_fault_contract_test
 apcie_bar_bound_contract_test
 apcie_dma_window_test
@@ -144,6 +145,11 @@ for name in "$@"; do
     if [ "$name" = hv_irq_pace_contract_test ]; then
         echo "  PYTEST  $name"
         python3 tests/hv_irq_pace_contract_test.py
+        continue
+    fi
+    if [ "$name" = hpm_dump_contract_test ]; then
+        echo "  PYTEST  $name"
+        python3 tests/hpm_dump_contract_test.py
         continue
     fi
     if [ "$name" = hv_irq_stat_contract_test ]; then
