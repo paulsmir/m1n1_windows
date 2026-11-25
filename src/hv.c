@@ -1430,17 +1430,17 @@ void hv_tick(struct exc_info *ctx)
         if (hv_pinned_cpu == -1 || hv_pinned_cpu == smp_id())
             hv_exc_proxy(ctx, START_HV, HV_USER_INTERRUPT, NULL);
     }
-    hv_vuart_poll();
-    hv_ans_tick();
+    HV_EL2T_SPAN(HV_EL2T_SP_VUART, hv_vuart_poll());
+    HV_EL2T_SPAN(HV_EL2T_SP_ANS, hv_ans_tick());
 #ifdef HV_USB_TYPEC_OBSERVE
     hv_usb_observe_tick();
 #endif
-    hv_fb_stream_tick(&hv_framebuffer_stream);
-    hv_cppc_tick();
+    HV_EL2T_SPAN(HV_EL2T_SP_FB, hv_fb_stream_tick(&hv_framebuffer_stream));
+    HV_EL2T_SPAN(HV_EL2T_SP_CPPC, hv_cppc_tick());
 #ifndef HV_SCANOUT_SERVICE_EXIT
     /* EXP2257: one bounded scanout step per HV tick (5 kHz, CPU0) instead of one per
      * slow guest exit (~77k/s idle steps, EXP2256 BROKERLOCK service class). */
-    hv_agx_scanout_service_run_once();
+    HV_EL2T_SPAN(HV_EL2T_SP_SCANOUT, hv_agx_scanout_service_run_once());
 #endif
     HV_IRQ_PACE_TICK();
     hv_exit_census_report();

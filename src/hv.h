@@ -208,13 +208,45 @@ void hv_irq_pace_hv_tick(void);
  * Flag off: every hook below is the original statement, so the object code is unchanged. */
 #ifdef HV_EL2_TIME
 #define HV_EL2T_CLASSES 12
+/* v2: FIQ sub-path, named spans, stage-2 data-abort IPA pages */
+#define HV_EL2T_FS_FAST        0 /* secondary fast return, no bhl */
+#define HV_EL2T_FS_TICK0       1 /* slow path with the HV tick on the interruptible CPU (hv_tick) */
+#define HV_EL2T_FS_TICKSEC     2 /* slow path, housekeeping tick on a secondary */
+#define HV_EL2T_FS_OTHER       3 /* slow path without a tick: guest timers, IPI, PMC */
+#define HV_EL2T_FS_COUNT       4
+#define HV_EL2T_SP_TICK        0 /* hv_tick() total */
+#define HV_EL2T_SP_SCANOUT     1 /* hv_agx_scanout_service_run_once() in hv_tick */
+#define HV_EL2T_SP_ANS         2 /* hv_ans_tick() */
+#define HV_EL2T_SP_CPPC        3 /* hv_cppc_tick() */
+#define HV_EL2T_SP_FB          4 /* hv_fb_stream_tick() */
+#define HV_EL2T_SP_VUART       5 /* hv_vuart_poll() */
+#define HV_EL2T_SP_FIQ_ENTRY   6 /* hv_exc_entry() on the FIQ slow path (includes the bhl wait) */
+#define HV_EL2T_SP_FIQ_EXIT    7 /* hv_exc_exit() on the FIQ slow path (guest timers, CNTVOFF) */
+#define HV_EL2T_SP_TRAP_UPDFIQ 8 /* hv_update_fiq() on the unlocked trap return (L5 target) */
+#define HV_EL2T_SP_COUNT       9
+#define HV_EL2T_DP_SLOTS       8
 struct hv_el2t_row {
     u64 t[HV_EL2T_CLASSES];
     u64 sleep;
     int cls;
+    int fsub;
+    u64 hpfar;
+    u64 fs_n[HV_EL2T_FS_COUNT], fs_t[HV_EL2T_FS_COUNT];
+    u64 sp_n[HV_EL2T_SP_COUNT], sp_t[HV_EL2T_SP_COUNT];
+    u64 dp_page[HV_EL2T_DP_SLOTS], dp_n[HV_EL2T_DP_SLOTS], dp_t[HV_EL2T_DP_SLOTS];
+    u64 dov_n, dov_t;
 } ALIGNED(128);
 extern struct hv_el2t_row hv_el2t[];
 #define HV_EL2T_NOTE(c) (hv_el2t[smp_id()].cls = (c))
+#define HV_EL2T_FSUB(s) (hv_el2t[smp_id()].fsub = (s))
+#define HV_EL2T_SPAN(i, stmt)                                           \
+    do {                                                                \
+        u64 _s0 = mrs(CNTPCT_EL0);                                      \
+        stmt;                                                           \
+        struct hv_el2t_row *_r = &hv_el2t[smp_id()];                    \
+        _r->sp_t[(i)] += mrs(CNTPCT_EL0) - _s0;                         \
+        _r->sp_n[(i)]++;                                                \
+    } while (0)
 #define HV_EL2T_WFI()                                                   \
     do {                                                                \
         u64 _w0 = mrs(CNTPCT_EL0);                                      \
@@ -226,6 +258,8 @@ int hv_el2t_append(char *line, int size, int used, u64 dt_ticks);
 #define HV_EXC_BODY(name) static void name##_body
 #else
 #define HV_EL2T_NOTE(c) ((void)0)
+#define HV_EL2T_FSUB(s) ((void)0)
+#define HV_EL2T_SPAN(i, stmt) stmt
 #define HV_EL2T_WFI() sysop("wfi")
 #define HV_EL2T_APPEND(line, used) ((void)0)
 #define HV_EXC_BODY(name) void name

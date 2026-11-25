@@ -2166,7 +2166,7 @@ HV_EXC_BODY(hv_exc_sync)(struct exc_info *ctx)
         if (FIELD_GET(ESR_EC, ctx->esr) != ESR_EC_HVC)
             ctx->elr += 4;
         hv_set_elr(ctx->elr);
-        hv_update_fiq();
+        HV_EL2T_SPAN(HV_EL2T_SP_TRAP_UPDFIQ, hv_update_fiq());
         hv_wdt_breadcrumb('s');
         return;
     }
@@ -2429,15 +2429,15 @@ HV_EXC_BODY(hv_exc_fiq)(struct exc_info *ctx)
          * observed, without adding another LR scan or recovery timer. */
         if (hv_fiq_secondary_fast_complete(true, !!(mrs(ISR_EL1) & 0x40),
                                            !!(mrs(HCR_EL2) & HCR_VI))) {
-            hv_arm_tick(true);
+            HV_EL2T_FSUB(HV_EL2T_FS_FAST); hv_arm_tick(true);
             return;
         }
     }
 
     // Slow (single threaded) path
-    hv_wdt_breadcrumb('F');
+    HV_EL2T_FSUB(tick ? HV_EL2T_FS_TICKSEC : HV_EL2T_FS_OTHER); hv_wdt_breadcrumb('F');
     hv_get_context(ctx);
-    hv_exc_entry();
+    HV_EL2T_SPAN(HV_EL2T_SP_FIQ_ENTRY, hv_exc_entry());
     if (!snapshot_sampled)
         hv_watchdog_snapshot_tick(ctx);
 
@@ -2544,7 +2544,7 @@ HV_EXC_BODY(hv_exc_fiq)(struct exc_info *ctx)
         hv_percpu_diag_tick(ctx);
 
         if (smp_id() == interruptible_cpu) {
-            hv_tick(ctx);
+            HV_EL2T_FSUB(HV_EL2T_FS_TICK0); HV_EL2T_SPAN(HV_EL2T_SP_TICK, hv_tick(ctx));
             hv_arm_tick(false);
         } else {
             hv_arm_tick(true);
@@ -2578,7 +2578,7 @@ HV_EXC_BODY(hv_exc_fiq)(struct exc_info *ctx)
     hv_maybe_switch_cpu(ctx, START_HV, HV_CPU_SWITCH, NULL);
 
     // Handles guest timers
-    hv_exc_exit(ctx);
+    HV_EL2T_SPAN(HV_EL2T_SP_FIQ_EXIT, hv_exc_exit(ctx));
     hv_wdt_breadcrumb('f');
 }
 
@@ -2622,33 +2622,161 @@ void hv_exc_serr(struct exc_info *ctx)
  * unbiased because exit phase is uncorrelated with the counter. */
 struct hv_el2t_row hv_el2t[MAX_CPUS];
 
-#define HV_EL2T_WRAP(name, defcls)                                      \
-    void name(struct exc_info *ctx)                                     \
-    {                                                                   \
-        struct hv_el2t_row *r = &hv_el2t[smp_id()];                     \
-        u64 t0 = mrs(CNTPCT_EL0);                                       \
-        r->cls = (defcls);                                              \
-        name##_body(ctx);                                               \
-        r = &hv_el2t[smp_id()];                                         \
-        r->t[r->cls] += mrs(CNTPCT_EL0) - t0;                           \
+static void hv_el2t_dabt_note(struct hv_el2t_row *r, u64 dt)
+{
+    /* HPFAR_EL2.FIPA [43:4] = IPA[55:12] of the stage-2 fault (read at entry) */
+    u64 page = (r->hpfar >> 4) & 0xffffffffffULL;
+    for (int i = 0; i < HV_EL2T_DP_SLOTS; i++) {
+        if (r->dp_n[i] && r->dp_page[i] == page) {
+            r->dp_n[i]++;
+            r->dp_t[i] += dt;
+            return;
+        }
+        if (!r->dp_n[i]) {
+            r->dp_page[i] = page;
+            r->dp_n[i] = 1;
+            r->dp_t[i] = dt;
+            return;
+        }
     }
-HV_EL2T_WRAP(hv_exc_sync, XC_OTHER)
-HV_EL2T_WRAP(hv_exc_irq, XC_IRQ)
-HV_EL2T_WRAP(hv_exc_fiq, XC_FIQ)
+    r->dov_n++;
+    r->dov_t += dt;
+}
+
+void hv_exc_sync(struct exc_info *ctx)
+{
+    struct hv_el2t_row *r = &hv_el2t[smp_id()];
+    u64 t0 = mrs(CNTPCT_EL0);
+    r->cls = XC_OTHER;
+    r->hpfar = mrs(HPFAR_EL2);
+    hv_exc_sync_body(ctx);
+    r = &hv_el2t[smp_id()];
+    u64 dt = mrs(CNTPCT_EL0) - t0;
+    r->t[r->cls] += dt;
+    if (r->cls == XC_DABT)
+        hv_el2t_dabt_note(r, dt);
+}
+
+void hv_exc_irq(struct exc_info *ctx)
+{
+    struct hv_el2t_row *r = &hv_el2t[smp_id()];
+    u64 t0 = mrs(CNTPCT_EL0);
+    r->cls = XC_IRQ;
+    hv_exc_irq_body(ctx);
+    r = &hv_el2t[smp_id()];
+    r->t[r->cls] += mrs(CNTPCT_EL0) - t0;
+}
+
+void hv_exc_fiq(struct exc_info *ctx)
+{
+    struct hv_el2t_row *r = &hv_el2t[smp_id()];
+    u64 t0 = mrs(CNTPCT_EL0);
+    r->cls = XC_FIQ;
+    r->fsub = HV_EL2T_FS_OTHER;
+    hv_exc_fiq_body(ctx);
+    r = &hv_el2t[smp_id()];
+    u64 dt = mrs(CNTPCT_EL0) - t0;
+    r->t[r->cls] += dt;
+    if (r->fsub >= 0 && r->fsub < HV_EL2T_FS_COUNT) {
+        r->fs_n[r->fsub]++;
+        r->fs_t[r->fsub] += dt;
+    }
+}
+
+/* Second report line: FIQ sub-paths, named spans, top data-abort IPA pages. */
+static void hv_el2t_report2(void)
+{
+    u64 fs_n[HV_EL2T_FS_COUNT] = {0}, fs_t[HV_EL2T_FS_COUNT] = {0};
+    u64 sp_n[HV_EL2T_SP_COUNT] = {0}, sp_t[HV_EL2T_SP_COUNT] = {0};
+    u64 pg[64], pn[64], pt[64], ovn = 0, ovt = 0;
+    u32 np = 0;
+    char line[640];
+    int used;
+
+    for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
+        struct hv_el2t_row *r = &hv_el2t[cpu];
+        for (int i = 0; i < HV_EL2T_FS_COUNT; i++) {
+            fs_n[i] += r->fs_n[i];
+            fs_t[i] += r->fs_t[i];
+            r->fs_n[i] = r->fs_t[i] = 0;
+        }
+        for (int i = 0; i < HV_EL2T_SP_COUNT; i++) {
+            sp_n[i] += r->sp_n[i];
+            sp_t[i] += r->sp_t[i];
+            r->sp_n[i] = r->sp_t[i] = 0;
+        }
+        for (int i = 0; i < HV_EL2T_DP_SLOTS; i++) {
+            if (!r->dp_n[i])
+                continue;
+            u32 j;
+            for (j = 0; j < np && pg[j] != r->dp_page[i]; j++)
+                ;
+            if (j == np && np < 64) {
+                pg[np] = r->dp_page[i];
+                pn[np] = pt[np] = 0;
+                np++;
+            }
+            if (j < 64) {
+                pn[j] += r->dp_n[i];
+                pt[j] += r->dp_t[i];
+            } else {
+                ovn += r->dp_n[i];
+                ovt += r->dp_t[i];
+            }
+            r->dp_n[i] = r->dp_t[i] = 0;
+        }
+        ovn += r->dov_n;
+        ovt += r->dov_t;
+        r->dov_n = r->dov_t = 0;
+    }
+    used = snprintf(line, sizeof(line), "HV: EL2FIQ");
+    static const char *const fsn[HV_EL2T_FS_COUNT] = {"fast", "tick0", "ticksec", "other"};
+    for (int i = 0; i < HV_EL2T_FS_COUNT && used < (int)sizeof(line); i++)
+        used += snprintf(line + used, sizeof(line) - used, " %s=%lu/%luus", fsn[i],
+                         (unsigned long)fs_n[i], (unsigned long)(fs_t[i] / 24));
+    static const char *const spn[HV_EL2T_SP_COUNT] = {"tick", "scanout", "ans", "cppc", "fb",
+                                                      "vuart", "fiq_entry", "fiq_exit",
+                                                      "trap_updfiq"};
+    for (int i = 0; i < HV_EL2T_SP_COUNT && used < (int)sizeof(line); i++)
+        used += snprintf(line + used, sizeof(line) - used, " sp_%s=%lu/%luus", spn[i],
+                         (unsigned long)sp_n[i], (unsigned long)(sp_t[i] / 24));
+    printf("%s\n", line);
+
+    used = snprintf(line, sizeof(line), "HV: EL2DABT other=%lu/%luus", (unsigned long)ovn,
+                    (unsigned long)(ovt / 24));
+    for (int k = 0; k < 8 && used < (int)sizeof(line); k++) {
+        u64 best = 0;
+        u32 bi = 0;
+        for (u32 j = 0; j < np; j++)
+            if (pt[j] > best) {
+                best = pt[j];
+                bi = j;
+            }
+        if (!best)
+            break;
+        used += snprintf(line + used, sizeof(line) - used, " %lx000:%lu/%luus",
+                         (unsigned long)pg[bi], (unsigned long)pn[bi], (unsigned long)(pt[bi] / 24));
+        pt[bi] = 0;
+    }
+    printf("%s\n", line);
+}
 
 int hv_el2t_append(char *line, int size, int used, u64 dt_ticks)
 {
     u64 tot[HV_EL2T_CLASSES] = {0}, sleep = 0, busy = 0;
     int ncpu = 0;
 
+    u64 cpu_busy[MAX_CPUS];
     for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
-        u64 any = 0;
+        u64 any = 0, sum = 0;
         for (int c = 0; c < XC_COUNT; c++) {
             tot[c] += hv_el2t[cpu].t[c];
             any |= hv_el2t[cpu].t[c];
+            sum += hv_el2t[cpu].t[c];
             hv_el2t[cpu].t[c] = 0;
         }
         sleep += hv_el2t[cpu].sleep;
+        cpu_busy[cpu] = sum > hv_el2t[cpu].sleep ? sum - hv_el2t[cpu].sleep : 0;
         hv_el2t[cpu].sleep = 0;
         if (any)
             ncpu++;
@@ -2678,6 +2806,12 @@ int hv_el2t_append(char *line, int size, int used, u64 dt_ticks)
         used += snprintf(line + used, size - used, " sleep_us=%lu busy_us=%lu busy_pm=%lu ncpu=%d stamp_ns=%lu.%03lu",
                          (unsigned long)(sleep / 24), (unsigned long)(busy / 24), (unsigned long)pm, ncpu,
                          (unsigned long)(stamp_ps / 1000), (unsigned long)(stamp_ps % 1000));
+    /* v2: per-CPU EL2 busy time (WFI sleep excluded), CPU0..MAX_CPUS-1 */
+    if (used < size)
+        used += snprintf(line + used, size - used, " cpu_us=");
+    for (int cpu = 0; cpu < MAX_CPUS && used < size; cpu++)
+        used += snprintf(line + used, size - used, cpu ? ",%lu" : "%lu", (unsigned long)(cpu_busy[cpu] / 24));
+    hv_el2t_report2();
     return used;
 }
 #endif
