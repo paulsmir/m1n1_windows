@@ -249,6 +249,83 @@ void mcc_dsid_report(void)
     printf("%s\n", line);
 }
 
+#ifdef HV_INSTR_V7
+/*
+ * instr-v7 (read-only): HV: MCCRD.  Once at the first call and then every 10 s from hv_tick (bhl held), the AMCC
+ * DSID-priority table +0x14000..+0x140ff and the DSID-timeout error mask/status +0x21000/+0x21004 of the AMCC
+ * global block (ADT mcc reg[0]) and of planes 0..3 (reg[1] + n * 0x40000).  The MCC must be powered for DRAM to
+ * work, and mcc_dsid_report() already reads plane 0 from the same tick every 10 s on the standing image
+ * (EXP2258).  Backstop only: the reads run in one exc_guard GUARD_SKIP|GUARD_SILENT window with SError unmasked
+ * and dsb+isb (hv_pa_read pattern); a fault is reported and stops MCCRD for the boot.  Never writes.
+ */
+#include "exception.h"
+#include "hv_gfx_probe.h"
+static u32 v7_prev[V7_BLOCKS][V7_DSID_WORDS + 2];
+static bool v7_have, v7_off;
+
+void mcc_v7_report(void)
+{
+    static u64 next;
+    u64 now = mrs(CNTPCT_EL0), f = mrs(CNTFRQ_EL0) ? mrs(CNTFRQ_EL0) : 24000000;
+    static const char *const bn[V7_BLOCKS] = {"g", "p0", "p1", "p2", "p3"};
+    u32 cur[V7_BLOCKS][V7_DSID_WORDS + 2];
+    char line[900];
+
+    if (!mcc_initialized || v7_off || now < next)
+        return;
+    next = now + 10 * f;
+    u64 daif = mrs(DAIF);
+    exc_count = 0;
+    exc_guard = GUARD_SKIP | GUARD_SILENT;
+    sysop("msr daifclr, 4");
+    sysop("isb");
+    for (int b = 0; b < V7_BLOCKS && !exc_count; b++) {
+        u64 base = b ? mcc_regs[0].plane_base + (b - 1) * mcc_regs[0].plane_stride : mcc_regs[0].global_base;
+        for (int i = 0; i < V7_DSID_WORDS; i++)
+            cur[b][i] = read32(base + V7_DSID_BASE + 4 * i);
+        cur[b][V7_DSID_WORDS] = read32(base + V7_ERR_MASK);
+        cur[b][V7_DSID_WORDS + 1] = read32(base + V7_ERR_STATUS);
+        sysop("dsb sy");
+        sysop("isb");
+    }
+    int faults = exc_count;
+    exc_guard = GUARD_OFF;
+    msr(DAIF, daif);
+    sysop("isb");
+    if (faults) {
+        v7_off = true;
+        printf("HV: MCCRD FAULT faults=%d -> MCCRD off for this boot\n", faults);
+        return;
+    }
+    /* summary: the two DSIDs macOS sets to 2, and the DSID-timeout bit per block */
+    int used = snprintf(line, sizeof(line), "HV: MCCRD dsid15=");
+    for (int b = 0; b < V7_BLOCKS; b++)
+        used += snprintf(line + used, sizeof(line) - used, "%s%x", b ? "/" : "", cur[b][0x15 - 1]);
+    used += snprintf(line + used, sizeof(line) - used, " dsid0e=");
+    for (int b = 0; b < V7_BLOCKS; b++)
+        used += snprintf(line + used, sizeof(line) - used, "%s%x", b ? "/" : "", cur[b][0xe - 1]);
+    used += snprintf(line + used, sizeof(line) - used, " err(mask/status,tmo)=");
+    for (int b = 0; b < V7_BLOCKS; b++)
+        used += snprintf(line + used, sizeof(line) - used, " %s:%x/%x,%d", bn[b], cur[b][V7_DSID_WORDS],
+                         cur[b][V7_DSID_WORDS + 1], !!(cur[b][V7_DSID_WORDS + 1] & V7_DSID_TIMEOUT_BIT));
+    printf("%s (g/p0/p1/p2/p3)\n", line);
+    /* change log: the full table on the first report, then only the words that changed */
+    for (int b = 0; b < V7_BLOCKS; b++) {
+        if (!v7_changed(v7_prev[b], cur[b], V7_DSID_WORDS + 2, !v7_have))
+            continue;
+        used = snprintf(line, sizeof(line), "HV: MCCRD %s %s dsid:val", bn[b], v7_have ? "changed" : "table");
+        for (int i = 0; i < V7_DSID_WORDS && used < (int)sizeof(line) - 24; i++)
+            if (!v7_have || v7_prev[b][i] != cur[b][i])
+                used += snprintf(line + used, sizeof(line) - used, " %x:%x", i + 1, cur[b][i]);
+        printf("%s\n", line);
+    }
+    for (int b = 0; b < V7_BLOCKS; b++)
+        for (int i = 0; i < V7_DSID_WORDS + 2; i++)
+            v7_prev[b][i] = cur[b][i];
+    v7_have = true;
+}
+#endif
+
 int mcc_dramcfg_set_fast(bool fast)
 {
     if (!t8103_dramcfg_valid)

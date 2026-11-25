@@ -116,6 +116,14 @@ enum v6_why v6_due(struct v6_sched *s, u64 now_ms, bool gpu_on, u64 act_ms)
     return s->pending;
 }
 
+int v7_changed(const u32 *prev, const u32 *cur, int n, bool first)
+{
+    int c = 0;
+    for (int i = 0; i < n; i++)
+        c += first || prev[i] != cur[i];
+    return c;
+}
+
 void v6_done(struct v6_sched *s, u64 now_ms)
 {
     s->pending = V6_NONE;

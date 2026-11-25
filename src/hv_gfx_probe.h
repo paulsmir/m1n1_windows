@@ -62,6 +62,19 @@ enum v6_why v6_due(struct v6_sched *s, u64 now_ms, bool gpu_on, u64 act_ms);
 void v6_done(struct v6_sched *s, u64 now_ms);
 
 struct v6_sgx_ref { u32 off, mac, writes; };
+
+/* instr-v7 (HV_INSTR_V7): AMCC DSID-priority table and DSID-timeout error registers (GPU line, C1B-SOCTUNER.md).
+ * macOS AppleT8103MemCacheController::deprioritizeDSID writes +0x13ffc + 4*dsid = 2 (dsid 0x15 -> +0x14050,
+ * 0xe -> +0x14034); _handleDSIDTimeout masks bit 26 at +0x21000 and write-1-clears it at +0x21004. */
+#define V7_DSID_BASE  0x14000u     /* table entry for dsid d at V7_DSID_BASE + 4 * (d - 1) */
+#define V7_DSID_WORDS 64           /* +0x14000..+0x140ff (GPU line extent, I) */
+#define V7_ERR_MASK   0x21000u
+#define V7_ERR_STATUS 0x21004u
+#define V7_DSID_TIMEOUT_BIT (1u << 26)
+#define V7_BLOCKS     5            /* AMCC global (mcc reg[0]) + planes 0..3 (mcc reg[1] + n * 0x40000) */
+static inline u32 v7_dsid_off(u32 dsid) { return 0x13ffcu + 4u * dsid; }
+/* Change log: count the words of cur[] that differ from prev[] (all of them on the first report). */
+int v7_changed(const u32 *prev, const u32 *cur, int n, bool first);
 extern const struct v6_sgx_ref v6_sgx_c2[V6_SGX_C2_N];
 
 #endif

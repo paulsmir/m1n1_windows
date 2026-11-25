@@ -18,5 +18,8 @@ int mcc_unmap_carveouts(void);
 int mcc_enable_cache(void);
 int mcc_dramcfg_set_fast(bool fast);
 void mcc_dsid_report(void);
+#ifdef HV_INSTR_V7
+void mcc_v7_report(void);
+#endif
 
 #endif

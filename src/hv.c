@@ -1446,6 +1446,9 @@ void hv_tick(struct exc_info *ctx)
     HV_V6_TICK();
     hv_exit_census_report();
     mcc_dsid_report();
+#ifdef HV_INSTR_V7
+    mcc_v7_report();
+#endif
 }
 
 /* Terminal DMA containment. Never retire mappings/backing, run a reset path,

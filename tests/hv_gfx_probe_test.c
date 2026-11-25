@@ -67,8 +67,19 @@ static void test_schedule(void)
     assert(v6_due(&s, 44000, true, 44000) == V6_NONE && s.pending == V6_NONE);
 }
 
+static void test_v7(void)
+{
+    /* the offsets of the two deprioritized DSIDs traced under macOS 13.5 (EXP2915) */
+    assert(v7_dsid_off(0x15) == 0x14050 && v7_dsid_off(0xe) == 0x14034);
+    assert(v7_dsid_off(1) == V7_DSID_BASE && v7_dsid_off(V7_DSID_WORDS) == V7_DSID_BASE + 4 * (V7_DSID_WORDS - 1));
+    assert(V7_ERR_MASK + 4 == V7_ERR_STATUS && V7_DSID_TIMEOUT_BIT == 0x4000000);
+    u32 a[4] = {1, 2, 3, 4}, b[4] = {1, 9, 3, 4};
+    assert(v7_changed(a, b, 4, true) == 4 && v7_changed(a, b, 4, false) == 1 && v7_changed(a, a, 4, false) == 0);
+}
+
 int main(void)
 {
+    test_v7();
     test_table();
     test_scr_log();
     test_schedule();
