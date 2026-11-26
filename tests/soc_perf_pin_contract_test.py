@@ -20,7 +20,9 @@ assert psci.count("#ifdef AGX_SOC_PERF_PIN\n   soc_perf_pin_restore();\n#endif")
 assert "#ifdef AGX_SOC_PERF_PIN\n    soc_perf_pin_restore();" in cl
 # one-shot post-check from hv_tick (no periodic sampling), under the flag
 assert "#ifdef AGX_SOC_PERF_PIN\n    soc_perf_pin_tick();\n#endif" in hv
-assert "static bool done;" in src and "60 * f" in src
+assert "static const u32 at_s[] = {60, 600, 1200};" in src
+tick = src[src.index("void soc_perf_pin_tick(void)"):src.index("void soc_perf_pin_restore(void)")]
+assert tick.count("read32(") == 1 and "SOCPIN_CTL" in tick and "write32" not in tick   # one read of the one word
 print("soc_perf_pin_contract_test: OK")
 # regression (first lever-soc-pin build): an include above hv_psci.c's assert() calls shifted __LINE__ and changed
 # every flag-off image; the include must sit below the last assert()

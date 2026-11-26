@@ -121,20 +121,22 @@ void soc_perf_pin_apply(void)
            (mv8 % 8) * 125, SOCPIN_TO, pmp);
 }
 
-/* One-shot post-check, no periodic sampling: 60 s after the pin, read the SOC word once (the same address the
- * pin wrote before guest entry, from the same EL2 context) and print it. */
+/* Post-checks, no periodic sampling: at +60 s, +600 s and +1200 s after the pin (the last two fall inside the
+ * GravityMark FULL x3 windows), read the SOC word once each - the same address the pin wrote before guest entry,
+ * already read safely at the proxy in EXP2930 - and print it. */
 void soc_perf_pin_tick(void)
 {
-    static bool done;
-    if (done || !pin_ticks)
+    static const u32 at_s[] = {60, 600, 1200};
+    static unsigned next_check;
+    if (next_check >= sizeof(at_s) / sizeof(at_s[0]) || !pin_ticks)
         return;
     u64 f = mrs(CNTFRQ_EL0) ? mrs(CNTFRQ_EL0) : 24000000;
-    if (mrs(CNTPCT_EL0) - pin_ticks < 60 * f)
+    if (mrs(CNTPCT_EL0) - pin_ticks < at_s[next_check] * f)
         return;
-    done = true;
     u32 v = read32(SOCPIN_CTL);
-    printf("HV: SOCPIN post-check +60s ctl=0x%08x code=%u busy=%u %s\n", v, v & 0xf, v >> 31,
+    printf("HV: SOCPIN post-check +%us ctl=0x%08x code=%u busy=%u %s\n", at_s[next_check], v, v & 0xf, v >> 31,
            (v & 0xf) == SOCPIN_TO ? "held" : "NOT HELD");
+    next_check++;
 }
 
 void soc_perf_pin_restore(void)
