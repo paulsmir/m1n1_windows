@@ -19,3 +19,8 @@ assert re.search(r"usb_hpm_restore_irqs\(0\);\n#ifdef AGX_SOC_PERF_PIN\n    soc_
 assert psci.count("#ifdef AGX_SOC_PERF_PIN\n   soc_perf_pin_restore();\n#endif") == 2
 assert "#ifdef AGX_SOC_PERF_PIN\n    soc_perf_pin_restore();" in cl
 print("soc_perf_pin_contract_test: OK")
+# regression (first lever-soc-pin build): an include above hv_psci.c's assert() calls shifted __LINE__ and changed
+# every flag-off image; the include must sit below the last assert()
+inc = psci.index('#include "soc_perf_pin.h"')
+assert "assert(" not in psci[inc:] and psci.rfind("assert(", 0, inc) >= 0
+print("soc_perf_pin_contract_test (no __LINE__ shift): OK")

@@ -26,9 +26,6 @@
 #include "pcie.h"
 #include "smp.h"
 #include "string.h"
-#ifdef AGX_SOC_PERF_PIN
-#include "soc_perf_pin.h"
-#endif
 #include "pmgr.h"
 #include "usb.h"
 #include "utils.h"
@@ -1595,6 +1592,9 @@ int hv_psci_suspend_cpu(uint64_t power_state, uint64_t cpu_reentry_addr, uint64_
 
 }
 
+#ifdef AGX_SOC_PERF_PIN /* here, below every assert(): no __LINE__ shift in flag-off builds */
+#include "soc_perf_pin.h"
+#endif
 //
 // Description:
 // Reboots the entire system. As simple as it sounds.
