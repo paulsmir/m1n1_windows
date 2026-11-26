@@ -5,13 +5,15 @@
 
 #include "soc_perfstate.h"
 
-static const struct sps_soc sps_t8103 = {
+static const struct sps_soc sps_t8103 __attribute__((unused)) = {
     .name = "t8103", .chip_id = 0x8103, /* m1n1 soc.h T8103 */
     .pmgr_domain_reg = 2, /* ADT /arm-io/pmgr reg[2] = 0x23b000000+0x70000 contains the domain words (EXP2930 perfst_proxy check) */
     .pmgr_scratch_reg = 0, /* ADT /arm-io/pmgr reg[0] = 0x23b700000; scratch at +0x38000 (t8103pmp cfg[0x1b4]) */
     .scratch_offset = 0x38000, /* t8103pmp cfg[0x1b4] (R RE, C1-L0 appendix 1b) */
     .gpu_word = 7, /* t8103pmp cfg[0x1bc] (R RE, appendix 1b) */
     .pmp_adt = "/arm-io/pmp", /* ADT pmp node; ASC CPU_CONTROL +0x44 RUN bit 4 (proxyclient hw/asc.py) */
+    .psauto_adt = "/arm-io/sgx", /* lever PS AUTO: Asahi apple_pmgr_ps_power_on sets AUTO_ENABLE after PS_ACTUAL active (pmgr-pwrstate.c:56-124, GPU line B6-LEVERS); macOS EXP2915 GFX.pstate 0x0f00200f -> 0x1f00200f */
+    .psauto_bit = 28, /* m1n1 pmgr.c PMGR_AUTO_ENABLE BIT(28); macOS 0x1f00200f sets bit 28 */
     .ndom = 3,
     .dom = {
         {.name = "SOC", .off = 0x58000, .ncodes = 3, .codes = {3, 4, 5}, .busy_bit = 31, .code_mask = 0xf, .managed = 1, /* t8103pmp literal 0x23b058000 @0x1029570, record 0x102d260 (R RE) */
@@ -27,6 +29,6 @@ static const struct sps_soc sps_t8103 = {
     .step_timeout_us = 10000, /* ours (the SOC pin's bound; EXP2936 step = 55 us) */
 };
 
-static const struct sps_soc *const sps_socs[] = {&sps_t8103};
+static const struct sps_soc *const sps_socs[] __attribute__((unused)) = {&sps_t8103};
 
 #endif

@@ -250,22 +250,49 @@ static int pmgr_adt_device_set_mode(const char *path, u32 index, u8 target_mode,
     return ret;
 }
 
-#ifdef HV_INSTR_V6
-/* instr-v6: the PS register address of each of a node's own clock-gates devices (no parents,
- * no writes).  Returns the count, or -1. */
+#if defined(HV_INSTR_V6) || defined(HV_LEVER_PS_AUTO)
+#include "pmgr_resolve.h"
+static bool resolve_is_virtual(void *ctx, u16 id, bool *exists)
+{
+    const struct pmgr_device *dev;
+    (void)ctx;
+    *exists = pmgr_find_device(id, &dev) == 0;
+    return *exists && (dev->flags & PMGR_FLAG_VIRTUAL);
+}
+static void resolve_parents(void *ctx, u16 id, u16 parents[2])
+{
+    const struct pmgr_device *dev;
+    (void)ctx;
+    parents[0] = parents[1] = 0;
+    if (pmgr_find_device(id, &dev) == 0)
+        pmgr_adt_get_parents(dev, parents);
+}
+/* The PS register address of each REAL device behind a node's clock-gates (no writes).  A virtual device has no
+ * register of its own (e.g. /arm-io/sgx = GFX-SGX + GFX-BUSY, both virtual; the register is their parent GFX's),
+ * so virtual entries resolve to their parents (pmgr_resolve.c).  The first version used the virtual entries'
+ * own fields and read an unrelated word (0x23d280058 on J313) instead of GFX's PS register.  Returns the count,
+ * or -1. */
 int pmgr_adt_psregs(const char *path, u64 *addrs, int max)
 {
     const u32 *devices;
     u32 n_devices;
+    u16 ids[16], real[16];
+    u8 die = 0;
     int n = 0;
 
     if (pmgr_adt_find_devices(path, &devices, &n_devices) < 0)
         return -1;
-    for (u32 i = 0; i < n_devices && n < max; ++i) {
+    for (u32 i = 0; i < n_devices && i < 16; ++i) {
+        ids[i] = FIELD_GET(PMGR_DEVICE_ID, devices[i]);
+        die = FIELD_GET(PMGR_DIE_ID, devices[i]);
+    }
+    int m = pmgr_resolve_real(ids, n_devices < 16 ? (int)n_devices : 16, resolve_is_virtual, resolve_parents, NULL,
+                              real, 16);
+    if (m < 0)
+        return -1;
+    for (int i = 0; i < m && n < max; ++i) {
         const struct pmgr_device *dev;
-        u16 id = FIELD_GET(PMGR_DEVICE_ID, devices[i]);
-        u8 die = FIELD_GET(PMGR_DIE_ID, devices[i]);
-        if (pmgr_find_device(id, &dev) < 0)
+        if (pmgr_find_device(real[i], &dev) < 0)
             return -1;
         uintptr_t addr = pmgr_device_get_addr(die, dev);
         if (!addr)

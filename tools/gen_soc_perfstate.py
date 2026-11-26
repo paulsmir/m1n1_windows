@@ -19,11 +19,13 @@ out = ["/* SPDX-License-Identifier: MIT */",
        '#include "soc_perfstate.h"', ""]
 names = []
 for soc, s in socs.items():
-    out.append(f"static const struct sps_soc sps_{soc} = {{")
+    out.append(f"static const struct sps_soc sps_{soc} __attribute__((unused)) = {{")
     out.append(f'    .name = "{soc}", .chip_id = {s["soc"]["chip_id"][0]}, /* {s["soc"]["chip_id"][1]} */')
     for k in ("pmgr_domain_reg", "pmgr_scratch_reg", "scratch_offset", "gpu_word"):
         out.append(f'    .{k} = {s["soc"][k][0]}, /* {s["soc"][k][1]} */')
     out.append(f'    .pmp_adt = "{s["soc"]["pmp_adt"][0]}", /* {s["soc"]["pmp_adt"][1]} */')
+    out.append(f'    .psauto_adt = "{s["soc"]["psauto_adt"][0]}", /* {s["soc"]["psauto_adt"][1]} */')
+    out.append(f'    .psauto_bit = {s["soc"]["psauto_bit"][0]}, /* {s["soc"]["psauto_bit"][1]} */')
     out.append(f'    .ndom = {len(s["dom"])},')
     out.append("    .dom = {")
     for name, kv, src in s["dom"]:
@@ -38,7 +40,7 @@ for soc, s in socs.items():
         out.append(f'    .{k} = {s["pol"][k][0]}, /* {s["pol"][k][1]} */')
     out.append("};")
     names.append(f"&sps_{soc}")
-out += ["", f"static const struct sps_soc *const sps_socs[] = {{{', '.join(names)}}};", "", "#endif", ""]
+out += ["", f"static const struct sps_soc *const sps_socs[] __attribute__((unused)) = {{{', '.join(names)}}};", "", "#endif", ""]
 text = "\n".join(out)
 dst = ROOT / "src/soc_perfstate_table.generated.h"
 if len(sys.argv) > 1 and sys.argv[1] == "--check":
