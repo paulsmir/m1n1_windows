@@ -113,10 +113,28 @@ void soc_perf_pin_apply(void)
         return;
     }
     pinned = true;
+    pin_ticks = mrs(CNTPCT_EL0);
     u32 mv8 = soc_mv_x8(SOCPIN_TO);
     printf("HV: SOCPIN before=0x%08x after=0x%08x busy_ms=%lu.%03lu v=%u.%03umV (code %u table) pmp_cpu_control=0x%x\n",
            before, after, (unsigned long)(busy_us / 1000), (unsigned long)(busy_us % 1000), mv8 / 8,
            (mv8 % 8) * 125, SOCPIN_TO, pmp);
+}
+
+/* One-shot post-check, no periodic sampling: 60 s after the pin, read the SOC word once (the same address the
+ * pin wrote before guest entry, from the same EL2 context) and print it. */
+static u64 pin_ticks;
+void soc_perf_pin_tick(void)
+{
+    static bool done;
+    if (done || !pin_ticks)
+        return;
+    u64 f = mrs(CNTFRQ_EL0) ? mrs(CNTFRQ_EL0) : 24000000;
+    if (mrs(CNTPCT_EL0) - pin_ticks < 60 * f)
+        return;
+    done = true;
+    u32 v = read32(SOCPIN_CTL);
+    printf("HV: SOCPIN post-check +60s ctl=0x%08x code=%u busy=%u %s\n", v, v & 0xf, v >> 31,
+           (v & 0xf) == SOCPIN_TO ? "held" : "NOT HELD");
 }
 
 void soc_perf_pin_restore(void)

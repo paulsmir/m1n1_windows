@@ -1450,6 +1450,9 @@ void hv_tick(struct exc_info *ctx)
 #endif
     HV_IRQ_PACE_TICK();
     HV_V6_TICK();
+#ifdef AGX_SOC_PERF_PIN
+    soc_perf_pin_tick();
+#endif
     hv_exit_census_report();
     mcc_dsid_report();
 #ifdef HV_INSTR_V7

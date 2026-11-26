@@ -45,6 +45,7 @@ const char *socpin_decision_name(enum socpin_decision d);
 #ifndef SOC_PERF_PIN_HOST_TEST
 void soc_perf_pin_apply(void);    /* before guest entry */
 void soc_perf_pin_restore(void);  /* on teardown: chainload, PSCI reset / power-off */
+void soc_perf_pin_tick(void);     /* hv_tick: one post-check read 60 s after the pin, printed once */
 #endif
 
 #endif
