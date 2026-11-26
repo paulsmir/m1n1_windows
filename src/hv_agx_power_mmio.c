@@ -1426,12 +1426,74 @@ static bool v6_ps_active(void)
     return v6_nps > 0;
 }
 
+#ifdef HV_INSTR_V8
+/*
+ * instr-v8 (read-only): HV: PERFST.  The SOC / DCS / DISP performance-state control words PMP steps under macOS
+ * (GPU line C1-L0-PMPFW: SOC 0x23b058000 codes 3/4/5, DCS 0x23b05c000 4/5/6, DISP 0x23b060000 2/3/4; [3:0] =
+ * code, bit 31 = busy), inside ADT pmgr reg[2] = 0x23b000000 + 0x70000.  Sampled with PMGRScratch at 10 Hz in
+ * one exc_guard SKIP|SILENT window (backstop; PMGR is always on); a change log per 10 s with the samples taken
+ * while word 7 == 6 (GPU top pstate) vs any other value.  A fault stops PERFST for the boot.  Never writes.
+ */
+#ifndef HV_INSTR_V6
+#error "HV_INSTR_V8 builds on HV_INSTR_V6"
+#endif
+static const u64 v8_addr[3] = {0x23b058000, 0x23b05c000, 0x23b060000};
+static struct v6_scr_log v8_log;
+static bool v8_off;
+static void v8_sample(u64 now, u32 w7)
+{
+    u32 v[V6_SCR_WORDS] = {0};
+    if (v8_off)
+        return;
+    u64 daif = mrs(DAIF);
+    exc_count = 0;
+    exc_guard = GUARD_SKIP | GUARD_SILENT;
+    sysop("msr daifclr, 4");
+    sysop("isb");
+    for (int i = 0; i < 3; i++)
+        v[i] = read32(v8_addr[i]);
+    sysop("dsb sy");
+    sysop("isb");
+    int faults = exc_count;
+    exc_guard = GUARD_OFF;
+    msr(DAIF, daif);
+    sysop("isb");
+    if (faults) {
+        v8_off = true;
+        printf("HV: PERFST FAULT faults=%d -> PERFST off for this boot\n", faults);
+        return;
+    }
+    v6_scr_add(&v8_log, v, v6_ms(now), w7 == 6);
+}
+static void v8_report(void)
+{
+    static const char *const nm[3] = {"soc", "dcs", "disp"};
+    char line[512];
+    printf("HV: PERFST samples=%u (10 s; per word: value[code,busy] n_w7=6/n_other first-last ms)\n", v8_log.samples);
+    for (int d = 0; d < 3; d++) {
+        int used = snprintf(line, sizeof(line), "HV: PERFST %s %#lx", nm[d], (unsigned long)v8_addr[d]);
+        for (u32 i = 0; i < v8_log.n[d] && used < (int)sizeof(line); i++) {
+            const struct v6_scr_ent *e = &v8_log.e[d][i];
+            used += snprintf(line + used, sizeof(line) - used, " 0x%x[%u,%u]:%u/%u@%lu-%lu", e->v, e->v & 0xf,
+                             e->v >> 31, e->n_on, e->n_off, (unsigned long)e->first_ms, (unsigned long)e->last_ms);
+        }
+        if (v8_log.ov[d] && used < (int)sizeof(line))
+            snprintf(line + used, sizeof(line) - used, " ov=%u", v8_log.ov[d]);
+        printf("%s\n", line);
+    }
+    v6_scr_reset(&v8_log);
+}
+#endif
+
 static void v6_scr_sample(u64 now)
 {
     u32 w[V6_SCR_WORDS];
     for (int i = 0; i < V6_SCR_WORDS; i++)
         w[i] = read32(V6_SCR_BASE + 4 * i);
     v6_scr_add(&v6_log, w, v6_ms(now), broker.state == HV_AGX_POWER_ON);
+#ifdef HV_INSTR_V8
+    v8_sample(now, w[7]);
+#endif
 }
 
 static void v6_scr_report(void)
@@ -1559,8 +1621,12 @@ void hv_v6_tick(void)
     }
     HV_EL2T_SPAN(HV_EL2T_SP_SGXRD, v6_sgx_step(now));
     if (now >= v6_report_at) {
-        if (v6_report_at)
+        if (v6_report_at) {
             v6_scr_report();
+#ifdef HV_INSTR_V8
+            v8_report();
+#endif
+        }
         v6_report_at = now + 10 * v6_freq;
     }
 }
