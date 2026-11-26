@@ -77,11 +77,35 @@ enum sps_action sps_sm_tick(struct sps_dom_sm *sm, const struct sps_domain *d, u
                             u32 min_step_us, u32 timeout_us, u32 *word);
 u32 sps_word(const struct sps_domain *d, u32 ctl, u32 state);
 
+/*
+ * HV_SOC_DRAM_VOTE (default off, requires HV_SOC_PERFSTATE): a GPU vote for the DRAMCFG FAST pair, beside the CPU
+ * vote hv_cppc already casts (P cluster at or above mcx-fast-pcpu-frequency).  The GPU is "active" when the GPU
+ * firmware's level (the word this service already follows, gated by the broker's GFX state) reaches the first level
+ * at which the PMP vote table raises the per-SoC vote domain; the vote drops after down_dwell_ms below it.
+ * DRAMCFG fast = CPU vote OR GPU vote.  Our substitute: macOS couples DRAMCFG to CLPC only (A13 DRAM-VOTE note).
+ */
+struct sps_dram {
+    u32 chip_id;
+    const char *domain;          /* name of the sps_domain whose GPU vote onset defines "GPU active" */
+};
+/* the table domain named by v, NULL if absent or if the GPU never votes it */
+const struct sps_domain *sps_dram_domain(const struct sps_soc *s, const struct sps_dram *v);
+/* first GPU level whose vote leaves state 0; SPS_MAX_LEVELS if none */
+u32 sps_dram_onset(const struct sps_domain *d);
+/* level >= onset (levels beyond the table count as high); never true without an onset */
+bool sps_dram_gpu_want(u32 level, u32 onset);
+/* the DRAMCFG arbiter: fast if either source votes fast */
+u32 sps_dram_fast(u32 cpu_vote, u32 gpu_vote);
+
 #ifndef SOC_PERFSTATE_HOST_TEST
 void soc_perfstate_init(void);      /* before guest entry: find the table, record boot states, refuse if PMP runs */
 void soc_perfstate_tick(void);      /* hv_tick (CPU0, bhl held) */
 void soc_perfstate_restore(void);   /* teardown: step every managed domain back to its boot state */
 bool hv_agx_power_gfx_on(void);     /* hv_agx_power_mmio.c: broker state == ON (the staleness input) */
+#ifdef HV_SOC_DRAM_VOTE
+int hv_cppc_dram_gpu_vote(bool on); /* hv_cppc.c: set the GPU vote; returns the DRAMCFG state applied, -1 if no CPPC/DRAMCFG */
+int hv_cppc_dram_state(void);       /* hv_cppc.c: DRAMCFG state applied (1 fast, 0 boot), -1 unknown or no DRAMCFG */
+#endif
 #endif
 
 #endif

@@ -152,6 +152,42 @@ static void test_pmp(void)
     assert(!sps_pmp_running(0x0) && !sps_pmp_running(0x2a) && sps_pmp_running(0x10) && sps_pmp_running(0x11));
 }
 
+/* HV_SOC_DRAM_VOTE: the GPU's DRAMCFG vote rises at the first level where the table's vote domain leaves state 0 */
+static void test_dram_vote(void)
+{
+    const struct sps_domain *soc = dom("SOC"), *dcs = dom("DCS"), *disp = dom("DISP");
+    assert(sps_dram_onset(dcs) == 4 && sps_dram_onset(soc) == 5 && sps_dram_onset(disp) == SPS_MAX_LEVELS);
+    /* the per-SoC row names the domain; it must resolve in the same SoC's domain list */
+    assert(sizeof(sps_drams) / sizeof(sps_drams[0]) == sizeof(sps_socs) / sizeof(sps_socs[0]));
+    const struct sps_domain *vd = sps_dram_domain(&sps_t8103, &sps_dram_t8103);
+    assert(vd == dcs);
+    struct sps_dram bad = sps_dram_t8103;
+    bad.domain = "NOPE";
+    assert(!sps_dram_domain(&sps_t8103, &bad));
+    bad.domain = "DISP";                              /* a domain the GPU never votes cannot carry the vote */
+    assert(!sps_dram_domain(&sps_t8103, &bad));
+    /* want: level >= onset, never with no onset; levels beyond the table count as high */
+    u32 on = sps_dram_onset(dcs);
+    assert(!sps_dram_gpu_want(0, on) && !sps_dram_gpu_want(3, on) && sps_dram_gpu_want(4, on) && sps_dram_gpu_want(6, on));
+    assert(sps_dram_gpu_want(9, on) && !sps_dram_gpu_want(6, SPS_MAX_LEVELS));
+    /* stale level with GFX off never holds the vote */
+    assert(!sps_dram_gpu_want(sps_level_effective(6, false), on));
+    /* hysteresis: up at once, down after the 50 ms dwell, a short dip keeps the vote */
+    struct sps_hyst h = {0, 0, false};
+    assert(sps_hyst_update(&h, sps_dram_gpu_want(5, on), 1000, 50) == 1);
+    assert(sps_hyst_update(&h, sps_dram_gpu_want(0, on), 1010, 50) == 1);
+    assert(sps_hyst_update(&h, sps_dram_gpu_want(5, on), 1030, 50) == 1);
+    assert(sps_hyst_update(&h, sps_dram_gpu_want(0, on), 1040, 50) == 1);
+    assert(sps_hyst_update(&h, sps_dram_gpu_want(0, on), 1089, 50) == 1);
+    assert(sps_hyst_update(&h, sps_dram_gpu_want(0, on), 1090, 50) == 0);
+}
+
+/* the arbiter: DRAMCFG fast = CPU vote OR GPU vote */
+static void test_dram_arbiter(void)
+{
+    assert(sps_dram_fast(0, 0) == 0 && sps_dram_fast(1, 0) == 1 && sps_dram_fast(0, 1) == 1 && sps_dram_fast(1, 1) == 1);
+}
+
 int main(void)
 {
     test_table();
@@ -160,6 +196,8 @@ int main(void)
     test_sm();
     test_staleness();
     test_pmp();
+    test_dram_vote();
+    test_dram_arbiter();
     puts("soc_perfstate_test: OK");
     return 0;
 }

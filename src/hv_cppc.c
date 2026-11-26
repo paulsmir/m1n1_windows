@@ -82,6 +82,21 @@ static u64 report_at, report_last;
 static u32 writes[2], transitions[2], reads;
 static u32 want_min[2] = {~0u, ~0u}, want_max[2];
 static DECLARE_SPINLOCK(cppc_lock);
+#ifdef HV_SOC_DRAM_VOTE
+#if !defined(HV_SOC_PERFSTATE)
+#error "HV_SOC_DRAM_VOTE is cast by the SoC perf-state service: build it with HV_SOC_PERFSTATE"
+#endif
+#include "soc_perfstate.h"
+/* DRAMCFG arbiter: the CPU vote (P cluster >= mcx-fast-pcpu-frequency) OR the GPU vote (soc_perfstate) */
+static u32 dram_cpu_vote, dram_gpu_vote;
+
+static void dram_apply(void)
+{
+    int fast = sps_dram_fast(dram_cpu_vote, dram_gpu_vote);
+    if (fast != dram_fast && mcc_dramcfg_set_fast(fast) == 0)
+        dram_fast = fast;
+}
+#endif
 
 static inline struct cppc_cluster *cpu_cluster(int cpu)
 {
@@ -133,9 +148,14 @@ static void cluster_update(int index)
     }
 
     if (index == 1 && dram_fast_mhz) {
+#ifdef HV_SOC_DRAM_VOTE
+        dram_cpu_vote = c->mhz[c->pstate] >= dram_fast_mhz;
+        dram_apply();
+#else
         int fast = c->mhz[c->pstate] >= dram_fast_mhz;
         if (fast != dram_fast && mcc_dramcfg_set_fast(fast) == 0)
             dram_fast = fast;
+#endif
     }
 }
 
@@ -291,3 +311,22 @@ bool hv_cppc_map(void)
 #endif
     return true;
 }
+
+#ifdef HV_SOC_DRAM_VOTE
+int hv_cppc_dram_gpu_vote(bool on)
+{
+    if (!cppc_mapped || !dram_fast_mhz)
+        return -1;
+    spin_lock(&cppc_lock);
+    dram_gpu_vote = on;
+    dram_apply();
+    int applied = dram_fast;
+    spin_unlock(&cppc_lock);
+    return applied;
+}
+
+int hv_cppc_dram_state(void)
+{
+    return cppc_mapped && dram_fast_mhz ? dram_fast : -1;
+}
+#endif

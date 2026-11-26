@@ -41,4 +41,25 @@ assert code.count("pmp_took_over()") >= 2
 assert re.search(r"if \(\(a == SPS_WRITE \|\| a == SPS_RESTORE\) && pmp_took_over\(\)\)", code)
 # log budget: one summary line per 60 s at most
 assert "SPS_REPORT_US       60000000ULL" in src and "SPS_REPORT_US)" in code
+# HV_SOC_DRAM_VOTE: flag-gated, one DRAMCFG writer (the hv_cppc arbiter), released on every stop path, decided only
+# from the effective (GFX-gated) level, rows compiled only into the flag, flag-off CPPC path unchanged
+cp = (ROOT / "src/hv_cppc.c").read_text(); gen = (ROOT / "src/soc_perfstate_table.generated.h").read_text()
+assert "ifeq ($(HV_SOC_DRAM_VOTE),1)\nCFG += HV_SOC_DRAM_VOTE\nCFLAGS += -DHV_SOC_DRAM_VOTE=1\nendif" in mk
+assert "mcc_dramcfg" not in code, "soc_perfstate must not write DRAMCFG itself"
+cpc = re.sub(r"/\*.*?\*/", "", cp, flags=re.S)
+ap = cpc[cpc.index("static void dram_apply(void)"):]; ap = ap[:ap.index("\n}\n")]
+assert "mcc_dramcfg_set_fast(fast)" in ap and "sps_dram_fast(dram_cpu_vote, dram_gpu_vote)" in ap
+assert cpc.count("mcc_dramcfg_set_fast(") == 2, "writers: the arbiter and the flag-off CPU-only branch"
+assert '#error "HV_SOC_DRAM_VOTE is cast by the SoC perf-state service' in cp
+# flag-off: the original CPU-only DRAMCFG statement stays in the #else branch
+assert re.search(r"#else\n        int fast = c->mhz\[c->pstate\] >= dram_fast_mhz;\n        if \(fast != dram_fast && "
+                 r"mcc_dramcfg_set_fast\(fast\) == 0\)\n            dram_fast = fast;\n#endif", cp)
+assert re.search(r"sps_dram_gpu_want\(level, dram_onset\)", code)
+assert code.index("u32 level = sps_level_effective(raw, gfx_on);") < code.index("sps_dram_gpu_want(level, dram_onset)")
+for fn in ("void soc_perfstate_restore(void)", "static bool pmp_took_over(void)"):
+    i = code.index(fn); body = code[i:code.index("\n}\n", i)]
+    assert "DRAM_RELEASE();" in body, f"{fn} must release the GPU DRAM vote"
+assert "#if defined(HV_SOC_DRAM_VOTE) || defined(SOC_PERFSTATE_HOST_TEST)\nstatic const struct sps_dram" in gen
+assert "HV: SOCPS DRAMVOTE v1 armed" in src and "DRAMVOTE gpu=%lums fast=%lums" in src
+print("soc_perfstate_contract_test: DRAM vote OK")
 print("soc_perfstate_contract_test: OK")

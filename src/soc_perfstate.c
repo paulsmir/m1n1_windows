@@ -112,6 +112,43 @@ enum sps_action sps_sm_tick(struct sps_dom_sm *sm, const struct sps_domain *d, u
     return SPS_WRITE;
 }
 
+#if defined(HV_SOC_DRAM_VOTE) || defined(SOC_PERFSTATE_HOST_TEST)
+static bool sps_streq(const char *a, const char *b)
+{
+    while (*a && *a == *b)
+        a++, b++;
+    return *a == *b;
+}
+
+u32 sps_dram_onset(const struct sps_domain *d)
+{
+    for (u32 l = 0; l < SPS_MAX_LEVELS; l++)
+        if (d->gpu_vote[l])
+            return l;
+    return SPS_MAX_LEVELS;
+}
+
+const struct sps_domain *sps_dram_domain(const struct sps_soc *s, const struct sps_dram *v)
+{
+    if (!s || !v || !v->domain || v->chip_id != s->chip_id)
+        return 0;
+    for (u32 i = 0; i < s->ndom; i++)
+        if (sps_streq(s->dom[i].name, v->domain))
+            return sps_dram_onset(&s->dom[i]) < SPS_MAX_LEVELS ? &s->dom[i] : 0;
+    return 0;
+}
+
+bool sps_dram_gpu_want(u32 level, u32 onset)
+{
+    return onset < SPS_MAX_LEVELS && level >= onset;
+}
+
+u32 sps_dram_fast(u32 cpu_vote, u32 gpu_vote)
+{
+    return cpu_vote || gpu_vote;
+}
+#endif
+
 #ifndef SOC_PERFSTATE_HOST_TEST
 #include "adt.h"
 #include "soc.h"
@@ -134,6 +171,49 @@ static u32 boot_state[SPS_MAX_DOM];
 static struct sps_hyst hyst[SPS_MAX_DOM];
 static struct sps_dom_sm sm[SPS_MAX_DOM];
 static u64 time_at_us[SPS_MAX_DOM][SPS_MAX_CODES];
+#ifdef HV_SOC_DRAM_VOTE
+/* the GPU's DRAMCFG vote (A13 DRAM-VOTE note): onset from the table's vote domain, same dwell as the domains */
+static u32 dram_onset = SPS_MAX_LEVELS, dram_vote, dram_raises, dram_nocppc;
+static struct sps_hyst dram_hyst;
+static u64 dram_vote_us, dram_fast_us;
+static int dram_applied = -1;
+
+static void dram_set(u32 on)
+{
+    dram_vote = on;
+    dram_applied = hv_cppc_dram_gpu_vote(on);
+    if (dram_applied < 0)
+        dram_nocppc++;
+    if (on)
+        dram_raises++;
+}
+
+static void dram_init(void)
+{
+    const struct sps_domain *vd = 0;
+    for (unsigned i = 0; i < sizeof(sps_drams) / sizeof(sps_drams[0]); i++)
+        if (sps_drams[i]->chip_id == S->chip_id)
+            vd = sps_dram_domain(S, sps_drams[i]);
+    dram_hyst = (struct sps_hyst){0};
+    dram_vote = 0;
+    if (!vd) {
+        dram_onset = SPS_MAX_LEVELS;
+        printf("HV: SOCPS DRAMVOTE off (%s): no vote-domain row with a GPU vote\n", S->name);
+        return;
+    }
+    dram_onset = sps_dram_onset(vd);
+    dram_applied = hv_cppc_dram_gpu_vote(false);
+    printf("HV: SOCPS DRAMVOTE v1 armed soc=%s domain=%s onset_level=%u dwell_ms=%u rule=fast=cpu|gpu cppc=%s\n",
+           S->name, vd->name, dram_onset, S->down_dwell_ms, dram_applied < 0 ? "absent" : "ok");
+}
+#define DRAM_RELEASE()                                                                                                 \
+    do {                                                                                                               \
+        if (dram_vote)                                                                                                 \
+            dram_set(0);                                                                                               \
+    } while (0)
+#else
+#define DRAM_RELEASE() ((void)0)
+#endif
 
 static u64 now_us(void)
 {
@@ -190,6 +270,9 @@ void soc_perfstate_init(void)
     }
     boot_recorded = true;
     active = true;
+#ifdef HV_SOC_DRAM_VOTE
+    dram_init();
+#endif
     last_sample_us = report_at_us = pmp_check_us = now_us();
 }
 
@@ -199,6 +282,13 @@ static void report(u64 now)
     int used = snprintf(line, sizeof(line), "HV: SOCPS 60s gfx_on=%lums stale=%lums",
                         (unsigned long)(gfx_on_us / 1000), (unsigned long)(stale_us / 1000));
     gfx_on_us = stale_us = 0;
+#ifdef HV_SOC_DRAM_VOTE
+    used += snprintf(line + used, sizeof(line) - used, " DRAMVOTE gpu=%lums fast=%lums raises=%u nocppc=%u",
+                     (unsigned long)(dram_vote_us / 1000), (unsigned long)(dram_fast_us / 1000), dram_raises,
+                     dram_nocppc);
+    dram_vote_us = dram_fast_us = 0;
+    dram_raises = 0;
+#endif
     for (u32 i = 0; i < S->ndom; i++) {
         const struct sps_domain *d = &S->dom[i];
         if (!d->managed)
@@ -223,6 +313,7 @@ static bool pmp_took_over(void)
     if (!sps_pmp_running(v))
         return false;
     active = false;
+    DRAM_RELEASE();
     printf("HV: SOCPS off: PMP started (CPU_CONTROL=0x%x), domains handed over without a write\n", v);
     return true;
 }
@@ -248,6 +339,15 @@ void soc_perfstate_tick(void)
         gfx_on_us += dt;
     else if (raw)
         stale_us += dt;
+#ifdef HV_SOC_DRAM_VOTE
+    if (dram_vote)
+        dram_vote_us += dt;
+    if (hv_cppc_dram_state() > 0)   /* applied DRAMCFG, whichever source holds it */
+        dram_fast_us += dt;
+    u32 dv = sps_hyst_update(&dram_hyst, sps_dram_gpu_want(level, dram_onset), now / 1000, S->down_dwell_ms);
+    if (dv != dram_vote)
+        dram_set(dv);
+#endif
     for (u32 i = 0; i < S->ndom; i++) {
         if (!managed[i])
             continue;
@@ -283,6 +383,7 @@ void soc_perfstate_restore(void)
     if (!active)
         return;
     active = false;
+    DRAM_RELEASE();
     for (u32 i = 0; i < S->ndom; i++) {
         if (!managed[i])
             continue;

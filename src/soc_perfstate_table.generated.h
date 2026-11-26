@@ -32,4 +32,9 @@ static const struct sps_soc sps_t8103 __attribute__((unused)) = {
 
 static const struct sps_soc *const sps_socs[] __attribute__((unused)) = {&sps_t8103};
 
+#if defined(HV_SOC_DRAM_VOTE) || defined(SOC_PERFSTATE_HOST_TEST)
+static const struct sps_dram sps_dram_t8103 __attribute__((unused)) = {.chip_id = 0x8103, .domain = "DCS"}; /* ours (HV_SOC_DRAM_VOTE): GPU active = level >= onset of the PMP GPU.DCS vote (t8103pmp vote table 0x102ea7c, level 4); macOS writes DRAMCFG from CLPC only (C1b SOCTUNER cmd 5; EXP2915/EXP2965 PC 0xfffffe0014c484ac), so this row is our substitute, not Apple's rule */
+static const struct sps_dram *const sps_drams[] __attribute__((unused)) = {&sps_dram_t8103};
+#endif
+
 #endif
