@@ -27,6 +27,8 @@ for flag in ("HV_PMGR_PS_UNUSED", "HV_LEVER_PS_AUTO_ALL"):
     blk = f"ifeq ($({flag}),1)\nCFG += {flag}\nCFLAGS += -D{flag}=1\n"
     assert blk in mk and mk.index(blk) < mk.index("HV_EL2_LEVER_OBJECTS := $(sort $(HV_EL2_LEVER_OBJECTS))"), flag
 assert "CFLAGS += -DHV_PSU_MASK=$(HV_PSU_MASK)" in mk
+# build_cfg.h gets "#define <CFG word>": a CFG word with "=" defines a bogus macro (EXP-less fix, b5ebde4f build)
+assert not re.search(r"^CFG \+= \S*=", mk, re.M), "CFG word contains ="
 # hooks: apply before guest entry after SOCPS init; restore on hv exit, both PSCI paths, chainload
 i_sps = hv.index("soc_perfstate_init();   /* A1")
 assert hv.index("pmgr_ps_unused_apply();") > i_sps and hv.index("pmgr_ps_auto_all_apply();") > i_sps
