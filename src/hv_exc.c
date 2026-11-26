@@ -1981,7 +1981,7 @@ static inline void hv_exit_key(u32 key)
 
 void hv_exit_census_report(void)
 {
-    u64 now = mrs(CNTPCT_EL0);
+    u64 now = mrs(CNTPCT_EL0); HV_IDLE_TICK(now);
     u64 f = mrs(CNTFRQ_EL0) ? mrs(CNTFRQ_EL0) : 24000000;
     char line[480];
     int used;
@@ -1999,7 +1999,7 @@ void hv_exit_census_report(void)
                     hv_exit_report_last ? ticks_to_msecs(now - hv_exit_report_last) : 0UL);
     for (int c = 0; c < XC_COUNT && used < (int)sizeof(line); c++)
         used += snprintf(line + used, sizeof(line) - used, " %s=%u", xc_names[c], total[c]);
-    HV_EL2T_APPEND(line, used); printf("%s\n", line);
+    HV_EL2T_APPEND(line, used); printf("%s\n", line); HV_IDLE_REPORT();
     HV_IRQ_STAT_REPORT(hv_exit_report_last ? ticks_to_msecs(now - hv_exit_report_last) : 0);
     hv_exit_report_last = now;
 
@@ -2075,7 +2075,7 @@ HV_EXC_BODY(hv_exc_sync)(struct exc_info *ctx)
             switch (hv_wfx_trap_action(FIELD_GET(ESR_ISS, ctx->esr),
                                        !!(mrs(HCR_EL2) & HCR_VI))) {
                 case HV_WFX_WAIT_WFI:
-                    HV_EL2T_WFI();
+                    HV_IDLE_WFI(ctx);
                     break;
                 case HV_WFX_RESUME_GUEST:
                     break;

@@ -1,0 +1,16 @@
+# CPU idle (A13): per-SoC description, one source per row.  Generated into src/cpu_idle_table.generated.h by
+# tools/gen_cpu_idle.py; never hand-edit the header.
+# HV_IDLE_STATS (read-only): per-CPU guest-idle counters, plus samples of the cluster and core PS registers named here.
+# HV_DEEP_WFI: in the guest-WFI trap, WFI_MODE "deep" instead of "up" on a CPU whose cluster row says deep=1, when the
+#   next armed timer is at least the selected residency bound away.  Cluster membership comes from the ADT at run time
+#   (/cpus/cpuN cpu-id and cluster-id); the rows below key on cluster-id.
+# kind	soc	key	value	source
+soc	t8103	chip_id	0x8103	m1n1 soc.h T8103
+soc	t8103	cpus_adt	/cpus	J313 ADT /cpus/cpu0-7: cpu-id, cluster-id, cluster-type (adt-BOOT.txt EXP2918 :565-764)
+cluster	t8103	0	type=E ps_cluster=ECPM ps_cores=ECPU0,ECPU1,ECPU2,ECPU3 deep=0	ADT cpu0-3 cluster-id 0 cluster-type E; PS names census EXP2949; deep=0: CPU0 hosts the 5 kHz HV tick so the cluster cannot power down, and the x18 loss (hv.c:193-201) was seen on an Icestorm core
+cluster	t8103	1	type=P ps_cluster=PCPM ps_cores=PCPU0,PCPU1,PCPU2,PCPU3 deep=1	ADT cpu4-7 cluster-id 1 cluster-type P; PS names census EXP2949
+residency	t8103	asahi	10000	AsahiLinux/linux asahi drivers/cpuidle/cpuidle-apple.c:115 target_residency of "CPU PD"
+residency	t8103	xnu	0	apple-oss-distributions/xnu osfmk/arm64/cpu.c:594-595 cpu_idle takes arm64_retention_wfi on every idle
+policy	t8103	exit_latency_us	10	AsahiLinux/linux asahi drivers/cpuidle/cpuidle-apple.c:113 exit_latency of "CPU PD"
+policy	t8103	wfi_mode_deep	3	cpuidle-apple.c:33-35 (orr 3<<24 into s3_5_c15_c5_0); m1n1 utils.c:259 deep_wfi
+policy	t8103	wfi_mode_up	2	cpuidle-apple.c:44-46 (clear bit 24 after wake); m1n1 hv.c:202 hv_configure_guest_wfi

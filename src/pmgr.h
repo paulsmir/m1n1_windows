@@ -41,7 +41,7 @@ int pmgr_adt_psregs(const char *path, u64 *addrs, int max);
 u32 pmgr_ps_actual(u32 reg);
 #endif
 
-#if defined(HV_PMGR_PS_UNUSED) || defined(HV_LEVER_PS_AUTO_ALL)
+#if defined(HV_PMGR_PS_UNUSED) || defined(HV_LEVER_PS_AUTO_ALL) || defined(HV_IDLE_STATS)
 int pmgr_ps_by_name(const char *name, u64 *addr);
 int pmgr_ps_count(void);
 bool pmgr_ps_at(int i, u64 *addr, char name[17]);

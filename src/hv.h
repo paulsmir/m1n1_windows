@@ -361,4 +361,17 @@ void hv_a2_after_step(int state_before);
 #define HV_A2_STEP(state_expr, stmt) stmt
 #endif
 
+/* CPU idle (A13, hv_idle.h): HV_IDLE_STATS read-only counters, HV_DEEP_WFI power-losing guest idle.  Flag off: every
+ * hook is the original statement, so the object code is unchanged. */
+#if defined(HV_IDLE_STATS) || defined(HV_DEEP_WFI)
+#include "hv_idle.h"
+#define HV_IDLE_WFI(ctx)    hv_idle_wfi(ctx)
+#define HV_IDLE_TICK(now)   hv_idle_tick(now)
+#define HV_IDLE_REPORT()    hv_idle_report()
+#else
+#define HV_IDLE_WFI(ctx)    HV_EL2T_WFI()
+#define HV_IDLE_TICK(now)   ((void)0)
+#define HV_IDLE_REPORT()    ((void)0)
+#endif
+
 #endif

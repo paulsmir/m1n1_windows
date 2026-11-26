@@ -572,7 +572,7 @@ void pmgr_census_print(const char *tag)
 }
 #endif
 
-#if defined(HV_PMGR_PS_UNUSED) || defined(HV_LEVER_PS_AUTO_ALL)
+#if defined(HV_PMGR_PS_UNUSED) || defined(HV_LEVER_PS_AUTO_ALL) || defined(HV_IDLE_STATS)
 /* PMGR power-state levers (pmgr_ps_unused.c): name-based access to the real devices of die 0.  Here, at file end,
  * so flag-off builds keep every line. */
 static void pmgr_name17(const struct pmgr_device *dev, char out[17])

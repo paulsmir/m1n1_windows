@@ -116,6 +116,8 @@ pmgr_resolve_test
 ps_auto_contract_test
 pmgr_ps_unused_test
 pmgr_ps_unused_contract_test
+hv_idle_test
+hv_idle_contract_test
 hv_vgic_redist_test
 hv_xhci_handoff_test
 hv_usb_typec_test
@@ -182,6 +184,11 @@ for name in "$@"; do
     if [ "$name" = soc_perfstate_contract_test ]; then
         echo "  PYTEST  $name"
         python3 tests/soc_perfstate_contract_test.py
+        continue
+    fi
+    if [ "$name" = hv_idle_contract_test ]; then
+        echo "  PYTEST  $name"
+        python3 tests/hv_idle_contract_test.py
         continue
     fi
     if [ "$name" = pmgr_ps_unused_contract_test ]; then
@@ -582,6 +589,10 @@ for name in "$@"; do
         pmgr_resolve_test)
             definitions="-DPMGR_RESOLVE_HOST_TEST"
             sources="$sources src/pmgr_resolve.c"
+            ;;
+        hv_idle_test)
+            definitions="-DHV_IDLE_HOST_TEST"
+            sources="$sources src/hv_idle.c"
             ;;
         pmgr_ps_unused_test)
             definitions="-DPMGR_PS_UNUSED_HOST_TEST"
