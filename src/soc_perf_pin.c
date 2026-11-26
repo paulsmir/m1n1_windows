@@ -49,6 +49,7 @@ const char *socpin_decision_name(enum socpin_decision d)
 #include "utils.h"
 
 static bool pinned;               /* this m1n1 instance stepped SOC 4 -> 5 */
+static u64 pin_ticks;             /* CNTPCT at the pin, for the one-shot post-check */
 static u32 boot_code;
 
 static u32 rd_ctl(void *ctx) { (void)ctx; return read32(SOCPIN_CTL); }
@@ -122,7 +123,6 @@ void soc_perf_pin_apply(void)
 
 /* One-shot post-check, no periodic sampling: 60 s after the pin, read the SOC word once (the same address the
  * pin wrote before guest entry, from the same EL2 context) and print it. */
-static u64 pin_ticks;
 void soc_perf_pin_tick(void)
 {
     static bool done;
