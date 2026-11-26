@@ -8,6 +8,9 @@
 #ifdef HV_SOC_PERFSTATE
 #include "soc_perfstate.h"
 #endif
+#if defined(HV_PMGR_PS_UNUSED) || defined(HV_LEVER_PS_AUTO_ALL)
+#include "pmgr_ps_unused.h"
+#endif
 #include "chainload.h"
 #include "adt.h"
 #include "chainload_layout.h"
@@ -88,6 +91,12 @@ int chainload_image(void *image, size_t size, char **vars, size_t var_cnt)
 #endif
 #ifdef HV_SOC_PERFSTATE
     soc_perfstate_restore();
+#endif
+#ifdef HV_PMGR_PS_UNUSED
+    pmgr_ps_unused_restore();
+#endif
+#ifdef HV_LEVER_PS_AUTO_ALL
+    pmgr_ps_auto_all_restore();
 #endif
     printf("chainload: Preparing image...\n");
 

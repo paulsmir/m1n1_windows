@@ -1,0 +1,30 @@
+# PMGR power-state levers: per-SoC description (one source per row). Generated into
+# src/pmgr_ps_unused_table.generated.h by tools/gen_pmgr_ps_unused.py; never hand-edit the header.
+# HV_PMGR_PS_UNUSED: "off" rows, applied in table order (children before parents; the service also refuses an entry
+#   while an ADT child of it is not gated).  Bit i of HV_PSU_MASK enables row i.  ranges = ADT node:reg-index list
+#   whose windows belong to the domain (only for the guest-fault log; PMGR/PMP windows that some nodes also list
+#   are left out).
+# HV_LEVER_PS_AUTO_ALL: AUTO_ENABLE on every real PMGR device that is target == actual == ACTIVE at guest entry,
+#   except the "auto_exclude" rows.  CPU cluster domains are never target ACTIVE (census EXP2949), so they fall out.
+# Sources: census EXP2949 (pmgrps.tsv, 89 ACTIVE), J313 ADT (EXP2417 dump), macOS 15.7.8 PMGR write trace EXP2915
+# (hv.log.gz; parse scratchpad macps.py), Asahi t8103-pmgr.dtsi / t8103.dtsi / pmgr-pwrstate.c (local tree
+# 77cb8f24), PMGR-CENSUS-EXP2949-CLASSIFICATION.md.
+# kind	soc	key	value	source
+soc	t8103	chip_id	0x8103	m1n1 soc.h T8103
+soc	t8103	pmp_adt	/arm-io/pmp	ADT pmp node; ASC CPU_CONTROL +0x44 RUN bit 4 (proxyclient hw/asc.py), as SOCPS
+policy	t8103	poll_us	1000	Architect order (1 ms per entry); Linux polls PS_ACTUAL for APPLE_PMGR_PS_SET_TIMEOUT = 100 us (pmgr-pwrstate.c:38, :99-113); ours is 10x that
+off	t8103	DISPEXT_CPU0	group=dispext ranges=/arm-io/dcpext:0,1	macOS EXP2915 t=61.534 AUTO clear then PWRGATE (child first); Linux dcpext disabled t8103.dtsi:1472-1493; no Windows consumer (MUINT001 ACPI, driver grep)
+off	t8103	DISPEXT_FE	group=dispext ranges=/arm-io/dispext0:0,1,2,3;/arm-io/dart-dispext0:0,1	macOS EXP2915 t=61.534 after DISPEXT_CPU0; Linux pmgr.dtsi:657 non-AO, no consumer; dispext0 reg[4..6] are PMGR/PMP windows, left out
+off	t8103	MMX	group=mmx ranges=/arm-io/scaler0:0,1;/arm-io/dart-scaler:0;/arm-io/jpeg0:0;/arm-io/dart-jpeg0:0;/arm-io/jpeg1:0;/arm-io/dart-jpeg1:0;/arm-io/ave:0,1,2,4;/arm-io/dart-ave:0,1,2,3;/arm-io/avd:0;/arm-io/dart-avd:0	macOS EXP2915 gated on idle (573 writes, ends PWR); Linux pmgr.dtsi:645 'can power down'; children JPG MSR VENC AVD PWRGATE in EXP2949; ave reg[3] is the PMGR VENC window, left out
+off	t8103	DPA0	group=leaf ranges=-	macOS EXP2915 PWRGATE at 0.9 s; Linux dpaudio0 disabled t8103.dtsi:946; ADT dp-audio0 has no reg
+off	t8103	PMGR_SOC_OCLA	group=leaf ranges=-	macOS EXP2915 PWRGATE at 0.9 s; Linux pmgr.dtsi:141 non-AO, no consumer; no ADT node
+off	t8103	I2C2	group=leaf ranges=-	macOS EXP2915 PWRGATE at 0.9 s; Linux t8103.dtsi:786 disabled 'not used in all devices'; no ADT node (nothing on the bus)
+off	t8103	I2C4	group=leaf ranges=-	macOS EXP2915 PWRGATE at 0.9 s; Linux t8103.dtsi:813 disabled 'only used in J293'; no ADT node
+off	t8103	SPI0	group=leaf ranges=-	macOS EXP2915 PWRGATE at 0.9 s; Linux t8103.dtsi:836 disabled; no ADT node
+off	t8103	SPI1	group=leaf ranges=/arm-io/spi1:0	ADT spi1 -> spinor (NOR); macOS EXP2915 used until 6.7 s then PWR; Linux spi1 disabled t8103.dtsi:850; m1n1 reads it only on the kboot path
+off	t8103	SPI2	group=leaf ranges=/arm-io/spi2:0	ADT spi2 -> mesa (Touch ID); macOS EXP2915 cycles on demand, ends PWR; no Linux node, no Windows driver
+off	t8103	SPI4	group=leaf ranges=/arm-io/spi4:0	ADT spi4 -> dp855 (Parade); macOS EXP2915 PWRGATE at 0.9 s, never again; no Linux node, no Windows driver
+auto_exclude	t8103	DISP0_FE	-	HV-owned (IOMFB full owner): the DCP owner decides its power
+auto_exclude	t8103	DISP0_CPU0	-	HV-owned (IOMFB full owner)
+auto_exclude	t8103	I2C0	-	HV-owned (USB-C PD TPS6598x hpmBusManager)
+auto_exclude	t8103	GFX	-	AGX power broker + lever PS AUTO (GFX) own it; judged separately

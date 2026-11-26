@@ -1598,6 +1598,9 @@ int hv_psci_suspend_cpu(uint64_t power_state, uint64_t cpu_reentry_addr, uint64_
 #ifdef HV_SOC_PERFSTATE
 #include "soc_perfstate.h"
 #endif
+#if defined(HV_PMGR_PS_UNUSED) || defined(HV_LEVER_PS_AUTO_ALL)
+#include "pmgr_ps_unused.h"
+#endif
 //
 // Description:
 // Reboots the entire system. As simple as it sounds.
@@ -1616,6 +1619,12 @@ void hv_psci_reset_system(void) {
 #endif
 #ifdef HV_SOC_PERFSTATE
    soc_perfstate_restore();
+#endif
+#ifdef HV_PMGR_PS_UNUSED
+   pmgr_ps_unused_restore();
+#endif
+#ifdef HV_LEVER_PS_AUTO_ALL
+   pmgr_ps_auto_all_restore();
 #endif
    //
    // TODO: replace this placeholder reboot with a poweroff.
@@ -1641,6 +1650,12 @@ void hv_psci_turn_off_system(void) {
 #endif
 #ifdef HV_SOC_PERFSTATE
    soc_perfstate_restore();
+#endif
+#ifdef HV_PMGR_PS_UNUSED
+   pmgr_ps_unused_restore();
+#endif
+#ifdef HV_LEVER_PS_AUTO_ALL
+   pmgr_ps_auto_all_restore();
 #endif
    reboot();
 }

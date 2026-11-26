@@ -2027,6 +2027,9 @@ void hv_exit_census_report(void)
     printf("%s\n", line);
 }
 
+#ifdef HV_PMGR_PS_UNUSED
+#include "pmgr_ps_unused.h"
+#endif
 HV_EXC_BODY(hv_exc_sync)(struct exc_info *ctx)
 {
     hv_wdt_breadcrumb('S');
@@ -2222,6 +2225,10 @@ HV_EXC_BODY(hv_exc_sync)(struct exc_info *ctx)
             ctx->elr += 4;
     } else {
         hv_wdt_breadcrumb('-');
+#ifdef HV_PMGR_PS_UNUSED
+        if (ec == ESR_EC_DABORT_LOWER)
+            pmgr_ps_unused_fault("DABT", hv_translate(ctx->far, false, false, NULL), true, ctx->esr, ctx->elr);
+#endif
         printf("HV UNHANDLED SYNC: cpu=%d ec=0x%x elr=0x%lx esr=0x%lx far=0x%lx "
                "afsr1=0x%lx spsr=0x%lx x0=0x%lx x1=0x%lx x18=0x%lx sp1=0x%lx\n",
                smp_id(), ec, ctx->elr, ctx->esr, ctx->far, ctx->afsr1, ctx->spsr,
@@ -2593,6 +2600,9 @@ void hv_exc_serr(struct exc_info *ctx)
     hv_wdt_breadcrumb('E');
     hv_get_context(ctx);
     hv_exc_entry();
+#ifdef HV_PMGR_PS_UNUSED
+    pmgr_ps_unused_fault("SError", 0, false, ctx->esr, ctx->elr);
+#endif
 #ifdef PCIE_WLAN_DMA
     {
         enum hv_serror_action a = hv_serror_decide(&hv_serror_policy);

@@ -203,6 +203,9 @@ static void hv_configure_guest_wfi(void)
     sysop("isb");
 }
 
+#if defined(HV_PMGR_PS_UNUSED) || defined(HV_LEVER_PS_AUTO_ALL)
+#include "pmgr_ps_unused.h"
+#endif
 bool hv_init(void)
 {
     if (__atomic_load_n(&hv_guest_quarantine_active,__ATOMIC_ACQUIRE)) return false;
@@ -226,6 +229,12 @@ bool hv_init(void)
 #endif
 #ifdef HV_SOC_PERFSTATE
     soc_perfstate_init();   /* A1: dynamic SoC perf-state service, records the boot states */
+#endif
+#ifdef HV_PMGR_PS_UNUSED
+    pmgr_ps_unused_apply();   /* A2 arm 1: gate the no-consumer PMGR domains before guest entry */
+#endif
+#ifdef HV_LEVER_PS_AUTO_ALL
+    pmgr_ps_auto_all_apply();   /* AUTO_ENABLE on every active PMGR domain (Linux probe form) */
 #endif
 #ifdef HV_USB_TYPEC_OBSERVE
     hv_usb_observe_prepare();
@@ -502,6 +511,12 @@ void hv_start(void *entry, u64 regs[4])
     hv_wdt_stop();
 #ifdef HV_SOC_PERFSTATE
     soc_perfstate_restore();   /* exit to the proxy: the domains go back to the iBoot floor */
+#endif
+#ifdef HV_PMGR_PS_UNUSED
+    pmgr_ps_unused_restore();
+#endif
+#ifdef HV_LEVER_PS_AUTO_ALL
+    pmgr_ps_auto_all_restore();
 #endif
 
     printf("HV: Exiting hypervisor (main CPU)\n");

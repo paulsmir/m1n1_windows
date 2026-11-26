@@ -571,3 +571,71 @@ void pmgr_census_print(const char *tag)
     printf("HV: PMGRPS %s done devices=%d active=%d faults=%d\n", tag, n, active, faults);
 }
 #endif
+
+#if defined(HV_PMGR_PS_UNUSED) || defined(HV_LEVER_PS_AUTO_ALL)
+/* PMGR power-state levers (pmgr_ps_unused.c): name-based access to the real devices of die 0.  Here, at file end,
+ * so flag-off builds keep every line. */
+static void pmgr_name17(const struct pmgr_device *dev, char out[17])
+{
+    memcpy(out, dev->name, 16);
+    out[16] = 0;
+}
+
+int pmgr_ps_by_name(const char *name, u64 *addr)
+{
+    for (size_t i = 0; i < pmgr_devices_len; ++i) {
+        const struct pmgr_device *dev = &pmgr_devices[i];
+        if (strncmp(dev->name, name, 0x10) || (dev->flags & PMGR_FLAG_VIRTUAL))
+            continue;
+        uintptr_t a = pmgr_device_get_addr(0, dev);
+        if (!a)
+            return -1;
+        *addr = a;
+        return (int)i;
+    }
+    return -1;
+}
+
+int pmgr_ps_count(void)
+{
+    return pmgr_initialized ? (int)pmgr_devices_len : 0;
+}
+
+bool pmgr_ps_at(int i, u64 *addr, char name[17])
+{
+    if (i < 0 || (u32)i >= pmgr_devices_len || (pmgr_devices[i].flags & PMGR_FLAG_VIRTUAL))
+        return false;
+    uintptr_t a = pmgr_device_get_addr(0, &pmgr_devices[i]);
+    if (!a)
+        return false;
+    *addr = a;
+    pmgr_name17(&pmgr_devices[i], name);
+    return true;
+}
+
+/* First real device whose ADT parent is `name` and whose PS actual state is not PWRGATE (virtual children have no
+ * state of their own).  Read-only. */
+bool pmgr_ps_child_not_gated(const char *name, char child[17])
+{
+    u64 a;
+    int pi = pmgr_ps_by_name(name, &a);
+    if (pi < 0)
+        return false;
+    u16 id = pmgr_adt_get_id(&pmgr_devices[pi]);
+    for (size_t i = 0; i < pmgr_devices_len; ++i) {
+        const struct pmgr_device *dev = &pmgr_devices[i];
+        u16 p[2];
+        if (dev->flags & PMGR_FLAG_VIRTUAL)
+            continue;
+        pmgr_adt_get_parents(dev, p);
+        if (p[0] != id && p[1] != id)
+            continue;
+        uintptr_t ca = pmgr_device_get_addr(0, dev);
+        if (ca && FIELD_GET(PMGR_PS_ACTUAL, read32(ca)) != PMGR_PS_PWRGATE) {
+            pmgr_name17(dev, child);
+            return true;
+        }
+    }
+    return false;
+}
+#endif
