@@ -24,8 +24,9 @@ static bool j313_asc_on(void *opaque)
  * Lever PS AUTO (default off): after the broker's SGX power-on, set PS AUTO_ENABLE on the real PMGR device(s)
  * behind the node named in the per-SoC table (J313: /arm-io/sgx -> GFX, PS 0x23b7003f8), as Asahi's
  * apple_pmgr_ps_power_on does after PS_ACTUAL reached active and as macOS does for GFX (EXP2915: 0x0f00200f ->
- * 0x1f00200f).  Only if target == actual == active at the write; PS_AUTO [27:24] left as found.  The broker's OFF
- * clears the bit first.  The node and bit come from tables/soc_perfstate.tsv.
+ * 0x1f00200f).  Only if target == actual == active at the write; PS_AUTO [27:24] left as found, the sticky
+ * WAS_CLKGATED/WAS_PWRGATED flags written as 0 (Linux pmgr-pwrstate.c:66, :238-240).  The broker's OFF clears the
+ * bit first.  The node and bit come from tables/soc_perfstate.tsv.
  */
 #include "pmgr.h"
 #include "soc.h"
@@ -51,7 +52,7 @@ static void ps_auto_after_on(void)
         u32 v = read32(a[i]);
         bool active = (v & 0xf) == 0xf && pmgr_ps_actual(v) == 0xf;
         if (active && !(v & (1u << s->psauto_bit)))
-            write32(a[i], v | (1u << s->psauto_bit));
+            write32(a[i], (v & ~s->psauto_flags_mask) | (1u << s->psauto_bit));
         printf("HV: SGXAUTO set=%s addr=0x%lx before=0x%08x readback=0x%08x%s\n", active ? "yes" : "no (not active)",
                (unsigned long)a[i], v, read32(a[i]), n > 1 ? " (multi)" : "");
     }
@@ -68,7 +69,7 @@ static void ps_auto_before_off(void)
     for (int i = 0; i < n; i++) {
         u32 v = read32(a[i]);
         if (v & (1u << s->psauto_bit))
-            write32(a[i], v & ~(1u << s->psauto_bit));
+            write32(a[i], v & ~s->psauto_flags_mask & ~(1u << s->psauto_bit));
     }
 }
 #define HV_PS_AUTO_AFTER_ON()  ps_auto_after_on()

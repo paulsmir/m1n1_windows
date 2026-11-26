@@ -26,6 +26,7 @@ for soc, s in socs.items():
     out.append(f'    .pmp_adt = "{s["soc"]["pmp_adt"][0]}", /* {s["soc"]["pmp_adt"][1]} */')
     out.append(f'    .psauto_adt = "{s["soc"]["psauto_adt"][0]}", /* {s["soc"]["psauto_adt"][1]} */')
     out.append(f'    .psauto_bit = {s["soc"]["psauto_bit"][0]}, /* {s["soc"]["psauto_bit"][1]} */')
+    out.append(f'    .psauto_flags_mask = {s["soc"]["psauto_flags_mask"][0]}, /* {s["soc"]["psauto_flags_mask"][1]} */')
     out.append(f'    .ndom = {len(s["dom"])},')
     out.append("    .dom = {")
     for name, kv, src in s["dom"]:

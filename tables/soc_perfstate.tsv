@@ -13,8 +13,9 @@ domain	t8103	DISP	off=0x60000 codes=2,3,4 busy=31 mask=0xf managed=0	t8103pmp re
 vote	t8103	GPU.SOC	0,0,0,0,0,1,2	t8103pmp vote table 0x102ea50 (R RE)
 vote	t8103	GPU.DCS	0,0,0,0,1,1,2	t8103pmp vote table 0x102ea7c (R RE)
 vote	t8103	GPU.DISP	0,0,0,0,0,0,0	t8103pmp table 0x102e058 [2] = NULL (R RE)
-soc	t8103	psauto_adt	/arm-io/sgx	lever PS AUTO: Asahi apple_pmgr_ps_power_on sets AUTO_ENABLE after PS_ACTUAL active (pmgr-pwrstate.c:56-124, GPU line B6-LEVERS); macOS EXP2915 GFX.pstate 0x0f00200f -> 0x1f00200f
-soc	t8103	psauto_bit	28	m1n1 pmgr.c PMGR_AUTO_ENABLE BIT(28); macOS 0x1f00200f sets bit 28
+soc	t8103	psauto_adt	/arm-io/sgx	lever PS AUTO: Linux drivers/pmdomain/apple/pmgr-pwrstate.c apple_pmgr_ps_set (:52-89) sets AUTO_ENABLE after the PS_ACTUAL poll when power_on passes auto_enable=true (:104-110), and at probe for domains already active (:238-240) (read online 2026-11-26); macOS EXP2915 GFX.pstate 0x0f00200f -> 0x1f00200f
+soc	t8103	psauto_bit	28	m1n1 pmgr.c PMGR_AUTO_ENABLE BIT(28); Linux drivers/pmdomain/apple/pmgr-pwrstate.c:21 APPLE_PMGR_AUTO_ENABLE BIT(28); macOS 0x1f00200f sets bit 28
+soc	t8103	psauto_flags_mask	0x300	Linux pmgr-pwrstate.c:26-27,31 APPLE_PMGR_FLAGS = WAS_CLKGATED BIT(9) | WAS_PWRGATED BIT(8), written as 0 in every write (:66, probe :238-240)
 policy	t8103	sample_ms	1	ours: 1 kHz word-7 sample from the CPU0 HV tick
 policy	t8103	down_dwell_ms	50	ours: deviation from the firmware (no level debounce), see SOC-PERFSTATE-SERVICE-DESIGN
 policy	t8103	min_step_ms	10	ours

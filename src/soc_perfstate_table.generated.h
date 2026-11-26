@@ -12,8 +12,9 @@ static const struct sps_soc sps_t8103 __attribute__((unused)) = {
     .scratch_offset = 0x38000, /* t8103pmp cfg[0x1b4] (R RE, C1-L0 appendix 1b) */
     .gpu_word = 7, /* t8103pmp cfg[0x1bc] (R RE, appendix 1b) */
     .pmp_adt = "/arm-io/pmp", /* ADT pmp node; ASC CPU_CONTROL +0x44 RUN bit 4 (proxyclient hw/asc.py) */
-    .psauto_adt = "/arm-io/sgx", /* lever PS AUTO: Asahi apple_pmgr_ps_power_on sets AUTO_ENABLE after PS_ACTUAL active (pmgr-pwrstate.c:56-124, GPU line B6-LEVERS); macOS EXP2915 GFX.pstate 0x0f00200f -> 0x1f00200f */
-    .psauto_bit = 28, /* m1n1 pmgr.c PMGR_AUTO_ENABLE BIT(28); macOS 0x1f00200f sets bit 28 */
+    .psauto_adt = "/arm-io/sgx", /* lever PS AUTO: Linux drivers/pmdomain/apple/pmgr-pwrstate.c apple_pmgr_ps_set (:52-89) sets AUTO_ENABLE after the PS_ACTUAL poll when power_on passes auto_enable=true (:104-110), and at probe for domains already active (:238-240) (read online 2026-11-26); macOS EXP2915 GFX.pstate 0x0f00200f -> 0x1f00200f */
+    .psauto_bit = 28, /* m1n1 pmgr.c PMGR_AUTO_ENABLE BIT(28); Linux drivers/pmdomain/apple/pmgr-pwrstate.c:21 APPLE_PMGR_AUTO_ENABLE BIT(28); macOS 0x1f00200f sets bit 28 */
+    .psauto_flags_mask = 0x300, /* Linux pmgr-pwrstate.c:26-27,31 APPLE_PMGR_FLAGS = WAS_CLKGATED BIT(9) | WAS_PWRGATED BIT(8), written as 0 in every write (:66, probe :238-240) */
     .ndom = 3,
     .dom = {
         {.name = "SOC", .off = 0x58000, .ncodes = 3, .codes = {3, 4, 5}, .busy_bit = 31, .code_mask = 0xf, .managed = 1, /* t8103pmp literal 0x23b058000 @0x1029570, record 0x102d260 (R RE) */

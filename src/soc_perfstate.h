@@ -37,6 +37,7 @@ struct sps_soc {
     const char *pmp_adt;
     const char *psauto_adt;      /* PS AUTO_ENABLE lever: the node whose (resolved) PS registers get the bit */
     u32 psauto_bit;
+    u32 psauto_flags_mask;       /* sticky status flags written as 0 in every write (Linux APPLE_PMGR_FLAGS) */
     u32 ndom;
     struct sps_domain dom[SPS_MAX_DOM];
     u32 sample_ms, down_dwell_ms, min_step_ms, step_timeout_us;
