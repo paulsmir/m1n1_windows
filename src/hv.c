@@ -3,6 +3,9 @@
 #ifdef AGX_SOC_PERF_PIN
 #include "soc_perf_pin.h"
 #endif
+#ifdef HV_PMGRPS_CENSUS
+#include "pmgr.h"
+#endif
 #include "hv.h"
 #include "hv_cppc.h"
 #include "mcc.h"
@@ -1450,6 +1453,22 @@ void hv_tick(struct exc_info *ctx)
 #endif
     HV_IRQ_PACE_TICK();
     HV_V6_TICK();
+#ifdef HV_PMGRPS_CENSUS
+    {   /* one-shot PMGR power-state census at +180 s and +600 s after the first tick (guest running) */
+        static u64 t0;
+        static unsigned done;
+        u64 now = mrs(CNTPCT_EL0), f = mrs(CNTFRQ_EL0) ? mrs(CNTFRQ_EL0) : 24000000;
+        if (!t0)
+            t0 = now;
+        if (done == 0 && now - t0 >= 180 * f) {
+            pmgr_census_print("+180s");
+            done = 1;
+        } else if (done == 1 && now - t0 >= 600 * f) {
+            pmgr_census_print("+600s");
+            done = 2;
+        }
+    }
+#endif
 #ifdef AGX_SOC_PERF_PIN
     soc_perf_pin_tick();
 #endif

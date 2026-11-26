@@ -497,3 +497,50 @@ u32 pmgr_get_feature(const char *name)
 
     return val;
 }
+
+#ifdef HV_PMGRPS_CENSUS
+#include "exception.h"
+/*
+ * HV_PMGRPS_CENSUS (read-only diagnostic, default off): one HV: PMGRPS line per ADT pmgr device with its PS
+ * register's target/actual state.  The registers are exactly the ones the cleanup loop in pmgr_init() reads at
+ * every boot (same address computation), so none is a first-ever read.  Each read runs in its own exc_guard
+ * GUARD_SKIP|GUARD_SILENT window as a backstop.  Called from hv_tick (bhl held) at fixed times after guest start.
+ * Never writes.
+ */
+static const char *const pmgr_ps_name[16] = {[0x0] = "PWRGATE", [0x4] = "CLKGATE", [0xf] = "ACTIVE"};
+
+void pmgr_census_print(const char *tag)
+{
+    int n = 0, active = 0, faults = 0;
+
+    if (!pmgr_initialized)
+        return;
+    for (u8 die = 0; die < pmgr_dies; ++die) {
+        for (size_t i = 0; i < pmgr_devices_len; ++i) {
+            const struct pmgr_device *dev = &pmgr_devices[i];
+            if (dev->flags & PMGR_FLAG_VIRTUAL)
+                continue;
+            uintptr_t addr = pmgr_device_get_addr(die, dev);
+            if (!addr)
+                continue;
+            exc_count = 0;
+            exc_guard = GUARD_SKIP | GUARD_SILENT;
+            u32 v = read32(addr);
+            sysop("dsb sy");
+            sysop("isb");
+            int e = exc_count;
+            exc_guard = GUARD_OFF;
+            u32 tgt = FIELD_GET(PMGR_PS_TARGET, v), act = FIELD_GET(PMGR_PS_ACTUAL, v);
+            const char *tn = pmgr_ps_name[tgt] ? pmgr_ps_name[tgt] : "?";
+            const char *an = pmgr_ps_name[act] ? pmgr_ps_name[act] : "?";
+            printf("HV: PMGRPS %s %d.%.16s id=%u addr=0x%lx raw=0x%08x tgt=%s act=%s auto=%u%s\n", tag, die,
+                   dev->name, pmgr_adt_get_id(dev), (unsigned long)addr, v, tn, an,
+                   !!(v & PMGR_AUTO_ENABLE), e ? " exc" : "");
+            n++;
+            active += act == PMGR_PS_ACTIVE;
+            faults += !!e;
+        }
+    }
+    printf("HV: PMGRPS %s done devices=%d active=%d faults=%d\n", tag, n, active, faults);
+}
+#endif
