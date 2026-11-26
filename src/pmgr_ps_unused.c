@@ -92,6 +92,15 @@ int psu_range_find(const u64 *base, const u64 *size, int n, u64 addr)
     return -1;
 }
 
+enum agx_off_step agx_off_decide(bool other_user_on, u32 asc_cpu_control)
+{
+    if (other_user_on)
+        return AGXOFF_KEEP_OTHER_USER;
+    if (asc_cpu_control & (1u << 4))          /* generic ASC CPU_CONTROL RUN (proxyclient hw/asc.py) */
+        return AGXOFF_REFUSE_ASC_RUN;
+    return AGXOFF_GATE;
+}
+
 bool psu_excluded(const struct psu_soc *s, const char *name)
 {
     for (u32 i = 0; i < s->nexcl; i++)
@@ -135,6 +144,7 @@ static bool psu_adt_reg(const char *path, u32 idx, u64 *addr, u64 *size)
     return adt_get_reg(adt, p, "reg", idx, addr, size) >= 0;
 }
 
+#if defined(HV_PMGR_PS_UNUSED) || defined(HV_LEVER_PS_AUTO_ALL)
 /* A running PMP owns PMGR policy: neither lever writes while it runs (same rule as SOCPS) */
 static bool psu_pmp_running(const struct psu_soc *s, u32 *ctl)
 {
@@ -144,6 +154,7 @@ static bool psu_pmp_running(const struct psu_soc *s, u32 *ctl)
     *ctl = read32(pmp + ASC_CPU_CONTROL);
     return *ctl & ASC_CPU_CONTROL_RUN;
 }
+#endif
 
 /* actual == want within the bound; returns the last word read */
 static u32 psu_poll(u64 a, u32 want, u32 bound_us, bool *ok)
@@ -160,6 +171,115 @@ static u32 psu_poll(u64 a, u32 want, u32 bound_us, bool *ok)
     *ok = false;
     return v;
 }
+
+#ifdef HV_AGX_REAL_OFF
+/*
+ * HV_AGX_REAL_OFF (A11 checkpoint 2): the AGX power broker's OFF really gates the real PMGR devices behind its two
+ * users' ADT nodes (virtual clock-gates -> parent, through pmgr_adt_psregs / pmgr_resolve).  Before this flag the
+ * broker's OFF wrote nothing: pmgr_adt_power_disable() skips virtual devices and does not recurse.  The gate runs
+ * only when the last user goes and only while the GPU ASC is stopped (CPU_CONTROL RUN clear); a refusal or a gate
+ * timeout leaves the domain ACTIVE and returns false (broker FAILED).  No table -> pre-flag behaviour (no write).
+ */
+#define AGX_MAX_REAL 4
+static bool agx_users[2];
+static unsigned agx_real_offs;
+static bool agx_after_real_off;
+
+static int agx_real_devices(const struct psu_soc *s, u64 *a)
+{
+    u64 t[AGX_MAX_REAL];
+    int n = 0;
+    const char *nodes[2] = {s->agx_user_sgx, s->agx_user_asc};
+    for (int k = 0; k < 2; k++) {
+        int m = pmgr_adt_psregs(nodes[k], t, AGX_MAX_REAL);
+        for (int i = 0; i < m; i++) {
+            bool dup = false;
+            for (int j = 0; j < n; j++)
+                dup |= a[j] == t[i];
+            if (!dup && n < AGX_MAX_REAL)
+                a[n++] = t[i];
+        }
+    }
+    return n;
+}
+
+void pmgr_agx_real_acquired(enum agx_user u)
+{
+    const struct psu_soc *s = psu_soc_find();
+    agx_users[u] = true;
+    if (agx_after_real_off && s && u == AGX_USER_SGX) {
+        u64 a[AGX_MAX_REAL];
+        int n = agx_real_devices(s, a);
+        for (int i = 0; i < n; i++)
+            printf("HV: AGXOFF power-on after real OFF #%u addr=0x%lx word=0x%08x\n", agx_real_offs,
+                   (unsigned long)a[i], read32(a[i]));
+        agx_after_real_off = false;
+    }
+}
+
+bool pmgr_agx_real_release(enum agx_user u)
+{
+    const struct psu_soc *s = psu_soc_find();
+    const char *who = u == AGX_USER_SGX ? "sgx" : "asc";
+
+    agx_users[u] = false;
+    if (!s || !s->agx_user_sgx || !s->agx_user_asc || !s->agx_asc) {
+        printf("HV: AGXOFF %s released: no per-SoC table for chip 0x%x, GFX left as is (pre-flag behaviour)\n", who,
+               chip_id);
+        return true;
+    }
+    u64 asc;
+    u32 ctl = 0xffffffffu;
+    if (psu_adt_reg(s->agx_asc, 0, &asc, NULL))
+        ctl = read32(asc + ASC_CPU_CONTROL);
+    switch (agx_off_decide(agx_users[!u], ctl)) {
+        case AGXOFF_KEEP_OTHER_USER:
+            printf("HV: AGXOFF %s released, real devices kept for %s\n", who, u == AGX_USER_SGX ? "asc" : "sgx");
+            return true;
+        case AGXOFF_REFUSE_ASC_RUN:
+            agx_users[u] = true;                       /* still powered: the user count must say so */
+            printf("HV: AGXOFF REFUSED %s: ASC running (CPU_CONTROL=0x%x), domain left ACTIVE\n", who, ctl);
+            iodev_console_flush();
+            return false;
+        case AGXOFF_GATE:
+            break;
+    }
+    u64 a[AGX_MAX_REAL];
+    int n = agx_real_devices(s, a);
+    if (n <= 0) {
+        printf("HV: AGXOFF %s released: no real PS register behind the AGX nodes (n=%d), nothing gated\n", who, n);
+        return true;
+    }
+    for (int i = 0; i < n; i++) {
+        u32 v = read32(a[i]);
+        if (psu_actual(v) == PSU_PWRGATE && psu_target(v) == PSU_PWRGATE)
+            continue;
+        u64 t0 = psu_now_us();
+        write32(a[i], psu_clear_auto_word(v));
+        write32(a[i], psu_gate_word(read32(a[i])));
+        bool ok;
+        u32 after = psu_poll(a[i], PSU_PWRGATE, s->poll_us, &ok);
+        u64 dt = psu_now_us() - t0;
+        if (!ok) {
+            write32(a[i], psu_restore_word(read32(a[i]), v));
+            bool rok;
+            u32 back = psu_poll(a[i], psu_actual(v), s->poll_us, &rok);
+            agx_users[u] = true;
+            printf("HV: AGXOFF gate addr=0x%lx TIMEOUT before=0x%08x after=0x%08x %lu us -> restored 0x%08x %s; "
+                   "domain left ACTIVE\n", (unsigned long)a[i], v, after, (unsigned long)dt, back, rok ? "ok" : "FAILED");
+            iodev_console_flush();
+            return false;
+        }
+        printf("HV: AGXOFF gate addr=0x%lx before=0x%08x after=0x%08x %lu us\n", (unsigned long)a[i], v, after,
+               (unsigned long)dt);
+        iodev_console_flush();
+    }
+    agx_real_offs++;
+    agx_after_real_off = true;
+    printf("HV: AGXOFF done real_off=%u (%s released last, ASC CPU_CONTROL=0x%x)\n", agx_real_offs, who, ctl);
+    return true;
+}
+#endif /* HV_AGX_REAL_OFF */
 
 #ifdef HV_PMGR_PS_UNUSED
 #ifndef HV_PSU_MASK

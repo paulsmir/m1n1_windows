@@ -62,4 +62,19 @@ autoall = code[code.index("void pmgr_ps_auto_all_apply(void)"):]
 assert autoall.index("psu_pmp_running(s") < autoall.index("write32(") and "psu_excluded(s, name)" in autoall
 rst = code[code.index("void pmgr_ps_unused_restore(void)"):code.index("void pmgr_ps_unused_fault")]
 assert "for (int i = (int)PS->noff - 1; i >= 0; i--)" in rst                               # parents first
+# HV_AGX_REAL_OFF (A11 checkpoint 2)
+plat = rd("src/hv_agx_power_platform.c")
+assert "ifeq ($(HV_AGX_REAL_OFF),1)\nCFG += HV_AGX_REAL_OFF\nCFLAGS += -DHV_AGX_REAL_OFF=1\n" in mk
+assert "#if defined(HV_AGX_REAL_OFF) && !defined(HV_AGX_POWER_BROKER_HOST_TEST)" in plat
+assert ".sgx_off = J313_OPS_SGX_OFF," in plat and "#define J313_OPS_SGX_OFF j313_sgx_off" in plat   # flag off: old ops
+assert "return pmgr_agx_real_release(AGX_USER_SGX);" in plat and "return pmgr_agx_real_release(AGX_USER_ASC);" in plat
+assert "#if defined(HV_INSTR_V6) || defined(HV_LEVER_PS_AUTO) || defined(HV_AGX_REAL_OFF)" in pm
+rel = code[code.index("bool pmgr_agx_real_release(enum agx_user u)"):code.index("#ifdef HV_PMGR_PS_UNUSED\n#ifndef HV_PSU_MASK")]
+assert rel.index("read32(asc + ASC_CPU_CONTROL)") < rel.index("write32(")                     # ASC checked first
+assert rel.index("agx_off_decide(agx_users[!u], ctl)") < rel.index("write32(")
+refuse = rel[rel.index("case AGXOFF_REFUSE_ASC_RUN:"):rel.index("case AGXOFF_GATE:")]
+assert "agx_users[u] = true;" in refuse and "return false;" in refuse                         # domain left ACTIVE
+tmo = rel[rel.index("if (!ok) {"):rel.index("HV: AGXOFF gate addr=0x%lx before")]
+assert "psu_restore_word(read32(a[i]), v)" in tmo and "return false;" in tmo
+assert rel.count("iodev_console_flush();") >= 3
 print("pmgr_ps_unused_contract_test: OK")

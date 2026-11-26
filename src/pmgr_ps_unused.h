@@ -58,6 +58,9 @@ struct psu_soc {
     struct psu_off off[PSU_MAX_OFF];
     u32 nexcl;
     const char *auto_exclude[PSU_MAX_EXCL];
+    const char *agx_user_sgx;    /* HV_AGX_REAL_OFF: ADT nodes of the broker's two users */
+    const char *agx_user_asc;
+    const char *agx_asc;         /* ADT node of the GPU ASC (CPU_CONTROL RUN must be clear before the gate) */
 };
 
 static inline u32 psu_target(u32 v) { return v & PSU_TARGET_MASK; }
@@ -90,7 +93,17 @@ int psu_range_find(const u64 *base, const u64 *size, int n, u64 addr);
 /* name in the auto_exclude list (exact, up to 16 chars like the ADT pmgr name field) */
 bool psu_excluded(const struct psu_soc *s, const char *name);
 
+/* HV_AGX_REAL_OFF: what the broker's OFF of one user does.  The other user still on -> keep the real devices;
+ * the last user and the ASC still running -> refuse (domain left ACTIVE, broker FAILED); else gate. */
+enum agx_off_step { AGXOFF_KEEP_OTHER_USER = 0, AGXOFF_REFUSE_ASC_RUN, AGXOFF_GATE };
+enum agx_off_step agx_off_decide(bool other_user_on, u32 asc_cpu_control);
+enum agx_user { AGX_USER_SGX = 0, AGX_USER_ASC = 1 };
+
 #ifndef PMGR_PS_UNUSED_HOST_TEST
+#ifdef HV_AGX_REAL_OFF
+void pmgr_agx_real_acquired(enum agx_user u);    /* the broker's ON of that user succeeded */
+bool pmgr_agx_real_release(enum agx_user u);     /* the broker's OFF of that user; false -> broker FAILED */
+#endif
 #ifdef HV_PMGR_PS_UNUSED
 void pmgr_ps_unused_apply(void);     /* before guest entry (main CPU, bhl held) */
 void pmgr_ps_unused_restore(void);   /* chainload, hv exit to the proxy, PSCI reset/off */

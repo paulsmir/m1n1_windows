@@ -115,6 +115,26 @@ static void test_exclude(void)
     assert(!psu_excluded(&psu_t8103, "DISP0"));
 }
 
+static void test_agx_real_off(void)
+{
+    /* the broker's two users of GFX come from the table, with the ASC whose RUN bit gates the decision */
+    assert(psu_t8103.agx_user_sgx && !strcmp(psu_t8103.agx_user_sgx, "/arm-io/sgx"));
+    assert(psu_t8103.agx_user_asc && !strcmp(psu_t8103.agx_user_asc, "/arm-io/gfx-asc"));
+    assert(psu_t8103.agx_asc && !strcmp(psu_t8103.agx_asc, "/arm-io/gfx-asc"));
+    /* another user still on: keep GFX whatever the ASC does */
+    assert(agx_off_decide(true, 0) == AGXOFF_KEEP_OTHER_USER);
+    assert(agx_off_decide(true, 0x10) == AGXOFF_KEEP_OTHER_USER);
+    /* last user, ASC RUN (bit 4) set: refuse, the domain stays ACTIVE */
+    assert(agx_off_decide(false, 0x10) == AGXOFF_REFUSE_ASC_RUN);
+    assert(agx_off_decide(false, 0x11) == AGXOFF_REFUSE_ASC_RUN);
+    /* last user, ASC stopped (StopAsc clears RUN): gate */
+    assert(agx_off_decide(false, 0x0) == AGXOFF_GATE);
+    assert(agx_off_decide(false, 0x1) == AGXOFF_GATE);       /* other CPU_CONTROL bits do not matter */
+    /* the gate word for GFX as the EXP2949 census saw it running (0x0f0020ff, PS AUTO off) and with AUTO set */
+    assert(psu_gate_word(psu_clear_auto_word(0x0f0020ffu)) == 0x0f0020f0u);
+    assert(psu_gate_word(psu_clear_auto_word(0x1f00200fu)) == 0x0f002000u);
+}
+
 int main(void)
 {
     test_table();
@@ -122,6 +142,7 @@ int main(void)
     test_decide();
     test_ranges();
     test_exclude();
+    test_agx_real_off();
     printf("pmgr_ps_unused_test: OK\n");
     return 0;
 }

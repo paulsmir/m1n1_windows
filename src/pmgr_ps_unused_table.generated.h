@@ -36,6 +36,9 @@ static const struct psu_soc psu_t8103 __attribute__((unused)) = {
     },
     .nexcl = 4,
     .auto_exclude = {"DISP0_FE" /* HV-owned (IOMFB full owner): the DCP owner decides its power */, "DISP0_CPU0" /* HV-owned (IOMFB full owner) */, "I2C0" /* HV-owned (USB-C PD TPS6598x hpmBusManager) */, "GFX" /* AGX power broker + lever PS AUTO (GFX) own it; judged separately */},
+    .agx_user_sgx = "/arm-io/sgx", /* ADT /arm-io/sgx clock-gates GFX-SGX GFX-BUSY (virtual, parent GFX); the broker's SGX user (hv_agx_power_platform.c j313_sgx_on/off) */
+    .agx_user_asc = "/arm-io/gfx-asc", /* ADT /arm-io/gfx-asc clock-gates GFX-ASC (virtual, parent GFX); the broker's ASC user (j313_asc_on/off) */
+    .agx_asc = "/arm-io/gfx-asc", /* ADT gfx-asc reg[0] = the GPU ASC; CPU_CONTROL +0x44 RUN bit 4 (proxyclient hw/asc.py; KMD apple_agx_asc_transport.c:71-78 clears it in StopAsc before PowerOff, apple_agx_firmware.c:290-308) */
 };
 #define PSU_MASK_T8103_LEAF 0x7f8u
 #define PSU_MASK_T8103_MMX 0x4u

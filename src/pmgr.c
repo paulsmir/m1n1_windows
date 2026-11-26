@@ -250,7 +250,7 @@ static int pmgr_adt_device_set_mode(const char *path, u32 index, u8 target_mode,
     return ret;
 }
 
-#if defined(HV_INSTR_V6) || defined(HV_LEVER_PS_AUTO)
+#if defined(HV_INSTR_V6) || defined(HV_LEVER_PS_AUTO) || defined(HV_AGX_REAL_OFF)
 #include "pmgr_resolve.h"
 static bool resolve_is_virtual(void *ctx, u16 id, bool *exists)
 {

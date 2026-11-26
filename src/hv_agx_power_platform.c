@@ -157,13 +157,53 @@ static bool j313_asc_off(void *opaque)
     return pmgr_adt_power_disable("/arm-io/gfx-asc") == 0;
 }
 
+#if defined(HV_AGX_REAL_OFF) && !defined(HV_AGX_POWER_BROKER_HOST_TEST)
+/* A11 checkpoint 2: the users are counted on ON, and OFF gates the real devices (pmgr_ps_unused.c) instead of
+ * pmgr_adt_power_disable(), which writes nothing for the virtual clock-gates of /arm-io/sgx and /arm-io/gfx-asc. */
+#include "pmgr_ps_unused.h"
+static bool real_asc_on(void *opaque)
+{
+    bool ok = j313_asc_on(opaque);
+    if (ok)
+        pmgr_agx_real_acquired(AGX_USER_ASC);
+    return ok;
+}
+static bool real_sgx_on(void *opaque)
+{
+    bool ok = j313_sgx_on(opaque);
+    if (ok)
+        pmgr_agx_real_acquired(AGX_USER_SGX);
+    return ok;
+}
+static bool real_sgx_off(void *opaque)
+{
+    (void)opaque;
+    HV_PS_AUTO_BEFORE_OFF();
+    return pmgr_agx_real_release(AGX_USER_SGX);
+}
+static bool real_asc_off(void *opaque)
+{
+    (void)opaque;
+    return pmgr_agx_real_release(AGX_USER_ASC);
+}
+#define J313_OPS_ASC_ON  real_asc_on
+#define J313_OPS_SGX_ON  real_sgx_on
+#define J313_OPS_SGX_OFF real_sgx_off
+#define J313_OPS_ASC_OFF real_asc_off
+#else
+#define J313_OPS_ASC_ON  j313_asc_on
+#define J313_OPS_SGX_ON  j313_sgx_on
+#define J313_OPS_SGX_OFF j313_sgx_off
+#define J313_OPS_ASC_OFF j313_asc_off
+#endif
+
 const struct hv_agx_power_ops *hv_agx_power_j313_ops(void)
 {
     static const struct hv_agx_power_ops ops = {
-        .asc_on = j313_asc_on,
-        .sgx_on = j313_sgx_on,
-        .sgx_off = j313_sgx_off,
-        .asc_off = j313_asc_off,
+        .asc_on = J313_OPS_ASC_ON,
+        .sgx_on = J313_OPS_SGX_ON,
+        .sgx_off = J313_OPS_SGX_OFF,
+        .asc_off = J313_OPS_ASC_OFF,
     };
 
     return &ops;
