@@ -111,6 +111,8 @@ soc_perf_pin_test
 soc_perf_pin_contract_test
 pmgrps_census_contract_test
 soc_perfstate_test
+agx_pwron_test
+agx_pwron_contract_test
 soc_perfstate_contract_test
 pmgr_resolve_test
 ps_auto_contract_test
@@ -179,6 +181,11 @@ for name in "$@"; do
     if [ "$name" = pmgrps_census_contract_test ]; then
         echo "  PYTEST  $name"
         python3 tests/pmgrps_census_contract_test.py
+        continue
+    fi
+    if [ "$name" = agx_pwron_contract_test ]; then
+        echo "  PYTEST  $name"
+        python3 tests/agx_pwron_contract_test.py
         continue
     fi
     if [ "$name" = soc_perfstate_contract_test ]; then
@@ -601,6 +608,10 @@ for name in "$@"; do
         soc_perfstate_test)
             definitions="-DSOC_PERFSTATE_HOST_TEST"
             sources="$sources src/soc_perfstate.c"
+            ;;
+        agx_pwron_test)
+            definitions="-DAGX_PWRON_HOST_TEST"
+            sources="$sources src/agx_pwron.c"
             ;;
         soc_perf_pin_test)
             definitions="-DSOC_PERF_PIN_HOST_TEST"

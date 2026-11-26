@@ -1,0 +1,55 @@
+# AGX power-on block (HV_AGX_PWRON_BLOCK): per-SoC data, one source per row. Generated into
+# src/agx_pwron_table.generated.h by tools/gen_agx_pwron.py; never hand-edit the header.
+# entry rows: key = macOS write sequence number, value = off/clear/set for mask32(base+off, clear, set), in write order.
+# kind	soc	key	value	source
+soc	t8103	chip_id	0x8103	m1n1 soc.h T8103
+soc	t8103	sgx_adt	/arm-io/sgx	ADT sgx node (GPU MMIO windows)
+soc	t8103	sgx_reg	0	ADT /arm-io/sgx reg[0] = 0x204000000 size 0x4000000 (PATHB2-SGX: trace window win0)
+soc	t8103	block_offset	0x1000000	macOS trace offsets 0x1000000+ inside sgx reg[0] = 0x205000000 (EXP2915 c2c3-sgx-writes.tsv sha256 4c0821708cf1c086575644a13e643e2518172f9d14aca38c7034df7dc867b377)
+soc	t8103	capture	macOS 15.7.8 kext writes, 13.5 firmware values for 0x8000/0x8420	EXP2915 trace seq 1..50 minus strobes 15/27/39/49 (0x8014, 0x82bc); stub EXP2918 for the 13.5 values; validated EXP2979 (mismatch=0)
+entry	t8103	1	off=0x0 clear=0xffffffff set=0x10	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	2	off=0x30 clear=0xffffffff set=0x50014	EXP2915 value; mask from upstream m1n1 t8103_agx_entry
+entry	t8103	3	off=0x34 clear=0xffffffff set=0xa003c	EXP2915 value; mask from upstream m1n1 t8103_agx_entry
+entry	t8103	4	off=0x400 clear=0x400103ff set=0x40010001	EXP2915 value; mask from upstream m1n1 t8103_agx_entry
+entry	t8103	5	off=0x600 clear=0x1ffffff set=0x1ffffff	EXP2915 value; mask from upstream m1n1 t8103_agx_entry
+entry	t8103	6	off=0x738 clear=0x1ff01ff set=0x140034	EXP2915 value; mask from upstream m1n1 t8103_agx_entry
+entry	t8103	7	off=0x798 clear=0x1ff01ff set=0x14003c	EXP2915 value; mask from upstream m1n1 t8103_agx_entry
+entry	t8103	8	off=0x800 clear=0x100 set=0x100	EXP2915 value; mask from upstream m1n1 t8103_agx_entry
+entry	t8103	9	off=0x410 clear=0xffffffff set=0x1100	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	10	off=0x420 clear=0xffffffff set=0x1100	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	11	off=0x430 clear=0xffffffff set=0x1100	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	12	off=0x8000 clear=0xffffffff set=0x1	EXP2915 offset; 13.5 value (15.7.8 0x9) (stub EXP2918)
+entry	t8103	13	off=0x820 clear=0xffffffff set=0x80	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	14	off=0x8008 clear=0xffffffff set=0x7	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	16	off=0x8018 clear=0xffffffff set=0x1	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	17	off=0x748 clear=0xffffffff set=0x1	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	18	off=0x8208 clear=0xffffffff set=0x2	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	19	off=0x8280 clear=0xffffffff set=0x20	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	20	off=0x8288 clear=0xffffffff set=0x3	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	21	off=0x828c clear=0xffffffff set=0xc	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	22	off=0x8290 clear=0xffffffff set=0x18	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	23	off=0x8294 clear=0xffffffff set=0x30	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	24	off=0x8298 clear=0xffffffff set=0x78	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	25	off=0x829c clear=0xffffffff set=0xff	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	26	off=0x82b8 clear=0xffffffff set=0x1	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	28	off=0x82c0 clear=0xffffffff set=0x1	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	29	off=0x7a8 clear=0xffffffff set=0x1	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	30	off=0x820c clear=0xffffffff set=0x5	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	31	off=0x8284 clear=0xffffffff set=0x20	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	32	off=0x82a0 clear=0xffffffff set=0x3	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	33	off=0x82a4 clear=0xffffffff set=0xc	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	34	off=0x82a8 clear=0xffffffff set=0x18	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	35	off=0x82ac clear=0xffffffff set=0x30	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	36	off=0x82b0 clear=0xffffffff set=0x78	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	37	off=0x82b4 clear=0xffffffff set=0xff	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	38	off=0x82b8 clear=0xffffffff set=0x3	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	40	off=0x82c0 clear=0xffffffff set=0x3	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	41	off=0x8210 clear=0xffffffff set=0x0	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	42	off=0x8408 clear=0xffffffff set=0xd	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	43	off=0x8418 clear=0xffffffff set=0x3	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	44	off=0x841c clear=0xffffffff set=0x0	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	45	off=0x8420 clear=0xffffffff set=0x3ff	EXP2915 offset; 13.5 value (15.7.8 0xffffffff) (stub EXP2918)
+entry	t8103	46	off=0x8424 clear=0xffffffff set=0x0	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	47	off=0x8428 clear=0xffffffff set=0xfff	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	48	off=0x82b8 clear=0xffffffff set=0x7	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)
+entry	t8103	50	off=0x82c0 clear=0xffffffff set=0x7	EXP2915 macOS 15.7.8 value, full write (our reset value has no bits outside it, instr-v6 EXP2926)

@@ -79,6 +79,9 @@ static void ps_auto_before_off(void)
 #define HV_PS_AUTO_BEFORE_OFF() ((void)0)
 #endif
 
+#if defined(HV_AGX_PWRON_BLOCK) && (defined(HV_LEVER_TUN_AGX) || defined(HV_LEVER_TUN_AGX_FULL))
+#error "HV_AGX_PWRON_BLOCK is the standing form of the TUN-AGX levers: build one writer of the SGX block"
+#endif
 #ifdef HV_LEVER_TUN_AGX
 #include "tunables.h"
 #include "utils.h"
@@ -125,6 +128,19 @@ static bool j313_sgx_on(void *opaque)
         printf("%s%x", i ? "/" : "", tun_agx_strobe_rb[i]);
 #endif
     printf("\n");
+    return true;
+}
+#elif defined(HV_AGX_PWRON_BLOCK)
+#include "agx_pwron.h"
+/* Platform parity (HV_AGX_PWRON_BLOCK, default off): after every successful SGX power-on the broker writes the
+ * per-SoC SGX power-on block (agx_pwron.c, tables/agx_pwron.tsv) and reads it back; PS AUTO, if built, follows. */
+static bool j313_sgx_on(void *opaque)
+{
+    (void)opaque;
+    if (pmgr_adt_power_enable("/arm-io/sgx") != 0)
+        return false;
+    agx_pwron_after_sgx_on();
+    HV_PS_AUTO_AFTER_ON();
     return true;
 }
 #elif defined(HV_LEVER_PS_AUTO)
