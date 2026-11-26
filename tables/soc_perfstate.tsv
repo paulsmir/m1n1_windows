@@ -1,0 +1,19 @@
+# SoC performance-state service: per-SoC description (one source per row). Generated into
+# src/soc_perfstate_table.generated.h by tools/gen_soc_perfstate.py; never hand-edit the header.
+# kind	soc	key	value	source
+soc	t8103	chip_id	0x8103	m1n1 soc.h T8103
+soc	t8103	pmgr_domain_reg	2	ADT /arm-io/pmgr reg[2] = 0x23b000000+0x70000 contains the domain words (EXP2930 perfst_proxy check)
+soc	t8103	pmgr_scratch_reg	0	ADT /arm-io/pmgr reg[0] = 0x23b700000; scratch at +0x38000 (t8103pmp cfg[0x1b4])
+soc	t8103	scratch_offset	0x38000	t8103pmp cfg[0x1b4] (R RE, C1-L0 appendix 1b)
+soc	t8103	gpu_word	7	t8103pmp cfg[0x1bc] (R RE, appendix 1b)
+soc	t8103	pmp_adt	/arm-io/pmp	ADT pmp node; ASC CPU_CONTROL +0x44 RUN bit 4 (proxyclient hw/asc.py)
+domain	t8103	SOC	off=0x58000 codes=3,4,5 busy=31 mask=0xf managed=1	t8103pmp literal 0x23b058000 @0x1029570, record 0x102d260 (R RE)
+domain	t8103	DCS	off=0x5c000 codes=4,5,6 busy=31 mask=0xf managed=1	t8103pmp record 0x102d288 (R RE)
+domain	t8103	DISP	off=0x60000 codes=2,3,4 busy=31 mask=0xf managed=0	t8103pmp record 0x102d2b0 (R RE); no GPU vote
+vote	t8103	GPU.SOC	0,0,0,0,0,1,2	t8103pmp vote table 0x102ea50 (R RE)
+vote	t8103	GPU.DCS	0,0,0,0,1,1,2	t8103pmp vote table 0x102ea7c (R RE)
+vote	t8103	GPU.DISP	0,0,0,0,0,0,0	t8103pmp table 0x102e058 [2] = NULL (R RE)
+policy	t8103	sample_ms	1	ours: 1 kHz word-7 sample from the CPU0 HV tick
+policy	t8103	down_dwell_ms	50	ours: deviation from the firmware (no level debounce), see SOC-PERFSTATE-SERVICE-DESIGN
+policy	t8103	min_step_ms	10	ours
+policy	t8103	step_timeout_us	10000	ours (the SOC pin's bound; EXP2936 step = 55 us)

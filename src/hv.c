@@ -6,6 +6,9 @@
 #ifdef HV_PMGRPS_CENSUS
 #include "pmgr.h"
 #endif
+#ifdef HV_SOC_PERFSTATE
+#include "soc_perfstate.h"
+#endif
 #include "hv.h"
 #include "hv_cppc.h"
 #include "mcc.h"
@@ -220,6 +223,9 @@ bool hv_init(void)
     usb_hpm_restore_irqs(0);
 #ifdef AGX_SOC_PERF_PIN
     soc_perf_pin_apply();   /* C1 L1: SOC 4 -> 5 once, before guest entry */
+#endif
+#ifdef HV_SOC_PERFSTATE
+    soc_perfstate_init();   /* A1: dynamic SoC perf-state service, records the boot states */
 #endif
 #ifdef HV_USB_TYPEC_OBSERVE
     hv_usb_observe_prepare();
@@ -1471,6 +1477,9 @@ void hv_tick(struct exc_info *ctx)
 #endif
 #ifdef AGX_SOC_PERF_PIN
     soc_perf_pin_tick();
+#endif
+#ifdef HV_SOC_PERFSTATE
+    soc_perfstate_tick();
 #endif
     hv_exit_census_report();
     mcc_dsid_report();

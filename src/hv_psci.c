@@ -1595,6 +1595,9 @@ int hv_psci_suspend_cpu(uint64_t power_state, uint64_t cpu_reentry_addr, uint64_
 #ifdef AGX_SOC_PERF_PIN /* here, below every assert(): no __LINE__ shift in flag-off builds */
 #include "soc_perf_pin.h"
 #endif
+#ifdef HV_SOC_PERFSTATE
+#include "soc_perfstate.h"
+#endif
 //
 // Description:
 // Reboots the entire system. As simple as it sounds.
@@ -1610,6 +1613,9 @@ void hv_psci_reset_system(void) {
    iodev_console_flush_deadline(IODEV_RESET_FLUSH_USEC);
 #ifdef AGX_SOC_PERF_PIN
    soc_perf_pin_restore();
+#endif
+#ifdef HV_SOC_PERFSTATE
+   soc_perfstate_restore();
 #endif
    //
    // TODO: replace this placeholder reboot with a poweroff.
@@ -1632,6 +1638,9 @@ void hv_psci_turn_off_system(void) {
    iodev_console_flush_deadline(IODEV_RESET_FLUSH_USEC);
 #ifdef AGX_SOC_PERF_PIN
    soc_perf_pin_restore();
+#endif
+#ifdef HV_SOC_PERFSTATE
+   soc_perfstate_restore();
 #endif
    reboot();
 }
