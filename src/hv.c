@@ -500,6 +500,9 @@ void hv_start(void *entry, u64 regs[4])
     spin_lock(&bhl);
 
     hv_wdt_stop();
+#ifdef HV_SOC_PERFSTATE
+    soc_perfstate_restore();   /* exit to the proxy: the domains go back to the iBoot floor */
+#endif
 
     printf("HV: Exiting hypervisor (main CPU)\n");
 

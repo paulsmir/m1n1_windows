@@ -1631,3 +1631,13 @@ void hv_v6_tick(void)
     }
 }
 #endif
+
+#ifdef HV_SOC_PERFSTATE
+#include "soc_perfstate.h"
+/* SOCPS staleness input: read without broker_lock (relaxed, like the v5 class above); a stale ON for one 1 ms
+ * sample is harmless, the service only follows the level with a 50 ms down-dwell. */
+bool hv_agx_power_gfx_on(void)
+{
+    return __atomic_load_n(&broker.state, __ATOMIC_RELAXED) == HV_AGX_POWER_ON;
+}
+#endif

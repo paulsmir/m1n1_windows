@@ -31,6 +31,18 @@ int sps_state_of(const struct sps_domain *d, u32 code)
     return -1;
 }
 
+u32 sps_level_effective(u32 level, bool gfx_on)
+{
+    return gfx_on ? level : 0;
+}
+
+#define ASC_CPU_CONTROL_RUN (1u << 4)
+
+bool sps_pmp_running(u32 cpu_control)
+{
+    return cpu_control & ASC_CPU_CONTROL_RUN;
+}
+
 u32 sps_desired(const struct sps_domain *d, u32 boot_state, u32 level)
 {
     u32 vote = level < SPS_MAX_LEVELS ? d->gpu_vote[level] : 0;
@@ -111,11 +123,13 @@ enum sps_action sps_sm_tick(struct sps_dom_sm *sm, const struct sps_domain *d, u
 #endif
 
 #define ASC_CPU_CONTROL     0x44   /* generic ASC register (proxyclient hw/asc.py R_CPU_CONTROL) */
-#define ASC_CPU_CONTROL_RUN (1u << 4)
+#define SPS_REPORT_US       60000000ULL  /* one summary line per 60 s (standing duty) */
+#define SPS_PMP_CHECK_US    1000000ULL   /* PMP ownership re-check, besides the check before every write */
 
 static const struct sps_soc *S;
-static bool active, managed[SPS_MAX_DOM];
-static u64 base[SPS_MAX_DOM], scratch, last_sample_us, report_at_us, freq;
+static bool active, boot_recorded, managed[SPS_MAX_DOM];
+static u64 base[SPS_MAX_DOM], scratch, pmp_ctl_addr, last_sample_us, report_at_us, pmp_check_us, freq;
+static u64 stale_us, gfx_on_us;
 static u32 boot_state[SPS_MAX_DOM];
 static struct sps_hyst hyst[SPS_MAX_DOM];
 static struct sps_dom_sm sm[SPS_MAX_DOM];
@@ -151,8 +165,9 @@ void soc_perfstate_init(void)
         printf("HV: SOCPS off (%s): ADT pmgr/pmp regs missing\n", S->name);
         return;
     }
-    u32 pmp_ctl = read32(pmp + ASC_CPU_CONTROL);
-    if (pmp_ctl & ASC_CPU_CONTROL_RUN) {
+    pmp_ctl_addr = pmp + ASC_CPU_CONTROL;
+    u32 pmp_ctl = read32(pmp_ctl_addr);
+    if (sps_pmp_running(pmp_ctl)) {
         printf("HV: SOCPS off (%s): PMP running (CPU_CONTROL=0x%x), it owns the perf domains\n", S->name, pmp_ctl);
         return;
     }
@@ -163,20 +178,27 @@ void soc_perfstate_init(void)
         u32 ctl = read32(base[i]);
         int st = sps_state_of(d, ctl & d->code_mask);
         managed[i] = d->managed && st >= 0 && !(ctl & (1u << d->busy_bit));
-        boot_state[i] = st >= 0 ? (u32)st : 0;
-        hyst[i] = (struct sps_hyst){.target = boot_state[i]};
-        sm[i] = (struct sps_dom_sm){.cur = boot_state[i], .last_good_word = ctl};
-        printf("HV: SOCPS init %s %s ctl=0x%08x boot_state=%d %s\n", S->name, d->name, ctl, st,
+        /* the floor is the state iBoot left, recorded once: a re-entry from the proxy (hv_init again) after a
+         * failed restore must not adopt the boosted state as its floor */
+        if (!boot_recorded)
+            boot_state[i] = st >= 0 ? (u32)st : 0;
+        u32 cur = st >= 0 ? (u32)st : boot_state[i];
+        hyst[i] = (struct sps_hyst){.target = cur};
+        sm[i] = (struct sps_dom_sm){.cur = cur, .last_good_word = ctl};
+        printf("HV: SOCPS init %s %s ctl=0x%08x state=%d floor=%u %s\n", S->name, d->name, ctl, st, boot_state[i],
                managed[i] ? "managed" : (d->managed ? "REFUSED (busy or code outside the set)" : "not managed"));
     }
+    boot_recorded = true;
     active = true;
-    last_sample_us = report_at_us = now_us();
+    last_sample_us = report_at_us = pmp_check_us = now_us();
 }
 
 static void report(u64 now)
 {
     char line[400];
-    int used = snprintf(line, sizeof(line), "HV: SOCPS 10s");
+    int used = snprintf(line, sizeof(line), "HV: SOCPS 60s gfx_on=%lums stale=%lums",
+                        (unsigned long)(gfx_on_us / 1000), (unsigned long)(stale_us / 1000));
+    gfx_on_us = stale_us = 0;
     for (u32 i = 0; i < S->ndom; i++) {
         const struct sps_domain *d = &S->dom[i];
         if (!d->managed)
@@ -194,6 +216,17 @@ static void report(u64 now)
     report_at_us = now;
 }
 
+/* A PMP started after init owns the domains: stop without writing (no restore, the PMP now decides) */
+static bool pmp_took_over(void)
+{
+    u32 v = read32(pmp_ctl_addr);
+    if (!sps_pmp_running(v))
+        return false;
+    active = false;
+    printf("HV: SOCPS off: PMP started (CPU_CONTROL=0x%x), domains handed over without a write\n", v);
+    return true;
+}
+
 void soc_perfstate_tick(void)
 {
     if (!active)
@@ -203,7 +236,18 @@ void soc_perfstate_tick(void)
     if (dt < S->sample_ms * 1000ULL)
         return;
     last_sample_us = now;
-    u32 level = read32(scratch);
+    if (now - pmp_check_us >= SPS_PMP_CHECK_US) {
+        pmp_check_us = now;
+        if (pmp_took_over())
+            return;
+    }
+    u32 raw = read32(scratch);
+    bool gfx_on = hv_agx_power_gfx_on();
+    u32 level = sps_level_effective(raw, gfx_on);
+    if (gfx_on)
+        gfx_on_us += dt;
+    else if (raw)
+        stale_us += dt;
     for (u32 i = 0; i < S->ndom; i++) {
         if (!managed[i])
             continue;
@@ -213,12 +257,14 @@ void soc_perfstate_tick(void)
         u32 word;
         enum sps_action a = sps_sm_tick(&sm[i], d, read32(base[i]), tgt, now, S->min_step_ms * 1000,
                                         S->step_timeout_us, &word);
+        if ((a == SPS_WRITE || a == SPS_RESTORE) && pmp_took_over())
+            return;
         if (a == SPS_WRITE || a == SPS_RESTORE)
             write32(base[i], word);
         if (a == SPS_RESTORE)
             printf("HV: SOCPS ABORT %s: restored state %u, service stopped for this domain\n", d->name, sm[i].cur);
     }
-    if (now - report_at_us >= 10000000ULL)
+    if (now - report_at_us >= SPS_REPORT_US)
         report(now);
 }
 

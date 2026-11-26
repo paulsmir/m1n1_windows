@@ -131,12 +131,35 @@ static void test_sm(void)
         assert(sps_sm_tick(&sm6, dom("DISP"), hw_read(&w6), 2, t += 1000, 10000, 10000, &word) == SPS_NONE);
 }
 
+/* staleness: word gpu_word counts only while the AGX power broker reports GFX ON (a firmware that died at level 6
+ * leaves a stale 6 behind; the KMD releases the broker on teardown, so OFF/FAILED force level 0) */
+static void test_staleness(void)
+{
+    const struct sps_domain *soc = dom("SOC");
+    assert(sps_level_effective(6, true) == 6 && sps_level_effective(6, false) == 0);
+    assert(sps_level_effective(0, true) == 0 && sps_level_effective(0, false) == 0);
+    /* stale 6 with GFX off: desired = boot state, the service steps back down after the dwell */
+    struct sps_hyst h = {2, 0, false};
+    u32 t = 0;
+    for (u32 ms = 0; ms <= 60; ms++)
+        t = sps_hyst_update(&h, sps_desired(soc, 1, sps_level_effective(6, false)), 1000 + ms, 50);
+    assert(t == 1);
+}
+
+/* PMP ownership: RUN bit set in CPU_CONTROL hands the domains over */
+static void test_pmp(void)
+{
+    assert(!sps_pmp_running(0x0) && !sps_pmp_running(0x2a) && sps_pmp_running(0x10) && sps_pmp_running(0x11));
+}
+
 int main(void)
 {
     test_table();
     test_votes();
     test_hysteresis();
     test_sm();
+    test_staleness();
+    test_pmp();
     puts("soc_perfstate_test: OK");
     return 0;
 }

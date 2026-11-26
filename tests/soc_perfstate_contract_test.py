@@ -27,4 +27,18 @@ assert "#ifdef HV_SOC_PERFSTATE\n    soc_perfstate_restore();" in cl
 inc = psci.index('#include "soc_perfstate.h"')
 assert "assert(" not in psci[inc:]                       # no __LINE__ shift in flag-off builds
 assert '#error "HV_SOC_PERFSTATE and AGX_SOC_PERF_PIN both write the perf domains' in src
+# standing duty: every exit path that keeps running m1n1 or the next stage restores (PSCI reset/off, chainload,
+# hypervisor exit to the proxy); the rest end in a SoC reset (reboot) where iBoot sets the floor again
+ex = hv.index('printf("HV: Exiting hypervisor (main CPU)')
+assert "#ifdef HV_SOC_PERFSTATE\n    soc_perfstate_restore();" in hv[hv.index("hv_wdt_stop();", ex - 400):ex]
+# staleness: the level is used only through sps_level_effective with the broker's GFX state
+assert "sps_level_effective(raw, gfx_on)" in code and "hv_agx_power_gfx_on()" in code
+mm = (ROOT / "src/hv_agx_power_mmio.c").read_text()
+gi = mm.index("#ifdef HV_SOC_PERFSTATE")
+assert "bool hv_agx_power_gfx_on(void)" in mm[gi:] and mm.rstrip().endswith("#endif")   # at file end: no line shift
+# PMP ownership: checked before every write, and at most 1 s apart otherwise
+assert code.count("pmp_took_over()") >= 2
+assert re.search(r"if \(\(a == SPS_WRITE \|\| a == SPS_RESTORE\) && pmp_took_over\(\)\)", code)
+# log budget: one summary line per 60 s at most
+assert "SPS_REPORT_US       60000000ULL" in src and "SPS_REPORT_US)" in code
 print("soc_perfstate_contract_test: OK")

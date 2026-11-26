@@ -50,6 +50,12 @@ int sps_state_of(const struct sps_domain *d, u32 code);
 /* GPU level -> desired state = max(boot_state, vote); levels outside the table vote 0 */
 u32 sps_desired(const struct sps_domain *d, u32 boot_state, u32 level);
 
+/* staleness: the GPU firmware's level counts only while the AGX power broker reports GFX ON; a firmware that died
+ * at a high level leaves the word behind, and the KMD releases the broker on teardown (OFF / FAILED -> level 0) */
+u32 sps_level_effective(u32 level, bool gfx_on);
+/* generic ASC CPU_CONTROL RUN bit (proxyclient hw/asc.py): a running PMP owns the perf domains */
+bool sps_pmp_running(u32 cpu_control);
+
 /* hysteresis: up immediately, down only after the desire stayed lower for down_dwell_ms */
 struct sps_hyst { u32 target; u64 low_since_ms; bool low_pending; };
 u32 sps_hyst_update(struct sps_hyst *h, u32 desired, u64 now_ms, u32 down_dwell_ms);
@@ -75,6 +81,7 @@ u32 sps_word(const struct sps_domain *d, u32 ctl, u32 state);
 void soc_perfstate_init(void);      /* before guest entry: find the table, record boot states, refuse if PMP runs */
 void soc_perfstate_tick(void);      /* hv_tick (CPU0, bhl held) */
 void soc_perfstate_restore(void);   /* teardown: step every managed domain back to its boot state */
+bool hv_agx_power_gfx_on(void);     /* hv_agx_power_mmio.c: broker state == ON (the staleness input) */
 #endif
 
 #endif
