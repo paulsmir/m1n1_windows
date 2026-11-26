@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 
+#ifdef AGX_SOC_PERF_PIN
+#include "soc_perf_pin.h"
+#endif
 #include "hv.h"
 #include "hv_cppc.h"
 #include "mcc.h"
@@ -212,6 +215,9 @@ bool hv_init(void)
         display_shutdown(DCP_QUIESCED);
     // reenable hpm interrupts for the guest for unused iodevs
     usb_hpm_restore_irqs(0);
+#ifdef AGX_SOC_PERF_PIN
+    soc_perf_pin_apply();   /* C1 L1: SOC 4 -> 5 once, before guest entry */
+#endif
 #ifdef HV_USB_TYPEC_OBSERVE
     hv_usb_observe_prepare();
 #endif

@@ -26,6 +26,9 @@
 #include "pcie.h"
 #include "smp.h"
 #include "string.h"
+#ifdef AGX_SOC_PERF_PIN
+#include "soc_perf_pin.h"
+#endif
 #include "pmgr.h"
 #include "usb.h"
 #include "utils.h"
@@ -1605,6 +1608,9 @@ void hv_psci_reset_system(void) {
    // RST-2B: bounded, so a host that stops draining USB cannot keep us from the reset.
    //
    iodev_console_flush_deadline(IODEV_RESET_FLUSH_USEC);
+#ifdef AGX_SOC_PERF_PIN
+   soc_perf_pin_restore();
+#endif
    //
    // TODO: replace this placeholder reboot with a poweroff.
    //
@@ -1624,6 +1630,9 @@ void hv_psci_turn_off_system(void) {
    // Same as flush_and_reboot(), with the reset-path flush bound (RST-2B).
    //
    iodev_console_flush_deadline(IODEV_RESET_FLUSH_USEC);
+#ifdef AGX_SOC_PERF_PIN
+   soc_perf_pin_restore();
+#endif
    reboot();
 }
 

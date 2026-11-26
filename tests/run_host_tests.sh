@@ -107,6 +107,8 @@ hv_el2_levers_test
 hv_gfx_probe_test
 hv_tun_agx_contract_test
 hv_perfst_contract_test
+soc_perf_pin_test
+soc_perf_pin_contract_test
 hv_vgic_redist_test
 hv_xhci_handoff_test
 hv_usb_typec_test
@@ -158,6 +160,11 @@ for name in "$@"; do
     if [ "$name" = hv_perfst_contract_test ]; then
         echo "  PYTEST  $name"
         python3 tests/hv_perfst_contract_test.py
+        continue
+    fi
+    if [ "$name" = soc_perf_pin_contract_test ]; then
+        echo "  PYTEST  $name"
+        python3 tests/soc_perf_pin_contract_test.py
         continue
     fi
     if [ "$name" = hv_irq_stat_contract_test ]; then
@@ -544,6 +551,10 @@ for name in "$@"; do
         hv_sgi_diag_test)
             definitions="-DHV_SGI_DIAG_HOST_TEST"
             sources="$sources src/hv_sgi_diag.c"
+            ;;
+        soc_perf_pin_test)
+            definitions="-DSOC_PERF_PIN_HOST_TEST"
+            sources="$sources src/soc_perf_pin.c"
             ;;
         hv_el2_levers_test)
             definitions="-DHV_EL2_LEVERS_HOST_TEST"

@@ -2,6 +2,9 @@
 
 #include "../build/build_cfg.h"
 
+#ifdef AGX_SOC_PERF_PIN
+#include "soc_perf_pin.h"
+#endif
 #include "chainload.h"
 #include "adt.h"
 #include "chainload_layout.h"
@@ -77,6 +80,9 @@ int chainload_image(void *image, size_t size, char **vars, size_t var_cnt)
     bool bootargs_updated = false;
     void *new_image;
 
+#ifdef AGX_SOC_PERF_PIN
+    soc_perf_pin_restore();   /* the next stage starts from the boot SOC code */
+#endif
     printf("chainload: Preparing image...\n");
 
     // m1n1 variables
