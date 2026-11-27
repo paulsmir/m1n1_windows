@@ -253,6 +253,12 @@ CFG += HV_AGX_REAL_OFF
 CFLAGS += -DHV_AGX_REAL_OFF=1
 HV_EL2_LEVER_OBJECTS += pmgr_ps_unused.o pmgr_resolve.o
 endif
+# B23 H1 (1): exclusive/shared-by-identity local-reserve grants after the KMD's
+# NEGOTIATE_LOCAL (QUERY_CAPS bit 8); default off, the default build stays bit-identical.
+ifeq ($(AGX_GPUVA_LOCAL_EXCLUSIVE),1)
+CFG += AGX_GPUVA_LOCAL_EXCLUSIVE
+CFLAGS += -DAGX_GPUVA_LOCAL_EXCLUSIVE=1
+endif
 # B23 H1 (2): the GPUVA broker refuses the KMD backend arena and the scan-out
 # scratch on every grant path; default off, the default build stays bit-identical.
 ifeq ($(AGX_GPUVA_DENY_BACKEND),1)

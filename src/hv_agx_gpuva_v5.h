@@ -112,6 +112,14 @@ struct hv_agx_gpuva_v5 {
     /* Attached request/response page; never a table or a backing. */
     uint64_t mailbox_pa;
     bool active, tainted;
+#ifdef AGX_GPUVA_LOCAL_EXCLUSIVE
+    /* B23 H1 (1): per local page mode (HV_AGX_GPUVA_V5_LOCAL_*), owner count
+     * and allocation identity; local_strict after NEGOTIATE_LOCAL. */
+    uint8_t local_mode[HV_AGX_GPUVA_V5_LOCAL_PAGES];
+    uint8_t local_owners[HV_AGX_GPUVA_V5_LOCAL_PAGES];
+    uint64_t local_identity[HV_AGX_GPUVA_V5_LOCAL_PAGES];
+    bool local_strict;
+#endif
 #ifdef AGX_GPUVA_DENY_BACKEND
     /* B23 H1 (2): the KMD backend arena [arena_base, +arena_bytes) and the
      * scan-out scratch [scratch_base, local end) are never a table, a backing
@@ -128,6 +136,23 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_init(
 enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_configure_local(
     struct hv_agx_gpuva_v5 *, uint64_t base, uint64_t bytes,
     uint64_t private_bytes);
+#ifdef AGX_GPUVA_LOCAL_EXCLUSIVE
+enum {
+    HV_AGX_GPUVA_V5_LOCAL_NONE = 0,
+    HV_AGX_GPUVA_V5_LOCAL_LEGACY,
+    HV_AGX_GPUVA_V5_LOCAL_EXCLUSIVE,
+    HV_AGX_GPUVA_V5_LOCAL_SHARED_MODE,
+};
+/* B23 H1 (1), broker-wide: token must be the CAP_LOCAL_EXCLUSIVE bit and abi
+ * LOCAL_ABI; BUSY once any local grant exists. Sets local_strict. */
+enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_negotiate_local(
+    struct hv_agx_gpuva_v5 *, uint64_t token, uint64_t abi);
+/* Strict local grant: identity nonzero and != local base; shared joins only an
+ * equal identity; every conflict is OWNERSHIP with no state change. */
+enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_register_local_backing(
+    struct hv_agx_gpuva_v5 *, uint64_t id, uint64_t generation,
+    uint64_t identity, uint64_t page_ipa, bool shared);
+#endif
 #ifdef AGX_GPUVA_DENY_BACKEND
 /* After configure_local, before any process exists: backend_bytes after the
  * private span and the top scratch_bytes of segment 2 are refused on every

@@ -234,6 +234,12 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_validate_envelope(
 {
     if (!b || !b->active || b->tainted) return HV_AGX_GPUVA_V5_TAINTED;
     if (epoch != b->epoch) return HV_AGX_GPUVA_V5_STALE;
+#ifdef AGX_GPUVA_LOCAL_EXCLUSIVE
+    /* B23 H1 (1): QUERY_CAPS (17), NEGOTIATE_LOCAL (20), REGISTER_LOCAL_BACKING (21). */
+    if (command == 17u || command == 20u || command == 21u)
+        return command == 21u ? (flags > 1u ? HV_AGX_GPUVA_V5_INVALID : HV_AGX_GPUVA_V5_OK)
+                              : (flags ? HV_AGX_GPUVA_V5_INVALID : HV_AGX_GPUVA_V5_OK);
+#endif
     if (command < AGX_GPUVA_V5_CREATE ||
         command > AGX_GPUVA_V5_ATTACH_MAILBOX)
         return HV_AGX_GPUVA_V5_INVALID;
@@ -311,11 +317,17 @@ static enum hv_agx_gpuva_v5_result table_add(struct hv_agx_gpuva_v5 *b,
             (b->tables[i].pa == pa || b->tables[i].ipa == ipa))
             return HV_AGX_GPUVA_V5_OWNERSHIP;
     if (backing_find(b, pa, false)) return HV_AGX_GPUVA_V5_OWNERSHIP;
+#ifdef AGX_GPUVA_LOCAL_EXCLUSIVE
+    (void)grant_owner;
+    if (local_index(b, ipa, &local_page) && b->local_owners[local_page])
+        return HV_AGX_GPUVA_V5_OWNERSHIP;
+#else
     if (local_index(b, ipa, &local_page))
         for (grant_owner = 0; grant_owner < HV_AGX_GPUVA_V5_PROCESSES;
              ++grant_owner)
             if (local_granted(b, grant_owner, local_page))
                 return HV_AGX_GPUVA_V5_OWNERSHIP;
+#endif
     for (i = 0; i < HV_AGX_GPUVA_V5_TABLES; ++i)
         if (!b->tables[i].live) {
             b->tables[i] = (struct hv_agx_gpuva_v5_table){ipa, pa, entries, owner,
@@ -519,6 +531,69 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_configure_deny(
 }
 #endif
 
+#ifdef AGX_GPUVA_LOCAL_EXCLUSIVE
+#ifdef AGX_GPUVA_V5_CAP_LOCAL_EXCLUSIVE /* header ff59ec00 or later: the literals must match */
+_Static_assert(AGX_GPUVA_V5_QUERY_CAPS == 17 && AGX_GPUVA_V5_NEGOTIATE_LOCAL == 20 &&
+               AGX_GPUVA_V5_REGISTER_LOCAL_BACKING == 21 &&
+               AGX_GPUVA_V5_CAP_LOCAL_EXCLUSIVE == 8 && AGX_GPUVA_V5_LOCAL_ABI == 1 &&
+               AGX_GPUVA_V5_LOCAL_SHARED == 1, "B23 broker literals");
+#endif
+enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_negotiate_local(
+    struct hv_agx_gpuva_v5 *b, uint64_t token, uint64_t abi)
+{
+    unsigned page;
+    enum hv_agx_gpuva_v5_result result = HV_V5_SPAN(HV_V5_SP_CHECK, check(b));
+    if (result) return result;
+    if (token != UINT64_C(8) || abi != 1u || !b->local_bytes)
+        return HV_AGX_GPUVA_V5_INVALID;
+    if (b->local_strict) return HV_AGX_GPUVA_V5_OK; /* idempotent within the epoch */
+    for (page = 0; page < HV_AGX_GPUVA_V5_LOCAL_PAGES; ++page)
+        if (b->local_owners[page]) return HV_AGX_GPUVA_V5_BUSY;
+    b->local_strict = true;
+    return HV_AGX_GPUVA_V5_OK;
+}
+
+enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_register_local_backing(
+    struct hv_agx_gpuva_v5 *b, uint64_t id, uint64_t generation,
+    uint64_t identity, uint64_t page_ipa, bool shared)
+{
+    int owner;
+    uint64_t pa;
+    unsigned i, page;
+    uint8_t mode;
+    enum hv_agx_gpuva_v5_result result = HV_V5_SPAN(HV_V5_SP_CHECK, check(b));
+    if (result) return result;
+    owner = process_index(b, id, generation);
+    if (owner < 0) return HV_AGX_GPUVA_V5_STALE;
+    if (!b->local_strict || !identity || identity == b->local_base || !page_ipa ||
+        (page_ipa & (HV_AGX_GPUVA_V5_PAGE - 1)) || !local_index(b, page_ipa, &page))
+        return HV_AGX_GPUVA_V5_INVALID;
+    pa = HV_V5_SPAN(HV_V5_SP_TRANSLATE, b->ops.translate_page(b->ops.context, page_ipa));
+    if (!pa || pa != page_ipa || pa == b->mailbox_pa) return HV_AGX_GPUVA_V5_OWNERSHIP;
+#ifdef AGX_GPUVA_DENY_BACKEND
+    if (denied(b, page_ipa, pa, DENY_CMD_BACKING)) return HV_AGX_GPUVA_V5_OWNERSHIP;
+#endif
+    for (i = 0; i < HV_AGX_GPUVA_V5_TABLES; ++i)
+        if (b->tables[i].live && b->tables[i].pa == pa)
+            return HV_AGX_GPUVA_V5_OWNERSHIP;
+    mode = b->local_mode[page];
+    /* Conflicts change nothing: decide fully before the first store. */
+    if (local_granted(b, (unsigned)owner, page)) return HV_AGX_GPUVA_V5_OWNERSHIP;
+    if (mode == HV_AGX_GPUVA_V5_LOCAL_NONE) {
+        b->local_mode[page] = shared ? HV_AGX_GPUVA_V5_LOCAL_SHARED_MODE
+                                     : HV_AGX_GPUVA_V5_LOCAL_EXCLUSIVE;
+        b->local_identity[page] = identity;
+    } else if (!(shared && mode == HV_AGX_GPUVA_V5_LOCAL_SHARED_MODE &&
+                 b->local_identity[page] == identity) ||
+               b->local_owners[page] >= HV_AGX_GPUVA_V5_PROCESSES) {
+        return HV_AGX_GPUVA_V5_OWNERSHIP;
+    }
+    ++b->local_owners[page];
+    local_set_grant(b, (unsigned)owner, page, true);
+    return HV_AGX_GPUVA_V5_OK;
+}
+#endif
+
 static enum hv_agx_gpuva_v5_result register_backing(
     struct hv_agx_gpuva_v5 *b, uint64_t id, uint64_t generation,
     uint64_t allocation_generation, uint64_t page_ipa, bool shared)
@@ -549,6 +624,15 @@ static enum hv_agx_gpuva_v5_result register_backing(
         if (!shared || allocation_generation != b->local_base || pa != page_ipa ||
             local_granted(b, (unsigned)owner, local_page))
             return HV_AGX_GPUVA_V5_OWNERSHIP;
+#ifdef AGX_GPUVA_LOCAL_EXCLUSIVE
+        /* Legacy grants only before NEGOTIATE_LOCAL and only on a page that
+         * is free or already legacy: never joins a strict grant. */
+        if (b->local_strict || (b->local_mode[local_page] != HV_AGX_GPUVA_V5_LOCAL_NONE &&
+                                b->local_mode[local_page] != HV_AGX_GPUVA_V5_LOCAL_LEGACY))
+            return HV_AGX_GPUVA_V5_OWNERSHIP;
+        b->local_mode[local_page] = HV_AGX_GPUVA_V5_LOCAL_LEGACY;
+        ++b->local_owners[local_page];
+#endif
         local_set_grant(b, (unsigned)owner, local_page, true);
         return HV_AGX_GPUVA_V5_OK;
     }
@@ -615,14 +699,28 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_revoke_backing(
     owner = process_index(b, id, generation);
     if (owner < 0) return HV_AGX_GPUVA_V5_STALE;
     if (local_index(b, page_ipa, &local_page)) {
+#ifdef AGX_GPUVA_LOCAL_EXCLUSIVE
+        const uint64_t expected = b->local_mode[local_page] == HV_AGX_GPUVA_V5_LOCAL_LEGACY ?
+            b->local_base : b->local_identity[local_page];
+        if (allocation_generation != expected ||
+            !local_granted(b, (unsigned)owner, local_page))
+            return HV_AGX_GPUVA_V5_STALE;
+#else
         if (allocation_generation != b->local_base ||
             !local_granted(b, (unsigned)owner, local_page))
             return HV_AGX_GPUVA_V5_STALE;
+#endif
         /* No leaf of any owner maps the page: skip the owner's table scan. */
         if (b->local_leaf_refs[local_page] &&
             referenced(b, (unsigned)owner, page_ipa, 2))
             return HV_AGX_GPUVA_V5_BUSY;
         local_set_grant(b, (unsigned)owner, local_page, false);
+#ifdef AGX_GPUVA_LOCAL_EXCLUSIVE
+        if (b->local_owners[local_page] && !--b->local_owners[local_page]) {
+            b->local_mode[local_page] = HV_AGX_GPUVA_V5_LOCAL_NONE;
+            b->local_identity[local_page] = 0;
+        }
+#endif
         return HV_AGX_GPUVA_V5_OK;
     }
     record = backing_find(b, page_ipa, true);

@@ -292,6 +292,41 @@ static void gpuva_execute(void *context, const AGX_GPUVA_V5_REQUEST *q,
             gpuva_v5_wire.mailbox = pa ? (unsigned char *)pa : NULL;
         break;
     }
+#ifdef AGX_GPUVA_LOCAL_EXCLUSIVE
+    /* B23 H1 (1): numbers per apple_agx_gpuva_broker_v5.h ff59ec00 (17, 20, 21);
+     * literal so the build does not depend on that header revision. */
+    case 17u: /* QUERY_CAPS: all payload zero */
+        if (q->ProcessId || q->ProcessGeneration || q->TableIpa || q->AuxIpa ||
+            q->AllocationGeneration || q->Token || q->Slot || q->Index ||
+            q->ValidMask || q->WritableMask || q->LogicalIpa[0] ||
+            q->LogicalIpa[1] || q->LogicalIpa[2] || q->LogicalIpa[3]) {
+            result = HV_AGX_GPUVA_V5_INVALID;
+            break;
+        }
+        result = HV_AGX_GPUVA_V5_OK;
+        r->Reserved[0] = UINT64_C(8); /* CAP_LOCAL_EXCLUSIVE */
+        r->Reserved[1] = 1u;
+        break;
+    case 20u: /* NEGOTIATE_LOCAL */
+        if (q->ProcessId || q->ProcessGeneration || q->TableIpa || q->AuxIpa ||
+            q->Slot || q->Index || q->ValidMask || q->WritableMask ||
+            q->LogicalIpa[0] || q->LogicalIpa[1] || q->LogicalIpa[2] || q->LogicalIpa[3]) {
+            result = HV_AGX_GPUVA_V5_INVALID;
+            break;
+        }
+        result = hv_agx_gpuva_v5_negotiate_local(&gpuva_v5, q->Token, q->AllocationGeneration);
+        break;
+    case 21u: /* REGISTER_LOCAL_BACKING */
+        if (q->TableIpa || q->Token || q->Slot || q->Index || q->ValidMask ||
+            q->WritableMask || q->LogicalIpa[0] || q->LogicalIpa[1] ||
+            q->LogicalIpa[2] || q->LogicalIpa[3]) {
+            result = HV_AGX_GPUVA_V5_INVALID;
+            break;
+        }
+        result = hv_agx_gpuva_v5_register_local_backing(&gpuva_v5, q->ProcessId,
+            q->ProcessGeneration, q->AllocationGeneration, q->AuxIpa, (q->Flags & 1u) != 0);
+        break;
+#endif
     default:
         result = HV_AGX_GPUVA_V5_INVALID;
         break;

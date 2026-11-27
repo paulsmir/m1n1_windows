@@ -23,8 +23,13 @@ bool hv_agx_gpuva_v5_mmio(struct hv_agx_gpuva_v5_wire *s, uint64_t offset,
         r.Status = 1;
         if (q.Version == AGX_GPUVA_V5_VERSION && q.Bytes == sizeof(q) &&
             q.Sequence && q.Sequence > s->last_sequence &&
-            q.Command >= AGX_GPUVA_V5_CREATE &&
-            q.Command <= AGX_GPUVA_V5_ATTACH_MAILBOX && execute) {
+            ((q.Command >= AGX_GPUVA_V5_CREATE &&
+              q.Command <= AGX_GPUVA_V5_ATTACH_MAILBOX)
+#ifdef AGX_GPUVA_LOCAL_EXCLUSIVE
+             /* B23 H1 (1): QUERY_CAPS 17, NEGOTIATE_LOCAL 20, REGISTER_LOCAL_BACKING 21 */
+             || q.Command == 17u || q.Command == 20u || q.Command == 21u
+#endif
+             ) && execute) {
             s->last_sequence = q.Sequence;
             HV_V5_CMD(q.Command, execute(context, &q, &r));
         }
