@@ -104,6 +104,13 @@ CFLAGS += -DAGX_BROKER_LOCK_SPLIT=
 endif
 # Wireless PCIe port link bring-up on T81XX APCIE (src/pcie_wlan.c); default off.
 ifeq ($(WIFI_PCIE_LINK),1)
+# B20 stage 1 (src/rtc_anchor.c): hardware wall-clock anchor for Mu, read-only, on the rail's SMC session.
+# Needs WIFI_PCIE_LINK (that session); default off, the default build stays bit-identical.
+ifeq ($(RTC_ANCHOR),1)
+CFG += RTC_ANCHOR
+CFLAGS += -DRTC_ANCHOR=1
+OBJECTS_RTC := rtc_anchor.o
+endif
 CFG += PCIE_WLAN_LINK
 OBJECTS_WLAN := pcie_wlan.o apcie_ecam_policy.o hv_apcie_ecam.o pcie_shutdown_policy.o \
 	apcie_dma_window.o hv_apcie_dma.o hv_serror_policy.o
@@ -688,7 +695,7 @@ FP_OBJECTS := \
 	math/powf.o \
 	math/powf_data.o
 
-BUILD_OBJS := $(patsubst %,build/%,$(OBJECTS) $(OBJECTS_WLAN))
+BUILD_OBJS := $(patsubst %,build/%,$(OBJECTS) $(OBJECTS_WLAN) $(OBJECTS_RTC))
 BUILD_FP_OBJS := $(patsubst %,build/%,$(FP_OBJECTS))
 BUILD_ALL_OBJS := $(BUILD_OBJS) $(BUILD_FP_OBJS)
 NAME := m1n1

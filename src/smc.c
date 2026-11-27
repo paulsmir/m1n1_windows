@@ -170,6 +170,37 @@ out_free:
     return NULL;
 }
 
+#ifdef RTC_ANCHOR
+/*
+ * One synchronous READ_KEY on an existing session: the same request/one-reply exchange as smc_write_u32 (smc_cmd
+ * sends with a fresh ID and polls rtkit_recv until that ID's result arrives; a notification seen meanwhile is printed
+ * and dropped in smc_handle_msg, as for the rail write). Results of <= 4 bytes come in the reply value, larger ones in
+ * the shared buffer (SMC_RESULT_SIZE bytes). Returns the number of bytes copied or a negative error.
+ */
+int smc_read_key(smc_dev_t *smc, u32 key, void *buf, u32 size)
+{
+    if (!smc || !smc->shmem || size == 0 || size > 0xff)
+        return -1;
+    u8 id = smc->msgid & 0xF;
+    u64 msg = FIELD_PREP(SMC_MSG_TYPE, SMC_READ_KEY);
+    msg |= FIELD_PREP(SMC_WRITE_KEY_SIZE, size);
+    msg |= FIELD_PREP(SMC_WRITE_KEY_KEY, key);
+    if (smc_cmd(smc, msg))
+        return -2;
+    u64 r = smc->ret[id];
+    u32 got = FIELD_GET(SMC_RESULT_SIZE, r);
+    if (got != size)
+        return -3;
+    if (size <= 4) {
+        u32 v = FIELD_GET(SMC_RESULT_VALUE, r);
+        memcpy(buf, &v, size);
+    } else {
+        memcpy(buf, smc->shmem, size);
+    }
+    return (int)size;
+}
+#endif
+
 int smc_write_u32(smc_dev_t *smc, u32 key, u32 value)
 {
     memcpy(smc->shmem, &value, sizeof(value));

@@ -98,6 +98,14 @@ static int get_function(int node, const char *name, struct adt_function2 *f, u32
     return 0;
 }
 
+#ifdef RTC_ANCHOR
+/* The SMC session opened for the rail (never quiesced, see above), or NULL; the RTC anchor reuses it. */
+smc_dev_t *pcie_wlan_smc(void)
+{
+    return wlan_smc;
+}
+#endif
+
 int pcie_wlan_rail_on(const char *controller_path)
 {
     struct adt_function2 ctl, reg_on;

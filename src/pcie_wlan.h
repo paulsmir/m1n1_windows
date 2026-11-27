@@ -7,6 +7,10 @@
 
 /* WIFI_PCIE_LINK build only (CFG PCIE_WLAN_LINK); see pcie_wlan.c. */
 int pcie_wlan_rail_on(const char *controller_path);
+#ifdef RTC_ANCHOR
+#include "smc.h"
+smc_dev_t *pcie_wlan_smc(void);
+#endif
 int pcie_wlan_port_refclk(u64 port_base, u64 port_phy_base);
 int pcie_wlan_perst_release(int bridge_offset);
 extern bool pcie_wlan_perst_first;

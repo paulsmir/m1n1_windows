@@ -11,6 +11,9 @@
 #include "pcie_shutdown_policy.h"
 #endif
 #include "pmgr.h"
+#ifdef RTC_ANCHOR
+#include "rtc_anchor.h"
+#endif
 #include "string.h"
 #include "tunables.h"
 #include "utils.h"
@@ -764,6 +767,9 @@ int pcie_init(void)
 
     if (success)
         pcie_initialized = true;
+#ifdef RTC_ANCHOR
+    rtc_anchor_publish(); /* B20 stage 1: needs the SMC session the wireless rail opened */
+#endif
 
     return success ? 0 : -1;
 }
