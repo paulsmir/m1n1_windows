@@ -24,6 +24,9 @@
 #endif
 #define HV_AGX_LOCAL_PRIVATE_BYTES UINT64_C(0x4000000)
 #define HV_AGX_LOCAL_BACKEND_BYTES UINT64_C(0x800000)
+/* The KMD keeps the top of segment 2 as two 64-KiB scan-out scratch surfaces
+ * (render_memory.h ADMISSION_SCANOUT_SCRATCH_BYTES; a host test pins both). */
+#define HV_AGX_LOCAL_SCANOUT_SCRATCH_BYTES UINT64_C(0x20000)
 #define HV_AGX_LOCAL_MIN_SEGMENT_BYTES UINT64_C(0x4000000)
 #define HV_AGX_LOCAL_MIN_BYTES                                                 \
     (HV_AGX_LOCAL_MIN_SEGMENT_BYTES + HV_AGX_LOCAL_PRIVATE_BYTES + HV_AGX_LOCAL_BACKEND_BYTES)

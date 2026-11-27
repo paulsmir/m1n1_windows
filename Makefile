@@ -253,6 +253,12 @@ CFG += HV_AGX_REAL_OFF
 CFLAGS += -DHV_AGX_REAL_OFF=1
 HV_EL2_LEVER_OBJECTS += pmgr_ps_unused.o pmgr_resolve.o
 endif
+# B23 H1 (2): the GPUVA broker refuses the KMD backend arena and the scan-out
+# scratch on every grant path; default off, the default build stays bit-identical.
+ifeq ($(AGX_GPUVA_DENY_BACKEND),1)
+CFG += AGX_GPUVA_DENY_BACKEND
+CFLAGS += -DAGX_GPUVA_DENY_BACKEND=1
+endif
 ifeq ($(HV_IDLE_STATS),1)
 CFG += HV_IDLE_STATS
 CFLAGS += -DHV_IDLE_STATS=1

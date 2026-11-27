@@ -112,6 +112,15 @@ struct hv_agx_gpuva_v5 {
     /* Attached request/response page; never a table or a backing. */
     uint64_t mailbox_pa;
     bool active, tainted;
+#ifdef AGX_GPUVA_DENY_BACKEND
+    /* B23 H1 (2): the KMD backend arena [arena_base, +arena_bytes) and the
+     * scan-out scratch [scratch_base, local end) are never a table, a backing
+     * or the mailbox. Set by hv_agx_gpuva_v5_configure_deny; refusals are
+     * counted (deny_refusals) and the first few reported by the caller. */
+    uint64_t arena_base, arena_bytes, scratch_base;
+    uint64_t deny_refusals, deny_last_ipa;
+    unsigned deny_last_command;
+#endif
 };
 
 enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_init(
@@ -119,6 +128,13 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_init(
 enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_configure_local(
     struct hv_agx_gpuva_v5 *, uint64_t base, uint64_t bytes,
     uint64_t private_bytes);
+#ifdef AGX_GPUVA_DENY_BACKEND
+/* After configure_local, before any process exists: backend_bytes after the
+ * private span and the top scratch_bytes of segment 2 are refused on every
+ * grant path (register/shared backing, tables, roots, mailbox). */
+enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_configure_deny(
+    struct hv_agx_gpuva_v5 *, uint64_t backend_bytes, uint64_t scratch_bytes);
+#endif
 enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_verify(struct hv_agx_gpuva_v5 *);
 enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_validate_envelope(
     const struct hv_agx_gpuva_v5 *, uint64_t epoch, unsigned command,

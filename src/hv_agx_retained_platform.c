@@ -300,6 +300,18 @@ done:
     if (request_powered &&
         hv_agx_gpuva_v5_verify(&gpuva_v5) == HV_AGX_GPUVA_V5_TAINTED)
         result = HV_AGX_GPUVA_V5_TAINTED;
+#ifdef AGX_GPUVA_DENY_BACKEND
+    {
+        /* B23 H1 (2) receipt: the first refusals of the epoch, then the count. */
+        static uint64_t deny_reported;
+        if (gpuva_v5.deny_refusals > deny_reported && deny_reported < 8) {
+            deny_reported = gpuva_v5.deny_refusals;
+            printf("HV: GPUVA v5 DENY cmd=%u kind=%u pid=%lu ipa=0x%lx refusals=%lu\n",
+                   q->Command, gpuva_v5.deny_last_command, (unsigned long)q->ProcessId,
+                   (unsigned long)gpuva_v5.deny_last_ipa, (unsigned long)gpuva_v5.deny_refusals);
+        }
+    }
+#endif
     if (result == HV_AGX_GPUVA_V5_CAPACITY && !gpuva_capacity_reported) {
         /* EXP1323 receipt-only: the first CAPACITY of the boot with the live
          * table records by level and by owner, once. */
@@ -392,6 +404,17 @@ static void execute(void *context, const AGX_RR_REQUEST *q, AGX_RR_RESPONSE *r)
                         &gpuva_v5,public_base,public_bytes,UINT64_C(0x4000000));
                 else
                     v5_status = HV_AGX_GPUVA_V5_INVALID;
+#ifdef AGX_GPUVA_DENY_BACKEND
+                /* B23 H1 (2): the backend arena and the scan-out scratch, from
+                 * the receipt sizes; a failure keeps the broker inactive. */
+                if (v5_status == HV_AGX_GPUVA_V5_OK)
+                    v5_status = hv_agx_gpuva_v5_configure_deny(&gpuva_v5,
+                        HV_AGX_LOCAL_BACKEND_BYTES, HV_AGX_LOCAL_SCANOUT_SCRATCH_BYTES);
+                printf("HV: GPUVA v5 deny status=%u arena=0x%lx+0x%lx scratch=0x%lx..0x%lx\n",
+                       v5_status, (unsigned long)gpuva_v5.arena_base,
+                       (unsigned long)gpuva_v5.arena_bytes, (unsigned long)gpuva_v5.scratch_base,
+                       (unsigned long)(gpuva_v5.local_base + gpuva_v5.local_bytes));
+#endif
                 if (v5_status != HV_AGX_GPUVA_V5_OK)
                     gpuva_v5.active = false;
                 printf("HV: GPUVA broker v5 init=%u epoch=%llu\n",

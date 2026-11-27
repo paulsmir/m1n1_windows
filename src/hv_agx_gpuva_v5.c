@@ -36,6 +36,28 @@ static void local_set_grant(struct hv_agx_gpuva_v5 *b, unsigned owner,
     else *word &= ~bit;
 }
 
+#ifdef AGX_GPUVA_DENY_BACKEND
+/* B23 H1 (2): an address in the backend arena or the scan-out scratch. */
+static bool deny_hit(const struct hv_agx_gpuva_v5 *b, uint64_t a)
+{
+    const uint64_t local_end = b->local_base + b->local_bytes;
+    return (b->arena_bytes && a >= b->arena_base && a - b->arena_base < b->arena_bytes) ||
+           (b->scratch_base && a >= b->scratch_base && a < local_end);
+}
+static bool denied(struct hv_agx_gpuva_v5 *b, uint64_t ipa, uint64_t pa,
+                   unsigned command)
+{
+    if (!deny_hit(b, ipa) && !deny_hit(b, pa)) return false;
+    ++b->deny_refusals;
+    b->deny_last_ipa = ipa;
+    b->deny_last_command = command;
+    return true;
+}
+#define DENY_CMD_BACKING 1u
+#define DENY_CMD_TABLE 2u
+#define DENY_CMD_MAILBOX 3u
+#endif
+
 /* Count a published leaf descriptor that maps a local-reserve page. */
 static void local_leaf_ref(struct hv_agx_gpuva_v5 *b, uint64_t descriptor,
                            bool add)
@@ -275,6 +297,9 @@ static enum hv_agx_gpuva_v5_result table_add(struct hv_agx_gpuva_v5 *b,
     if (!pa || (pa & (HV_AGX_GPUVA_V5_PAGE - 1)) || pa >= (UINT64_C(1) << 40) ||
         pa == b->mailbox_pa)
         return HV_AGX_GPUVA_V5_OWNERSHIP;
+#ifdef AGX_GPUVA_DENY_BACKEND
+    if (denied(b, ipa, pa, DENY_CMD_TABLE)) return HV_AGX_GPUVA_V5_OWNERSHIP;
+#endif
     entries = b->ops.map_page(b->ops.context, ipa, pa);
     if (!entries) return HV_AGX_GPUVA_V5_OWNERSHIP;
     /* Registration must not import an unvalidated page-table graph.  Every
@@ -469,6 +494,31 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_register_table(
     return table_add(b, (unsigned)owner, table_ipa, level);
 }
 
+#ifdef AGX_GPUVA_DENY_BACKEND
+enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_configure_deny(
+    struct hv_agx_gpuva_v5 *b, uint64_t backend_bytes, uint64_t scratch_bytes)
+{
+    unsigned index;
+    uint64_t arena;
+    if (!b || !b->active || !b->local_bytes || b->arena_bytes || b->scratch_base ||
+        !backend_bytes || !scratch_bytes ||
+        ((backend_bytes | scratch_bytes) & (HV_AGX_GPUVA_V5_PAGE - 1u)) ||
+        scratch_bytes >= b->local_bytes)
+        return HV_AGX_GPUVA_V5_INVALID;
+    arena = b->local_base + b->local_bytes + b->private_bytes;
+    if (arena < b->local_base || arena > UINT64_MAX - backend_bytes)
+        return HV_AGX_GPUVA_V5_INVALID;
+    for (index = 0; index < HV_AGX_GPUVA_V5_PROCESSES; ++index)
+        if (b->processes[index].live) return HV_AGX_GPUVA_V5_BUSY;
+    if (b->mailbox_pa && (b->mailbox_pa >= arena && b->mailbox_pa - arena < backend_bytes))
+        return HV_AGX_GPUVA_V5_BUSY;
+    b->arena_base = arena;
+    b->arena_bytes = backend_bytes;
+    b->scratch_base = b->local_base + b->local_bytes - scratch_bytes;
+    return HV_AGX_GPUVA_V5_OK;
+}
+#endif
+
 static enum hv_agx_gpuva_v5_result register_backing(
     struct hv_agx_gpuva_v5 *b, uint64_t id, uint64_t generation,
     uint64_t allocation_generation, uint64_t page_ipa, bool shared)
@@ -489,6 +539,9 @@ static enum hv_agx_gpuva_v5_result register_backing(
     if (!pa || (pa & (HV_AGX_GPUVA_V5_PAGE - 1)) || pa >= (UINT64_C(1) << 40) ||
         pa == b->mailbox_pa)
         return HV_AGX_GPUVA_V5_OWNERSHIP;
+#ifdef AGX_GPUVA_DENY_BACKEND
+    if (denied(b, page_ipa, pa, DENY_CMD_BACKING)) return HV_AGX_GPUVA_V5_OWNERSHIP;
+#endif
     for (i = 0; i < HV_AGX_GPUVA_V5_TABLES; ++i)
         if (b->tables[i].live && b->tables[i].pa == pa)
             return HV_AGX_GPUVA_V5_OWNERSHIP;
@@ -893,6 +946,9 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_attach_mailbox(
     pa = HV_V5_SPAN(HV_V5_SP_TRANSLATE, b->ops.translate_page(b->ops.context, ipa));
     if (!pa || (pa & (HV_AGX_GPUVA_V5_PAGE - 1)) || pa >= (UINT64_C(1) << 40))
         return HV_AGX_GPUVA_V5_OWNERSHIP;
+#ifdef AGX_GPUVA_DENY_BACKEND
+    if (denied(b, ipa, pa, DENY_CMD_MAILBOX)) return HV_AGX_GPUVA_V5_OWNERSHIP;
+#endif
     for (i = 0; i < HV_AGX_GPUVA_V5_TABLES; ++i)
         if (b->tables[i].live &&
             (b->tables[i].pa == pa || b->tables[i].ipa == ipa))
