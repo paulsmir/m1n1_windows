@@ -253,6 +253,13 @@ CFG += HV_AGX_REAL_OFF
 CFLAGS += -DHV_AGX_REAL_OFF=1
 HV_EL2_LEVER_OBJECTS += pmgr_ps_unused.o pmgr_resolve.o
 endif
+# TDR H1 drill: host-armed trace of the guest's GPU ASC control/mailbox accesses (src/hv_asc_trace.c); default off,
+# the default build stays bit-identical. Armed only by P_HV_ASC_TRACE; nothing traps outside an armed window.
+ifeq ($(AGX_ASC_TRACE),1)
+CFG += AGX_ASC_TRACE
+CFLAGS += -DAGX_ASC_TRACE=1
+HV_EL2_LEVER_OBJECTS += hv_asc_trace.o
+endif
 # B23 H1 (1): exclusive/shared-by-identity local-reserve grants after the KMD's
 # NEGOTIATE_LOCAL (QUERY_CAPS bit 8); default off, the default build stays bit-identical.
 ifeq ($(AGX_GPUVA_LOCAL_EXCLUSIVE),1)

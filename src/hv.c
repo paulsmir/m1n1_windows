@@ -206,6 +206,9 @@ static void hv_configure_guest_wfi(void)
 #if defined(HV_PMGR_PS_UNUSED) || defined(HV_LEVER_PS_AUTO_ALL)
 #include "pmgr_ps_unused.h"
 #endif
+#ifdef AGX_ASC_TRACE
+#include "hv_asc_trace.h"
+#endif
 bool hv_init(void)
 {
     if (__atomic_load_n(&hv_guest_quarantine_active,__ATOMIC_ACQUIRE)) return false;
@@ -428,6 +431,9 @@ void hv_start(void *entry, u64 regs[4])
 
     memset(hv_should_exit, 0, sizeof(hv_should_exit));
     memset(hv_started_cpus, 0, sizeof(hv_started_cpus));
+#ifdef AGX_ASC_TRACE
+    hv_asc_trace_prepare(); /* after the launcher's MMIO mapping, before the guest runs */
+#endif
 
     hv_started_cpus[boot_cpu_idx] = true;
 
@@ -1465,6 +1471,9 @@ void hv_tick(struct exc_info *ctx)
     }
     HV_EL2T_SPAN(HV_EL2T_SP_VUART, hv_vuart_poll());
     HV_EL2T_SPAN(HV_EL2T_SP_ANS, hv_ans_tick());
+#ifdef AGX_ASC_TRACE
+    hv_asc_trace_tick();
+#endif
 #ifdef HV_USB_TYPEC_OBSERVE
     hv_usb_observe_tick();
 #endif

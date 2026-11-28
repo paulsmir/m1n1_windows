@@ -39,6 +39,9 @@
 #include "utils.h"
 #include "xnuboot.h"
 #include "hv_psci.h"
+#ifdef AGX_ASC_TRACE
+#include "hv_asc_trace.h"
+#endif
 
 #include "minilzlib/minlzma.h"
 #include "tinf/tinf.h"
@@ -547,6 +550,11 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             printf("pcie-wlan: PERST#-first policy %d (applies at the next pcie_init)\n", pcie_wlan_perst_first);
             reply->retval = 1;
             break;
+#ifdef AGX_ASC_TRACE
+        case P_HV_ASC_TRACE:
+            reply->retval = hv_asc_trace_op(request->args[0]);
+            break;
+#endif
         case P_HV_SERROR_POLICY: {
             extern struct hv_serror_policy hv_serror_policy;
             hv_serror_policy.inject = request->args[0] != 0;
