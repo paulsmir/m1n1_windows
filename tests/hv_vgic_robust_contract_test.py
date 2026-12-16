@@ -35,4 +35,11 @@ assert "active" not in enable.replace("ACTIVE", ""), enable
 assert write_path.count("case GIC_REDIST_ICENABLER0:") == 1
 assert "*val = redistributors[cpu_num].sgi_region.gicr_icenabler0;" in read_path
 
+# Both register switches serve unmodelled offsets RAZ/WI through the helper.
+defaults = [redist[m.start():redist.index("break;", m.start())]
+            for m in re.finditer(r"default:", redist)]
+assert len(defaults) == 2, len(defaults)
+for d in defaults:
+    assert "register_handled = hv_vgic_redist_unmodelled_access(relative_addr, write, val);" in d, d
+
 print("hv_vgic_robust_contract_test: PASS")

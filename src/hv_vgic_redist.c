@@ -49,3 +49,18 @@ u32 hv_vgic_redist_enable_write(u32 enabled, u32 val, bool set_reg)
      */
     return set_reg ? (enabled | val) : (enabled & ~val);
 }
+
+bool hv_vgic_redist_unmodelled_access(u64 reg, bool write, u64 *val)
+{
+    /*
+     * IHI 0069, GICR register map: offsets this model does not implement are Reserved
+     * (RES0) or IMPLEMENTATION DEFINED; serve them RAZ/WI.  They used to be reported as
+     * unhandled, which turns a guest probe of one register into a stopped guest.
+     */
+    (void)reg;
+    if (!val)
+        return false;
+    if (!write)
+        *val = 0;
+    return true;
+}

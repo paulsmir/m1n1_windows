@@ -79,8 +79,24 @@ static void test_enable_set_and_clear_share_one_state(void)
     assert(en == 0);
 }
 
+static void test_unmodelled_offsets_are_raz_wi(void)
+{
+    /* Reserved GICR offsets are RES0 (IHI 0069 GICR register map): RAZ/WI, the access
+     * completes.  It used to be reported unhandled, which stops the guest. */
+    const u64 regs[] = {0x20, 0x80, 0xffe8 /* PIDR2 */, 0x10004, 0x10d04, 0x1fffc};
+    for (unsigned i = 0; i < sizeof(regs) / sizeof(regs[0]); i++) {
+        u64 val = 0x1234;
+        assert(hv_vgic_redist_unmodelled_access(regs[i], false, &val));
+        assert(val == 0);
+        val = 0x5678;
+        assert(hv_vgic_redist_unmodelled_access(regs[i], true, &val));
+        assert(val == 0x5678); /* a write never modifies the guest's value */
+    }
+}
+
 int main(void)
 {
+    test_unmodelled_offsets_are_raz_wi();
     test_enable_set_and_clear_share_one_state();
     test_syncr_reads_not_busy();
     test_write_only_lpi_registers_read_zero();

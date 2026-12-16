@@ -38,6 +38,12 @@ bool hv_vgic_redist_fixed_read(u64 reg, u64 *val);
  */
 u32 hv_vgic_redist_enable_write(u32 enabled, u32 val, bool set_reg);
 
+/*
+ * Access to an offset inside a decoded RD_base/SGI_base frame that this model does not
+ * implement.  Returns true when the access is complete (read value in *val).
+ */
+bool hv_vgic_redist_unmodelled_access(u64 reg, bool write, u64 *val);
+
 bool hv_vgic_redist_decode(u64 addr, u64 base, u32 num_cpus,
                            struct hv_vgic_redist_addr *out);
 

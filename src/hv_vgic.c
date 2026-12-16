@@ -1111,6 +1111,20 @@ static bool handle_vgic_dist_access(struct exc_info *ctx, u64 addr, u64 *val, bo
 
 
 //
+// First eight unmodelled redistributor accesses are printed (they are served RAZ/WI), so a
+// hardware run shows which register a guest reached for.
+//
+static u32 redist_unmodelled_count;
+
+static void note_redist_unmodelled(u32 cpu, u64 reg, bool write)
+{
+    u32 n = __atomic_add_fetch(&redist_unmodelled_count, 1, __ATOMIC_RELAXED);
+    if (n <= 8)
+        printf("HV vGIC: unmodelled GICR frame=%u reg=0x%lx %s -> RAZ/WI (count=%u)\n", cpu,
+               (unsigned long)reg, write ? "write" : "read", n);
+}
+
+//
 // Description:
 //   the vGIC guest interrupt handler for redistributor writes.
 //
@@ -1523,9 +1537,11 @@ static bool handle_vgic_redist_access(struct exc_info *ctx, u64 addr, u64 *val, 
                 break;
             default:
                 //
-                // an unimplemented register.
+                // An unmodelled register: RAZ/WI (see hv_vgic_redist_unmodelled_access).
                 //
                 unimplemented_reg_accessed = true;
+                register_handled = hv_vgic_redist_unmodelled_access(relative_addr, write, val);
+                note_redist_unmodelled(cpu_num, relative_addr, write);
                 break;
         }
     }
@@ -1663,9 +1679,11 @@ static bool handle_vgic_redist_access(struct exc_info *ctx, u64 addr, u64 *val, 
                 break;
             default:
                 //
-                // an unimplemented register.
+                // An unmodelled register: RAZ/WI (see hv_vgic_redist_unmodelled_access).
                 //
                 unimplemented_reg_accessed = true;
+                register_handled = hv_vgic_redist_unmodelled_access(relative_addr, write, val);
+                note_redist_unmodelled(cpu_num, relative_addr, write);
                 break;
         }
         
