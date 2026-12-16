@@ -7,6 +7,7 @@ trap 'rm -rf "$build_dir"' EXIT HUP INT TERM
 cc=${CC:-cc}
 
 all_tests="
+apcie_wifi_layout_test
 hv_agx_retained_ram_test
 afk_raw_router_test
 afk_command_test
@@ -504,6 +505,10 @@ for name in "$@"; do
             ;;
         hv_launch_preflight_test)
             sources="$sources src/hv_launch_preflight.c src/hv_launch_contract.c"
+            ;;
+        apcie_wifi_layout_test)
+            definitions="$definitions -DAPCIE_WIFI_LAYOUT_HOST_TEST"
+            sources="$sources src/apcie_wifi_layout.c"
             ;;
         hv_launch_golden_j313_test)
             sources="$sources src/hv_launch_golden_j313.c src/hv_launch_contract.c"
