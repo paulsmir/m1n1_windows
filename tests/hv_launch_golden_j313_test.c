@@ -68,8 +68,6 @@ static void coverage(void)
         printf("  route %u->%u %-9s %s\n", r->physical_irq, r->vintid, owner_name[r->owner],
                st == 1 ? "C" : st == 0 ? "MISSING(M2)" : "DESIGN");
         rep += st == 1; miss += st == 0; design += st == 2;
-        if (st == 0)
-            assert(r->physical_irq == 695 && r->vintid == 695);
     }
     for (uint32_t i = 0; i < gen[3].mapping_count; i++) {
         const struct hv_golden_v2_mapping *m = &gen[3].mappings[i];
@@ -78,15 +76,12 @@ static void coverage(void)
                (unsigned long long)m->size, (unsigned long long)m->attributes, owner_name[m->owner],
                st == 1 ? "C" : st == 0 ? "MISSING(M2)" : "DESIGN");
         rep += st == 1; miss += st == 0; design += st == 2;
-        if (st == 0)
-            assert((m->ipa == 0xbfe00000ULL && m->size == 0x200000) ||
-                   (m->ipa == 0xc0000000ULL && m->size == 0x1000000));
     }
-    printf("  totals: reproduced %u, missing %u (route 695, ECAM filter 0xbfe00000, BAR trap 0xc0000000), host traps %u\n",
-           rep, miss, design);
-    printf("  missing and not contract-visible (M2): Wi-Fi PCIe link (pcie_init before hv_init), DMA window (DART "
-           "SID 1), SError inject policy, ECAM function-set learning\n");
-    assert(miss == 3 && design == 24 && rep == 13 + 61 - 3 - 24); /* 11 host traps + 13 sub-page SW maps around them */
+    printf("  totals: reproduced %u/%u, missing %u, host traps %u (11 Python traps + 13 sub-page SW maps)\n",
+           rep, rep + miss, miss, design);
+    /* M2 done: the Wi-Fi route 695 and the ECAM filter / BAR trap mappings come from hv_autonomous_wifi.c, as do the
+     * contract-invisible link bring-up, DMA window and SError policy. */
+    assert(miss == 0 && design == 24 && rep == 50);
 }
 
 static bool route_in(const struct hv_contract_snapshot *s, uint32_t phys, uint32_t vint)

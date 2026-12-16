@@ -33,12 +33,14 @@
 #define HV_AUTONOMOUS_AGX_G2_BROKER    0x40u   /* WOM1_AGX_G2_POWER_BROKER=1 */
 #define HV_AUTONOMOUS_CPPC             0x80u   /* WOM1_CPPC=1 (P_HV_MAP_CPPC) */
 #define HV_AUTONOMOUS_EXPANDED_RAM     0x100u  /* --guest-ram-profile expanded */
+/* WOM1_WIFI_PCIE=1 + _BAR_TRAP + _INTX + _DMA + WOM1_HV_SERROR_INJECT=1: the Wi-Fi/BT APCIE bundle (M2) */
+#define HV_AUTONOMOUS_WIFI_PCIE        0x200u
 /* WOM1_PCPU_PSTATE: 0 keeps cpufreq_init's P-cluster default, 1..12 request
  * that non-turbo P-state (13..15 are turbo and rejected, j313_cpufreq.py). */
 #define HV_AUTONOMOUS_PCPU_PSTATE_SHIFT 12u
 #define HV_AUTONOMOUS_PCPU_PSTATE_MASK  0xf000u
 #define HV_AUTONOMOUS_PCPU_PSTATE_MAX   12u
-#define HV_AUTONOMOUS_KNOWN_FLAGS      0xf1ffu
+#define HV_AUTONOMOUS_KNOWN_FLAGS      0xf3ffu
 
 /*
  * This header begins at m1n1's _payload_start. All multibyte fields are

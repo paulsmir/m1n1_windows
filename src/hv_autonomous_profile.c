@@ -37,6 +37,7 @@ bool hv_autonomous_profile_decode(uint32_t flags, struct hv_autonomous_profile *
     out->agx_g2_broker = flags & HV_AUTONOMOUS_AGX_G2_BROKER;
     out->cppc = flags & HV_AUTONOMOUS_CPPC;
     out->expanded_ram = flags & HV_AUTONOMOUS_EXPANDED_RAM;
+    out->wifi_pcie = flags & HV_AUTONOMOUS_WIFI_PCIE;
     out->pcpu_pstate =
         (flags & HV_AUTONOMOUS_PCPU_PSTATE_MASK) >> HV_AUTONOMOUS_PCPU_PSTATE_SHIFT;
     return true;

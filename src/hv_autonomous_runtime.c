@@ -22,6 +22,7 @@
 #include "hv_launch_preflight.h"
 #include "hv_autonomous_layout.generated.h"
 #include "hv_cppc.h"
+#include "hv_autonomous_wifi.h"
 #include "hv_autonomous_memory.h"
 #include "hv_autonomous_platform.h"
 #include "hv_autonomous_profile.h"
@@ -547,6 +548,7 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
                 .apple_input_declared = adt_path_offset(adt, "/arm-io/spi3/ipd") >= 0,
                 .expanded_ram = runtime->profile.expanded_ram,
                 .ans_direct = runtime->profile.ans_direct,
+                .wifi_pcie = runtime->profile.wifi_pcie,
             };
             if (!hv_launch_golden_j313_init(runtime->golden, &golden_options)) {
                 printf("PREFLIGHT FAIL checkpoint=PRE_HV_INIT reason=golden\n");
@@ -586,7 +588,15 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
             }
             printf("PREFLIGHT PASS checkpoint=PLATFORM component=cpufreq\n");
             iodev_console_kick();
-            return apply_cpu_operating_point(&runtime->profile);
+            if (!apply_cpu_operating_point(&runtime->profile))
+                return false;
+            /* Assisted HV.init(): WOM1_WIFI_PCIE=1 trains the Wi-Fi port before hv_init (which keeps it). */
+            if (runtime->profile.wifi_pcie && !hv_autonomous_wifi_link()) {
+                printf("PREFLIGHT FAIL checkpoint=PLATFORM reason=wifi-link\n");
+                iodev_console_kick();
+                return false;
+            }
+            return true;
         }
         case HV_AUTONOMOUS_STAGE_DECOMPRESS: {
             u32 source_size = payload->compressed_size;
@@ -618,6 +628,14 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
         case HV_AUTONOMOUS_STAGE_PCI_NVME:
             if (!hv_pci_init(layout->pci_ecam, layout->pci_bar_window, layout->nvme_vintid))
                 return false;
+            /* Assisted map_pci(): the real APCIE as segment 1 right after the emulated NVMe segment 0. */
+            if (runtime->profile.wifi_pcie &&
+                !hv_autonomous_wifi_map(layout->pci_ecam, layout->pci_bar_window, layout->low_mem_ipa,
+                                        layout->low_mem_size)) {
+                printf("PREFLIGHT FAIL checkpoint=PCI_NVME reason=wifi-map\n");
+                iodev_console_kick();
+                return false;
+            }
             /* HV.init() map_ans_native_broker() with WOM1_STORAGE_MODE=ANS_NATIVE
              * and WOM1_ANS_DIRECT=1: broker page, private ANS hooks, IRQ route
              * 590->960, then direct mode (controller released to the guest at

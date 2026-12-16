@@ -22,7 +22,7 @@ enum hv_golden_v2_owner {
 };
 
 /* standalone status per owner: 1 = C path creates it, 0 = not yet (M2), 2 = by design not reproduced */
-#define HV_GOLDEN_V2_OWNER_STATUS { 1, 1, 1, 1, 1, 1, 1, 2, 0 }
+#define HV_GOLDEN_V2_OWNER_STATUS { 1, 1, 1, 1, 1, 1, 1, 2, 1 }
 #define HV_GOLDEN_V2_OWNER_NAMES { "CORE", "VGIC", "INPUT", "AGX", "ANS", "LOWMEM", "CARVEOUT", "HOST_TRAP", "WIFI" }
 
 struct hv_golden_v2_route { uint32_t physical_irq, vintid, flags, device; uint8_t owner; };

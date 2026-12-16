@@ -61,7 +61,7 @@ int main(void)
     manifest.flags = HV_AUTONOMOUS_DISPLAY_PHYSICAL | (13u << HV_AUTONOMOUS_PCPU_PSTATE_SHIFT);
     expect_error(&manifest, available, HV_AUTONOMOUS_ERROR_FLAGS);
     manifest = valid_manifest();
-    manifest.flags = HV_AUTONOMOUS_DISPLAY_PHYSICAL | 0x200u;
+    manifest.flags = HV_AUTONOMOUS_DISPLAY_PHYSICAL | 0x400u; /* unknown bit (0x200 = Wi-Fi bundle since M2) */
     expect_error(&manifest, available, HV_AUTONOMOUS_ERROR_FLAGS);
 
     manifest = valid_manifest();

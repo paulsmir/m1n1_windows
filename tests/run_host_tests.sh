@@ -713,6 +713,8 @@ for name in "$@"; do
     echo "  HOSTCC  $name"
     # The lists above are fixed repository paths, not user-provided shell input.
     # shellcheck disable=SC2086
-    "$cc" -std=c11 -Wall -Wextra -Werror $definitions $sources -o "$build_dir/$name"
+    # STANDALONE_PROFILE: the standalone working-profile versions of the gated files are the ones under test (the
+    # default build compiles the standing versions; its image hash is the gate for those).
+    "$cc" -std=c11 -Wall -Wextra -Werror -DSTANDALONE_PROFILE=1 $definitions $sources -o "$build_dir/$name"
     "$build_dir/$name"
 done

@@ -12,7 +12,7 @@ int main(void)
     assert(hv_autonomous_flags_valid(HV_AUTONOMOUS_DISPLAY_PHYSICAL |
                                      HV_AUTONOMOUS_DEBUG_MONITOR));
     assert(!hv_autonomous_flags_valid(HV_AUTONOMOUS_DEBUG_MASK));
-    assert(!hv_autonomous_flags_valid(0x200));
+    assert(!hv_autonomous_flags_valid(0x400)); /* 0x200 is the Wi-Fi bundle (M2); 0x400 reserved */
     assert(!hv_autonomous_flags_valid(0x10000));
     assert(!hv_autonomous_flags_valid(13u << HV_AUTONOMOUS_PCPU_PSTATE_SHIFT));
     assert(!hv_autonomous_flags_valid(15u << HV_AUTONOMOUS_PCPU_PSTATE_SHIFT));
@@ -96,6 +96,13 @@ int main(void)
     assert(hv_autonomous_profile_decode(working, &profile));
     assert(profile.physical_display && !profile.virtual_display && !profile.debug_host);
     assert(profile.ans_direct && profile.agx_g2_broker && profile.cppc && profile.expanded_ram);
+    assert(!profile.wifi_pcie);
+    /* M2: the Wi-Fi/BT APCIE bundle is its own bit 0x200 */
+    assert(HV_AUTONOMOUS_WIFI_PCIE == 0x200u && (HV_AUTONOMOUS_KNOWN_FLAGS & 0x200u));
+    assert(hv_autonomous_profile_decode(HV_AUTONOMOUS_EXPANDED_RAM | HV_AUTONOMOUS_WIFI_PCIE, &profile));
+    assert(profile.wifi_pcie && profile.expanded_ram && !profile.ans_direct);
+    assert(!hv_autonomous_flags_valid(0x400u));
+    assert(hv_autonomous_profile_decode(working, &profile)); /* back to the bench working profile */
     assert(profile.pcpu_pstate == 12);
     hv_autonomous_profile_usb_plan(&profile, &usb);
     assert(usb.power_platform && !usb.start_debug_transport);

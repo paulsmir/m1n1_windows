@@ -45,7 +45,8 @@ OWNERS = {
     "CARVEOUT":   ("C", "de52a0f3: stage-2 RAM to mem_size_actual minus MCC carveouts (unmapped holes)"),
     "HOST_TRAP":  ("DESIGN", "assisted Python PMGR HACK / CPU_START traps and the sub-page SW maps around them; "
                              "standalone uses native C hooks (mappings are outside the standalone schema)"),
-    "WIFI":       ("M2", "Wi-Fi/BT APCIE: ECAM filter 0xbfe00000, BAR trap 0xc0000000, INTx 695 (WOM1_WIFI_PCIE*)"),
+    "WIFI":       ("C", "hv_autonomous_wifi.c (manifest bit 0x200): ECAM filter 0xbfe00000, BAR trap 0xc0000000, "
+                         "INTx 695, DMA window, SError inject (the assisted WOM1_WIFI_PCIE* steps)"),
 }
 
 # Route rules: (physical, vintid) -> owner

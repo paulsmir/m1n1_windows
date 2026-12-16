@@ -21,6 +21,7 @@ struct hv_autonomous_profile {
     bool agx_g2_broker;
     bool cppc;
     bool expanded_ram;
+    bool wifi_pcie;
     uint32_t pcpu_pstate; /* 0 = keep the cpufreq_init default */
 };
 
