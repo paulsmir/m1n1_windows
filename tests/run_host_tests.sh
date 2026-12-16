@@ -102,6 +102,7 @@ hv_agx_scanout_v3_test
 scanout_emergency_test
 hv_sgi_pending_test
 hv_sgi_diag_test
+hv_sgi_target_test
 hv_vgic_diag_test
 hv_el2_levers_test
 hv_gfx_probe_test
@@ -644,6 +645,10 @@ for name in "$@"; do
         hv_psci_smc_test)
             definitions="-DHV_PSCI_SMC_HOST_TEST"
             sources="$sources src/hv_psci_smc.c"
+            ;;
+        hv_sgi_target_test)
+            definitions="-DHV_SGI_TARGET_HOST_TEST"
+            sources="$sources src/hv_sgi_target.c"
             ;;
         hv_vgic_redist_test)
             definitions="-DHV_VGIC_REDIST_HOST_TEST"

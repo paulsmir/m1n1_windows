@@ -12,6 +12,7 @@
 #include "hv_runtime_diag.h"
 #include "hv_sgi_diag.h"
 #include "hv_sgi_pending.h"
+#include "hv_sgi_target.h"
 #include "hv_watchdog_snapshot.h"
 #include "hv_wfx_policy.h"
 #include "assert.h"
@@ -993,39 +994,24 @@ static bool hv_handle_msr_unlocked(struct exc_info *ctx, u64 iss)
                 regs[rt] = 0;
             }
             else{
+                //
+                // Target decoding (IRM, Aff3.Aff2.Aff1, RS, TargetList) is the pure
+                // hv_sgi1r_targets(); an empty TargetList is a no-op, not a guest stop.
+                //
                 u64 sgir_value = regs[rt];
-                u32 aff1, aff2, aff3;
-                u32 aff0_targets;
-                int virq, irm, rs;
+                int virq = (sgir_value >> ICH_SGI_IRQ_SHIFT) & ICH_SGI_IRQ_MASK;
+                u64 mpidrs[HV_SGI_TARGET_MAX_CPUS];
+                u32 ncpus = num_cpus < (int)HV_SGI_TARGET_MAX_CPUS ? (u32)num_cpus
+                                                                    : HV_SGI_TARGET_MAX_CPUS;
+                u32 targets = 0;
 
-                rs = (sgir_value >> ICH_SGI_RS_SHIFT) & ICH_SGI_RS_MASK;
-                irm = (sgir_value >> ICH_SGI_IRQMODE_SHIFT) & ICH_SGI_IRQMODE_MASK;
-                virq = (sgir_value >> ICH_SGI_IRQ_SHIFT ) & ICH_SGI_IRQ_MASK;
-                aff1 = ICH_SGI_AFF1(sgir_value);
-                aff2 = ICH_SGI_AFF2(sgir_value);
-                aff3 = ICH_SGI_AFF3(sgir_value);
-                aff0_targets = sgir_value & ICH_SGI_TARGETLIST_MASK;
-
-                for(int cpu = 0; cpu < num_cpus; cpu++){
-                    if(irm == ICH_SGI_TARGET_OTHERS){
-                        if(smp_id() == cpu)
-                            continue;
-                    } else if(irm == ICH_SGI_TARGET_LIST){
-                        if(aff0_targets == 0)
-                            return false;
-                        u64 mpidr =  smp_get_mpidr(cpu);
-
-                        if(MPIDR_AFF3(mpidr) != aff3)
-                            continue;
-                        if(MPIDR_AFF2(mpidr) != aff2)
-                            continue;
-                        if(MPIDR_AFF1(mpidr) != aff1)
-                            continue;
-                        if(!(aff0_targets & BIT( MPIDR_AFF0(mpidr))))
-                            continue;
-                    } else{
-                        return false;
-                    }
+                for (u32 cpu = 0; cpu < ncpus; cpu++)
+                    mpidrs[cpu] = smp_get_mpidr(cpu);
+                if (!hv_sgi1r_targets(sgir_value, mpidrs, ncpus, smp_id(), &targets))
+                    return false;
+                for (u32 cpu = 0; cpu < ncpus; cpu++) {
+                    if (!(targets & BIT(cpu)))
+                        continue;
                     //
                     // Use the priority the TARGET core programmed for this SGI. It was
                     // hardcoded to 0x20, but SGI priorities are per-redistributor and Windows

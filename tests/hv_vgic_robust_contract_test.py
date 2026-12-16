@@ -42,4 +42,12 @@ assert len(defaults) == 2, len(defaults)
 for d in defaults:
     assert "register_handled = hv_vgic_redist_unmodelled_access(relative_addr, write, val);" in d, d
 
+# ICC_SGI1R_EL1 trap decodes targets through hv_sgi1r_targets(); no empty-list guest stop.
+exc = (ROOT / "src/hv_exc.c").read_text()
+sgi = exc[exc.index("case SYSREG_ISS(ICC_SGI1R_EL1):"):]
+sgi = sgi[:sgi.index("/* m1n1_windows change - advertise GIC */")]
+assert "hv_sgi1r_targets(sgir_value, mpidrs, ncpus, smp_id(), &targets)" in sgi, sgi
+assert "aff0_targets == 0" not in sgi
+assert "hv_vgic3_queue_sgi(cpu, virq);" in sgi
+
 print("hv_vgic_robust_contract_test: PASS")
