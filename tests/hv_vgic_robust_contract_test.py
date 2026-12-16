@@ -24,4 +24,15 @@ syncr = case_body(read_path, "GIC_REDIST_SYNCR")
 assert "gicr_iidr" not in syncr, syncr
 assert "hv_vgic_redist_fixed_read(relative_addr, val)" in syncr, syncr
 
+# GICR_ISENABLER0/ICENABLER0 writes update one enable mask through the helper and leave the
+# active fields alone; ICENABLER0 reads the same mask.
+write_path = redist[:redist.index("The guest is attempting to read a register.")]
+enable = write_path[write_path.index("case GIC_REDIST_ISENABLER0:"):]
+enable = enable[:enable.index("break;")]
+assert "case GIC_REDIST_ICENABLER0:" in enable
+assert "hv_vgic_redist_enable_write(" in enable
+assert "active" not in enable.replace("ACTIVE", ""), enable
+assert write_path.count("case GIC_REDIST_ICENABLER0:") == 1
+assert "*val = redistributors[cpu_num].sgi_region.gicr_icenabler0;" in read_path
+
 print("hv_vgic_robust_contract_test: PASS")

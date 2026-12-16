@@ -32,6 +32,12 @@ struct hv_vgic_redist_addr {
  */
 bool hv_vgic_redist_fixed_read(u64 reg, u64 *val);
 
+/*
+ * GICR_ISENABLER0 (set_reg) / GICR_ICENABLER0 (!set_reg) write: returns the new SGI/PPI enable
+ * mask.  Both registers read that same mask.
+ */
+u32 hv_vgic_redist_enable_write(u32 enabled, u32 val, bool set_reg);
+
 bool hv_vgic_redist_decode(u64 addr, u64 base, u32 num_cpus,
                            struct hv_vgic_redist_addr *out);
 

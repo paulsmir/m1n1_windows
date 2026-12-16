@@ -4,6 +4,8 @@
 
 #include "../src/hv_vgic_redist.h"
 
+#define BIT32(n) (1u << (n))
+
 static void test_decodes_every_redistributor_frame(void)
 {
     const uint64_t base = 0xf10000000ULL;
@@ -59,8 +61,27 @@ static void test_write_only_lpi_registers_read_zero(void)
     assert(val == 7);
 }
 
+static void test_enable_set_and_clear_share_one_state(void)
+{
+    /* IHI 0069 GICR_ISENABLER0 / GICR_ICENABLER0: write 1 sets / clears the enable, write 0
+     * has no effect; both read the current enable state. */
+    u32 en = 0;
+    en = hv_vgic_redist_enable_write(en, BIT32(17) | BIT32(18), true);
+    assert(en == (BIT32(17) | BIT32(18)));
+    en = hv_vgic_redist_enable_write(en, BIT32(2), true);
+    assert(en == (BIT32(2) | BIT32(17) | BIT32(18)));
+    /* Disabling the virtual timer PPI must clear it and nothing else. */
+    en = hv_vgic_redist_enable_write(en, BIT32(18), false);
+    assert(en == (BIT32(2) | BIT32(17)));
+    en = hv_vgic_redist_enable_write(en, 0, false);
+    assert(en == (BIT32(2) | BIT32(17)));
+    en = hv_vgic_redist_enable_write(en, 0xffffffffu, false);
+    assert(en == 0);
+}
+
 int main(void)
 {
+    test_enable_set_and_clear_share_one_state();
     test_syncr_reads_not_busy();
     test_write_only_lpi_registers_read_zero();
     test_decodes_every_redistributor_frame();

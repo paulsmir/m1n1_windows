@@ -39,3 +39,13 @@ bool hv_vgic_redist_fixed_read(u64 reg, u64 *val)
             return false;
     }
 }
+
+u32 hv_vgic_redist_enable_write(u32 enabled, u32 val, bool set_reg)
+{
+    /*
+     * IHI 0069 GICR_ISENABLER0 / GICR_ICENABLER0: writing 1 sets / clears the enable of that
+     * SGI or PPI, writing 0 has no effect.  ICENABLER0 used to clear bits in the ACTIVE
+     * fields instead, so a disabled PPI stayed enabled.
+     */
+    return set_reg ? (enabled | val) : (enabled & ~val);
+}

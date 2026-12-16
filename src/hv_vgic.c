@@ -1358,66 +1358,18 @@ static bool handle_vgic_redist_access(struct exc_info *ctx, u64 addr, u64 *val, 
                 register_handled = true;
                 break;
             case GIC_REDIST_ISENABLER0:
-                // u32 value_is_enabler, value_ic_enabler, current_val;
-                // u32 irq_num;
-                value_is_enabler = redistributors[cpu_num].sgi_region.gicr_isactiver0;
-                value_ic_enabler = redistributors[cpu_num].sgi_region.gicr_icactiver0;
-                current_val = *val;
-
-                //
-                // if 1 is written to the bits in these registers, they need to read 1 in GICR_ICENABLER0 as well.
-                // also this is banked for the first 8 processor cores - so changes must reflect across all of them.
-                //
-                // There has to be a way more efficient way of doing this...
-                //
-
-                for(u32 i = 0; i < 32; i++) {
-                    if( ( (current_val & BIT(i)) != 0 ) && ( ( value_is_enabler & BIT(i) ) == 0) ) {
-                        value_is_enabler |= BIT(i);
-                        value_ic_enabler |= BIT(i);      
-                        irq_num = i;
-                        //
-                        // TODO: do the AIC operation associated with this.
-                        //        
-                    }
-                }
-                redistributors[cpu_num].sgi_region.gicr_isactiver0 = value_is_enabler;
-                redistributors[cpu_num].sgi_region.gicr_icactiver0 = value_ic_enabler;
-                //
-                // GICR_ISENABLER0 is set-enable: writing 1 enables an interrupt, writing
-                // 0 has no effect (disabling is done through GICR_ICENABLER0). A plain
-                // assignment cleared every other interrupt's enable - e.g. enabling the
-                // virtual timer (INTID 18) silently disabled the physical timer (17).
-                //
-                redistributors[cpu_num].sgi_region.gicr_isenabler0 |= *val;
-                register_handled = true;
-                break;
             case GIC_REDIST_ICENABLER0:
-                // u32 value_is_enabler, value_ic_enabler, current_val;
-                // u32 irq_num;
-                value_is_enabler = redistributors[cpu_num].sgi_region.gicr_isactiver0;
-                value_ic_enabler = redistributors[cpu_num].sgi_region.gicr_icactiver0;
-                current_val = *val;
-
                 //
-                // if 1 is written to the bits in these registers, they need to read 1 in GICD_ICENABLER[0:31] as well.
-                // also this is banked for the first 8 processor cores - so changes must reflect across all of them.
+                // One SGI/PPI enable state, read by both registers.  These writes used to
+                // set (ISENABLER0) or clear (ICENABLER0) the ACTIVE fields, and ICENABLER0
+                // never cleared the enable, so hv_vgic3_irq_enabled() kept reporting a
+                // PPI the guest had disabled.
                 //
-                // There has to be a way more efficient way of doing this...
-                //
-
-                for(u32 i = 0; i < 32; i++) {
-                    if( ( (current_val & BIT(i)) != 0 ) && ( ( value_is_enabler & BIT(i) ) != 0) ) {
-                        value_is_enabler &= ~BIT(i);
-                        value_ic_enabler &= ~BIT(i);      
-                        irq_num = i;
-                        //
-                        // TODO: do the AIC operation associated with this.
-                        //        
-                    }
-                }
-                redistributors[cpu_num].sgi_region.gicr_isactiver0 = value_is_enabler;
-                redistributors[cpu_num].sgi_region.gicr_icactiver0 = value_ic_enabler;
+                redistributors[cpu_num].sgi_region.gicr_isenabler0 =
+                    hv_vgic_redist_enable_write(redistributors[cpu_num].sgi_region.gicr_isenabler0,
+                                                (u32)*val, relative_addr == GIC_REDIST_ISENABLER0);
+                redistributors[cpu_num].sgi_region.gicr_icenabler0 =
+                    redistributors[cpu_num].sgi_region.gicr_isenabler0;
                 register_handled = true;
                 break;
             case GIC_REDIST_ISPENDR0:
