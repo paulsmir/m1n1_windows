@@ -303,7 +303,7 @@ platform_local_state_t hv_psci_get_target_power_state(unsigned int level, const 
 platform_local_state_t *hv_psci_get_requested_local_power_states(unsigned int power_level, unsigned int cpu_index);
 void hv_psci_set_requested_local_power_state(unsigned int power_level, unsigned int cpu_index, platform_local_state_t requested_power_state);
 int hv_psci_validate_power_state(unsigned int power_state, psci_power_state_status_t *power_state_info);
-unsigned int hv_psci_translate_mpidr_to_cpu(unsigned int mpidr);
+int hv_psci_translate_mpidr_to_cpu(uint64_t mpidr);
 
 
 //

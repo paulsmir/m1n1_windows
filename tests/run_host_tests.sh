@@ -143,6 +143,7 @@ rtkit_tracekit_contract_test
 uartproxy_event_test
 usb_dwc3_bulk_state_test
 hv_psci_off_hold_contract_test
+hv_psci_mpidr_test
 hv_smc_irq_test
 hv_smc_irq_route_test
 hv_camera_isp_test
@@ -628,6 +629,10 @@ for name in "$@"; do
         hv_vgic_diag_test)
             definitions="-DHV_VGIC_DIAG_HOST_TEST"
             sources="$sources src/hv_vgic_diag.c"
+            ;;
+        hv_psci_mpidr_test)
+            definitions="-DHV_PSCI_MPIDR_HOST_TEST"
+            sources="$sources src/hv_psci_mpidr.c"
             ;;
         hv_vgic_redist_test)
             definitions="-DHV_VGIC_REDIST_HOST_TEST"

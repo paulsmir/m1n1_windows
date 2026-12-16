@@ -18,6 +18,7 @@
 
 #include "hv.h"
 #include "hv_psci.h"
+#include "hv_psci_mpidr.h"
 #include "assert.h"
 #include "exception.h"
 #include "cpu_regs.h"
@@ -1245,22 +1246,29 @@ int hv_psci_validate_mpidr_exists(uint64_t mpidr) {
    return PSCI_STATUS_INVALID_PARAMETERS;
 }
 
-unsigned int hv_psci_translate_mpidr_to_cpu(unsigned int target_cpu) {
-   //
-   // Clear the upper 16 bits, as every "reg" identifier for now is unique.
-   //
-   unsigned int mpidr_reg_to_check = target_cpu & 0x0000ffff;
-   unsigned int result = 0xff;
+//
+// CPU_ON target lookup (PSCI DEN 0022, CPU_ON: an MPIDR that names no core returns
+// INVALID_PARAMETERS).  Returns the PSCI cpu index or -1; it used to panic the hypervisor on an
+// unknown MPIDR, and its last-match loop also matched unpopulated slots, whose reg reads 0.
+//
+int hv_psci_translate_mpidr_to_cpu(uint64_t target_cpu) {
+   u32 reg_values[MAX_CPUS];
+   bool present[MAX_CPUS];
    for(int i = 0; i < MAX_CPUS; i++) {
-      unsigned int saved_reg_value = psci_cpu_data_array[i].reg_value;
-      if(mpidr_reg_to_check == saved_reg_value) {
-         result = i;
+      reg_values[i] = psci_cpu_data_array[i].reg_value;
+      present[i] = false;
+   }
+   for(int i = 0; i < MAX_CPUS; i++) {
+      unsigned int cpu_identifier;
+      if(!adt_cpu_nodes[i]) {
+         continue;
       }
+      if(ADT_GETPROP(adt, adt_cpu_nodes[i], "cpu-id", &cpu_identifier) < 0 || cpu_identifier >= MAX_CPUS) {
+         continue;
+      }
+      present[cpu_identifier] = true;
    }
-   if(result == 0xff) {
-      panic("PSCI DEBUG: MPIDR translation failed\n");
-   }
-   return result;
+   return hv_psci_mpidr_lookup(reg_values, present, MAX_CPUS, target_cpu);
 }
 
 /**
@@ -1277,8 +1285,12 @@ int hv_psci_turn_on_cpu(uint64_t target_cpu, uint64_t entry_point, uint64_t cont
    // For now, only use this function for releasing the CPUs from the spintable that m1n1 sets up.
    // Later on, when we're properly working on stuff, allow PSCI to power on the CPUs in earnest.
    //
-   unsigned int cpu_identifier = hv_psci_translate_mpidr_to_cpu(target_cpu);
+   int cpu_identifier = hv_psci_translate_mpidr_to_cpu(target_cpu);
    int retval = PSCI_STATUS_SUCCESS; //assume success
+   if (cpu_identifier < 0) {
+      printf("PSCI: CPU_ON for unknown MPIDR 0x%lx -> INVALID_PARAMETERS\n", target_cpu);
+      return PSCI_STATUS_INVALID_PARAMETERS;
+   }
    printf("PSCI DEBUG: turning on CPU%d MPIDR: 0x%lx\n", cpu_identifier, target_cpu);
    //
    // Bring the secondary up THROUGH the hypervisor. Releasing it from m1n1's spintable
@@ -1291,11 +1303,6 @@ int hv_psci_turn_on_cpu(uint64_t target_cpu, uint64_t entry_point, uint64_t cont
    //
    // PSCI passes context_id in x0 of the freshly started core.
    //
-   if (cpu_identifier >= MAX_CPUS) {
-      printf("PSCI: CPU_ON for unknown MPIDR 0x%lx\n", target_cpu);
-      return PSCI_STATUS_INVALID_PARAMETERS;
-   }
-
    u64 secondary_regs[4] = {context_id, 0, 0, 0};
    hv_start_secondary(cpu_identifier, (void *)entry_point, secondary_regs);
    return retval;
