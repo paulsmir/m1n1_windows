@@ -1850,9 +1850,20 @@ int hv_vgic3_num_lrs(void)
     return n ? n : 8; // before per-CPU init has run, keep the historical assumption
 }
 
+static bool vgic_num_lrs_logged[MAX_CPUS];
+
 void hv_vgicv3_init_list_registers(void)
 {
-    vgic_num_lrs[smp_id()] = (mrs(ICH_VTR_EL2) & 0x1f) + 1;
+    u64 vtr = mrs(ICH_VTR_EL2);
+    int cpu = smp_id();
+    vgic_num_lrs[cpu] = (vtr & 0x1f) + 1;
+    if (!vgic_num_lrs_logged[cpu]) {
+        vgic_num_lrs_logged[cpu] = true;
+        printf("HV vGIC: cpu%d ICH_VTR_EL2=0x%lx ListRegs+1=%u (LR0-LR%u used)\n", cpu,
+               (unsigned long)vtr, vgic_num_lrs[cpu],
+               (vgic_num_lrs[cpu] < HV_VGIC_DIAG_LR_COUNT ? vgic_num_lrs[cpu]
+                                                          : HV_VGIC_DIAG_LR_COUNT) - 1);
+    }
 
     msr(ICH_LR0_EL2, 0);
     msr(ICH_LR1_EL2, 0);
@@ -1971,10 +1982,7 @@ bool hv_vgic3_irq_enabled(u32 intid)
 
 int hv_vgic3_get_free_lr(void)
 {
-    u64 elrsr = mrs(ICH_ELRSR_EL2);
-    if (!elrsr)
-        return -1;
-    return __builtin_ctzll(elrsr);
+    return hv_vgic_diag_pick_free_lr(mrs(ICH_ELRSR_EL2), hv_vgic3_num_lrs());
 }
 
 u64 hv_vgic3_read_lr(u32 lr_num){
@@ -2081,7 +2089,19 @@ static bool timer_trace_count(u32 intid, u32 counts[MAX_CPUS][2], u32 *count)
     return *count <= 8 || ((*count & 1023) == 0);
 }
 
-void hv_vgic3_inject_irq(u32 vintid, u8 priority, bool active, bool pending, bool hw_status, u64 hw_irq){
+//
+// Injections refused because no list register was free (per CPU).  Every caller but the ANS
+// re-signal kick checks hv_vgic3_get_free_lr() first and queues; the kick re-fires on its next
+// tick while the condition persists.
+//
+static u32 vgic_inject_no_lr[MAX_CPUS];
+
+u32 hv_vgic3_inject_no_lr_count(int cpu)
+{
+    return (cpu >= 0 && cpu < MAX_CPUS) ? vgic_inject_no_lr[cpu] : 0;
+}
+
+bool hv_vgic3_inject_irq(u32 vintid, u8 priority, bool active, bool pending, bool hw_status, u64 hw_irq){
     u64 val = 0;
     val |= (u64)(vintid & ICH_LR_VIRTUAL_MASK) << ICH_LR_VIRTUAL_SHIFT;
     val |= (u64)(priority & ICH_LR_PRIORITY_MASK) << ICH_LR_PRIORITY_SHIFT;
@@ -2102,6 +2122,18 @@ void hv_vgic3_inject_irq(u32 vintid, u8 priority, bool active, bool pending, boo
 
     u64 elrsr = mrs(ICH_ELRSR_EL2);
     int free_lr = hv_vgic3_get_free_lr();
+    if (free_lr < 0) {
+        //
+        // Fail closed: no list register is free.  This used to write LR "-1", which
+        // hv_vgic3_write_lr() ignored, and count the interrupt as injected.
+        //
+        int cpu = smp_id();
+        u32 n = (cpu >= 0 && cpu < MAX_CPUS) ? ++vgic_inject_no_lr[cpu] : 0;
+        if (n <= 8 || (n & 1023) == 0)
+            printf("HV vGIC: no free LR on cpu%d for vINTID %u (ELRSR=0x%lx, refused=%u)\n", cpu,
+                   vintid, (unsigned long)elrsr, n);
+        return false;
+    }
     hv_vgic3_write_lr(free_lr, val);
     hv_diag_count_vgic_irq(HV_DIAG_IRQ_INJECT, vintid, hv_pci_intx_irq());
 
@@ -2119,6 +2151,7 @@ void hv_vgic3_inject_irq(u32 vintid, u8 priority, bool active, bool pending, boo
                                  "ELRSR=0x%lx VMCR=0x%lx HCR=0x%lx\n",
                                  vintid, priority, free_lr, val, elrsr, mrs(ICH_VMCR_EL2),
                                  mrs(HCR_EL2));
+    return true;
 }
 
 //

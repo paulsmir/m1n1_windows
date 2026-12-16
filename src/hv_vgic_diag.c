@@ -148,3 +148,17 @@ u32 hv_vgic_diag_spi_priority(const u32 *regs, u32 intid)
 {
     return (regs[intid / 4] >> (8 * (intid % 4))) & 0xff;
 }
+
+/*
+ * Free list register from ICH_ELRSR_EL2, or -1.  Only LRs below num_lrs (ICH_VTR_EL2.ListRegs
+ * + 1) and below HV_VGIC_DIAG_LR_COUNT (the LRs hv_vgic3_read_lr/write_lr serve) qualify; an
+ * unmasked ctz could hand out LR8+, which write_lr silently drops.
+ */
+int hv_vgic_diag_pick_free_lr(u64 elrsr, u32 num_lrs)
+{
+    u32 usable = num_lrs < HV_VGIC_DIAG_LR_COUNT ? num_lrs : HV_VGIC_DIAG_LR_COUNT;
+    elrsr &= (1ULL << usable) - 1;
+    if (!elrsr)
+        return -1;
+    return __builtin_ctzll(elrsr);
+}

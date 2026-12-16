@@ -40,5 +40,6 @@ bool hv_vgic_diag_should_log_route_transition(u32 transition_count);
 u32 hv_vgic_diag_priority_word_write(u32 word, u32 byte_offset, u32 width_log2, u64 val);
 u64 hv_vgic_diag_priority_word_read(u32 word, u32 byte_offset, u32 width_log2);
 u32 hv_vgic_diag_spi_priority(const u32 *regs, u32 intid);
+int hv_vgic_diag_pick_free_lr(u64 elrsr, u32 num_lrs);
 
 #endif

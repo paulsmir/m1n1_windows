@@ -50,4 +50,19 @@ assert "hv_sgi1r_targets(sgir_value, mpidrs, ncpus, smp_id(), &targets)" in sgi,
 assert "aff0_targets == 0" not in sgi
 assert "hv_vgic3_queue_sgi(cpu, virq);" in sgi
 
+# Free-LR selection is bounded by ICH_VTR_EL2.ListRegs and by the LRs write_lr serves; inject
+# fails closed (no LR write, counted) when none is free; the LR count is logged once per CPU.
+free = vgic[vgic.index("int hv_vgic3_get_free_lr(void)"):]
+free = free[:free.index("\n}\n")]
+assert "hv_vgic_diag_pick_free_lr(mrs(ICH_ELRSR_EL2), hv_vgic3_num_lrs())" in free, free
+inject = vgic[vgic.index("bool hv_vgic3_inject_irq("):]
+inject = inject[:inject.index("\n}\n")]
+guard = inject.index("if (free_lr < 0) {")
+assert guard < inject.index("hv_vgic3_write_lr(free_lr, val);")
+assert "return false;" in inject[guard:inject.index("hv_vgic3_write_lr(free_lr, val);")]
+assert inject.index("hv_vgic3_write_lr(free_lr, val);") < inject.index("HV_DIAG_IRQ_INJECT")
+init = vgic[vgic.index("void hv_vgicv3_init_list_registers(void)"):]
+init = init[:init.index("\n}\n")]
+assert "vgic_num_lrs_logged[cpu]" in init and "ICH_VTR_EL2=0x%lx ListRegs+1=%u" in init
+
 print("hv_vgic_robust_contract_test: PASS")

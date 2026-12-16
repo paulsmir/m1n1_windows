@@ -243,8 +243,25 @@ static void test_route_transition_logging_is_bounded_but_keeps_landmarks(void)
     assert(hv_vgic_diag_should_log_route_transition(1024));
 }
 
+static void test_free_lr_is_an_implemented_writable_lr(void)
+{
+    /* No free LR: -1, and the caller must not write one. */
+    assert(hv_vgic_diag_pick_free_lr(0, 8) == -1);
+    assert(hv_vgic_diag_pick_free_lr(0x5, 8) == 0);
+    assert(hv_vgic_diag_pick_free_lr(0x84, 8) == 2);
+    /* ICH_VTR_EL2.ListRegs bounds the LRs (IHI 0069 ICH_ELRSR_EL2: one bit per implemented
+     * LR); hv_vgic3_write_lr() serves LR0-LR7 only, so LR8+ is never handed out. */
+    assert(hv_vgic_diag_pick_free_lr(0x100, 16) == -1);
+    assert(hv_vgic_diag_pick_free_lr(0x300, 16) == -1);
+    assert(hv_vgic_diag_pick_free_lr(0x180, 16) == 7);
+    assert(hv_vgic_diag_pick_free_lr(0xf0, 4) == -1);
+    assert(hv_vgic_diag_pick_free_lr(0xf8, 4) == 3);
+    assert(hv_vgic_diag_pick_free_lr(0xff, 0) == -1);
+}
+
 int main(void)
 {
+    test_free_lr_is_an_implemented_writable_lr();
     test_empty_lrs_are_not_occupied();
     test_pending_active_and_combined_states_are_counted();
     test_null_inputs_are_safe();
