@@ -1,3 +1,8 @@
+/* STANDALONE_PROFILE=1 (standalone working profile, M1/M2): the new version below. Default build: the
+ * standing version after #else, byte for byte at its original file name and line numbers (#line), so the
+ * default image stays the hardware-validated one (architect ruling 2026-12-16). */
+#ifdef STANDALONE_PROFILE
+#line 1 "src/hv_launch_golden_j313.h"
 /* SPDX-License-Identifier: MIT */
 
 #ifndef HV_LAUNCH_GOLDEN_J313_H
@@ -29,3 +34,21 @@ bool hv_launch_golden_j313_init(
     const struct hv_launch_golden_j313_options *options);
 
 #endif
+#else
+#line 1 "src/hv_launch_golden_j313.h"
+/* SPDX-License-Identifier: MIT */
+
+#ifndef HV_LAUNCH_GOLDEN_J313_H
+#define HV_LAUNCH_GOLDEN_J313_H
+
+#include "hv_launch_preflight.h"
+
+/* Blocking subset captured from the clean eight-core assisted launch on J313.
+ * This is intentionally structured data rather than a copied runtime blob so
+ * reviewers can see every launch invariant that gates autonomous entry. */
+bool hv_launch_golden_j313_init(
+    struct hv_contract_snapshot out[HV_LAUNCH_PREFLIGHT_BLOCKING_CHECKPOINTS],
+    bool apple_input_declared);
+
+#endif
+#endif /* STANDALONE_PROFILE */

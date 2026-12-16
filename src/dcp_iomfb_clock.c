@@ -27,6 +27,7 @@ bool dcp_iomfb_clock_now(const struct dcp_iomfb_clock_anchor *anchor,
     return true;
 }
 
+#ifdef STANDALONE_PROFILE
 void dcp_iomfb_clock_uptime_anchor(u64 frequency,
                                    struct dcp_iomfb_clock_anchor *anchor)
 {
@@ -34,3 +35,4 @@ void dcp_iomfb_clock_uptime_anchor(u64 frequency,
     anchor->counter = 0;
     anchor->frequency = frequency;
 }
+#endif

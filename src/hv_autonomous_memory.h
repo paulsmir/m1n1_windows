@@ -1,3 +1,8 @@
+/* STANDALONE_PROFILE=1 (standalone working profile, M1/M2): the new version below. Default build: the
+ * standing version after #else, byte for byte at its original file name and line numbers (#line), so the
+ * default image stays the hardware-validated one (architect ruling 2026-12-16). */
+#ifdef STANDALONE_PROFILE
+#line 1 "src/hv_autonomous_memory.h"
 /* SPDX-License-Identifier: MIT */
 
 #ifndef HV_AUTONOMOUS_MEMORY_H
@@ -42,3 +47,19 @@ bool hv_autonomous_ram_segments(uint64_t base, uint64_t end,
                                 size_t capacity, size_t *count);
 
 #endif
+#else
+#line 1 "src/hv_autonomous_memory.h"
+/* SPDX-License-Identifier: MIT */
+
+#ifndef HV_AUTONOMOUS_MEMORY_H
+#define HV_AUTONOMOUS_MEMORY_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+bool hv_autonomous_resolve_ram_end(uint64_t guest_base, uint64_t configured_end,
+                                   uint64_t platform_base, uint64_t platform_size,
+                                   uint64_t *effective_end);
+
+#endif
+#endif /* STANDALONE_PROFILE */
