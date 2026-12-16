@@ -19,6 +19,19 @@ struct hv_vgic_redist_addr {
     u64 reg;
 };
 
+/* RD_base offsets whose read value is fixed by this model (IHI 0069 GICR register map). */
+#define HV_VGIC_REDIST_SETLPIR 0x40ULL
+#define HV_VGIC_REDIST_CLRLPIR 0x48ULL
+#define HV_VGIC_REDIST_INVLPIR 0xA0ULL
+#define HV_VGIC_REDIST_INVALLR 0xB0ULL
+#define HV_VGIC_REDIST_SYNCR   0xC0ULL
+
+/*
+ * Read of a redistributor register with a fixed value.  Returns false when reg is not one of
+ * them (the caller's register switch handles it).
+ */
+bool hv_vgic_redist_fixed_read(u64 reg, u64 *val);
+
 bool hv_vgic_redist_decode(u64 addr, u64 base, u32 num_cpus,
                            struct hv_vgic_redist_addr *out);
 

@@ -1620,10 +1620,11 @@ static bool handle_vgic_redist_access(struct exc_info *ctx, u64 addr, u64 *val, 
             case GIC_REDIST_CLRLPIR:
             case GIC_REDIST_INVLPIR:
             case GIC_REDIST_INVALLR:
+            case GIC_REDIST_SYNCR:
                 //
-                // these registers are write-only so reads in our case will return 0 (only meaningful action here is writes)
-                *val = 0;
-                register_handled = true;
+                // Write-only LPI registers read 0; GICR_SYNCR reads 0 (not busy).
+                //
+                register_handled = hv_vgic_redist_fixed_read(relative_addr, val);
                 break;
             case GIC_REDIST_PROPBASER:
                 *val = redistributors[cpu_num].rd_region.gicr_propbaser;
@@ -1631,10 +1632,6 @@ static bool handle_vgic_redist_access(struct exc_info *ctx, u64 addr, u64 *val, 
                 break;
             case GIC_REDIST_PENDBASER:
                 *val = redistributors[cpu_num].rd_region.gicr_pendbaser;
-                register_handled = true;
-                break;
-            case GIC_REDIST_SYNCR:
-                *val = redistributors[cpu_num].rd_region.gicr_iidr;
                 register_handled = true;
                 break;
             //

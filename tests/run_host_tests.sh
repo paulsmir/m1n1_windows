@@ -121,6 +121,7 @@ pmgr_ps_unused_contract_test
 hv_idle_test
 hv_idle_contract_test
 hv_vgic_redist_test
+hv_vgic_robust_contract_test
 hv_xhci_handoff_test
 hv_usb_typec_test
 hv_usb_typec_base_test
@@ -243,6 +244,11 @@ for name in "$@"; do
     if [ "$name" = hv_apple_audio_wdt_contract_test ]; then
         echo "  PYTEST  $name"
         python3 tests/hv_apple_audio_wdt_contract_test.py
+        continue
+    fi
+    if [ "$name" = hv_vgic_robust_contract_test ]; then
+        echo "  PYTEST  $name"
+        python3 tests/hv_vgic_robust_contract_test.py
         continue
     fi
     if [ "$name" = hv_psci_off_hold_contract_test ]; then
