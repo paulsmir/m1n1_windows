@@ -144,6 +144,7 @@ uartproxy_event_test
 usb_dwc3_bulk_state_test
 hv_psci_off_hold_contract_test
 hv_psci_mpidr_test
+hv_psci_smc_test
 hv_smc_irq_test
 hv_smc_irq_route_test
 hv_camera_isp_test
@@ -633,6 +634,10 @@ for name in "$@"; do
         hv_psci_mpidr_test)
             definitions="-DHV_PSCI_MPIDR_HOST_TEST"
             sources="$sources src/hv_psci_mpidr.c"
+            ;;
+        hv_psci_smc_test)
+            definitions="-DHV_PSCI_SMC_HOST_TEST"
+            sources="$sources src/hv_psci_smc.c"
             ;;
         hv_vgic_redist_test)
             definitions="-DHV_VGIC_REDIST_HOST_TEST"

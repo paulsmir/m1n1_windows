@@ -19,6 +19,7 @@
 #include "hv.h"
 #include "hv_psci.h"
 #include "hv_psci_mpidr.h"
+#include "hv_psci_smc.h"
 #include "assert.h"
 #include "exception.h"
 #include "cpu_regs.h"
@@ -1729,88 +1730,36 @@ uint64_t hv_psci_mem_protect(unsigned int enable_mem_protect) {
    
 }
 
+static int hv_psci_smc_cpu_suspend(u64 power_state, u64 entry_point, u64 context_id) {
+   return hv_psci_suspend_cpu(power_state, entry_point, context_id);
+}
+
+static int hv_psci_smc_features(u32 function_id) {
+   return hv_psci_features(function_id);
+}
+
+static u64 hv_psci_smc_mem_protect(u32 enable) {
+   return hv_psci_mem_protect(enable);
+}
+
+static int hv_psci_smc_check_range(u64 base, u64 length) {
+   return hv_psci_mem_protect_check_range(base, length);
+}
+
+static const struct hv_psci_smc_ops hv_psci_smc_ops = {
+   .cpu_suspend = hv_psci_smc_cpu_suspend,
+   .cpu_off = hv_psci_turn_off_cpu,
+   .cpu_on = hv_psci_turn_on_cpu,
+   .system_off = hv_psci_turn_off_system,
+   .system_reset = hv_psci_reset_system,
+   .features = hv_psci_smc_features,
+   .mem_protect = hv_psci_smc_mem_protect,
+   .mem_protect_check_range = hv_psci_smc_check_range,
+};
+
+//
+// The SMC function-ID switch lives in hv_psci_smc.c (host-tested by tests/hv_psci_smc_test.c).
+//
 bool hv_handle_psci_smc(struct exc_info *ctx) {
-   uint64_t psci_func_id = ctx->regs[0]; //PSCI function ID to be called will always be in X0.
-   int retval;
-
-
-   if((psci_func_id & SMC_64_FUNCTION) == 0) {
-      /**
-       * This is a SMC32 PSCI call.
-       * Clear the upper 32 bits of X1, X2, and X3 since we're only permitted 32 bit parameters
-       * per the SMC32 calling convention defined in ARM document DEN0028.
-      */
-      uint32_t w1 = (uint32_t)ctx->regs[1];
-      uint32_t w2 = (uint32_t)ctx->regs[2];
-      uint32_t w3 = (uint32_t)ctx->regs[3];
-      switch(psci_func_id) {
-         case PSCI_GET_VERSION_FUNCTION_ID:
-            //always called as SMC32 even on ARM64
-            ctx->regs[0] = PSCI_VERSION;
-            break;
-         case PSCI_SUSPEND_CPU_ARM32_FUNCTION_ID:
-            retval = hv_psci_suspend_cpu(w1, w2, w3);
-            ctx->regs[0] = retval;
-            break; 
-         case PSCI_CPU_OFF_FUNCTION_ID:
-            retval = hv_psci_turn_off_cpu();
-            break;
-         case PSCI_CPU_ON_ARM32_FUNCTION_ID:
-            retval = hv_psci_turn_on_cpu(w1, w2, w3);
-            ctx->regs[0] = retval;
-            break;
-         case PSCI_SYSTEM_POWEROFF_FUNCTION_ID:
-            hv_psci_turn_off_system();
-            //
-            // We don't return from this.
-            //
-         case PSCI_SYSTEM_RESET_FUNCTION_ID:
-            hv_psci_reset_system();
-            //
-            // We don't return from this.
-            //
-         case PSCI_FEATURES_FUNCTION_ID:
-            retval = hv_psci_features(w1);
-            ctx->regs[0] = retval;
-            break;
-         case PSCI_MEM_PROTECT_FUNCTION_ID:
-            retval = hv_psci_mem_protect(w1);
-            ctx->regs[0] = retval;
-            break;
-         case PSCI_MEM_CHECK_RANGE_ARM32_FUNCTION_ID:
-            retval = hv_psci_mem_protect_check_range(w1, w2);
-            ctx->regs[0] = retval;
-            break;
-         default:
-            printf("PSCI DEBUG: function not supported\n");
-            ctx->regs[0] = PSCI_STATUS_NOT_SUPPORTED;
-            break;
-
-      }
-
-   }
-   else {
-      /**
-       * This is an SMC64 PSCI call. Leave X1, X2, X3 alone and proceed to see what function is
-       * being requested by the SMC.
-      */
-
-     switch(psci_func_id) {
-         case PSCI_SUSPEND_CPU_ARM64_FUNCTION_ID:
-            retval = hv_psci_suspend_cpu(ctx->regs[1], ctx->regs[2], ctx->regs[3]);
-            ctx->regs[0] = retval;
-            break;
-         case PSCI_CPU_ON_ARM64_FUNCTION_ID:
-            retval = hv_psci_turn_on_cpu(ctx->regs[1], ctx->regs[2], ctx->regs[3]);
-            ctx->regs[0] = retval;
-            break;
-         case PSCI_MEM_CHECK_RANGE_ARM64_FUNCTION_ID:
-            retval = hv_psci_mem_protect_check_range(ctx->regs[1], ctx->regs[2]);
-            ctx->regs[0] = retval;
-            break;
-     }
-   }
-   return true;
-
-
+   return hv_psci_smc_dispatch(&hv_psci_smc_ops, ctx->regs);
 }
