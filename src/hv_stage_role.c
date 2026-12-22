@@ -22,3 +22,10 @@ bool hv_stage_role_allows_autonomous(enum hv_stage_role role)
 {
     return role != HV_STAGE_ROLE_STAGE0;
 }
+
+#ifdef STANDALONE_PROFILE
+bool hv_stage_role_owns_display(enum hv_stage_role role)
+{
+    return role != HV_STAGE_ROLE_STAGE0;
+}
+#endif

@@ -289,6 +289,13 @@ int display_start_dcp(void)
 #ifdef DCP_IOMFB_FULL_OWNER
     if (dcp_iomfb_owner_active(dcp))
         return 0;
+#ifdef STANDALONE_PROFILE
+    if (dcp)
+        printf("display: DCP owner exists but is not active (registered=%u endpoint=%u state=%u)\n",
+               dcp->iomfb_owner_registered, dcp->iomfb_owner_endpoint_started,
+               dcp_iomfb_bootstrap_state(&dcp->iomfb_bootstrap));
+#endif
+#line 292 "src/display.c"
     if (dcp)
         return -1;
 #else

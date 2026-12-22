@@ -297,4 +297,8 @@ assert "if (owner_was_registered)" in shutdown_body
 assert "run_actions(" not in terminal and "next_stage" not in terminal
 assert "bool display_shutdown_complete(void);" in display_header
 
+# EXP3203: in a two-stage standalone image only stage1 may bootstrap DCP; stage0 must skip display_init().
+gate = main_source.index("} else if (!hv_stage_role_owns_display(hv_stage_role_current())) {")
+assert gate < main_source.index("display_init();"), "the stage0 display gate must precede display_init()"
+
 print("dcp_iomfb_owner_admission_contract_test: ok")

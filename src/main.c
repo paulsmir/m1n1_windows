@@ -224,6 +224,10 @@ void m1n1_main(void)
 #ifdef USE_FB
     if (boot_option_skip_display(boot_cmdline())) {
         printf("display: Device initialization explicitly disabled by boot option\n");
+#ifdef STANDALONE_PROFILE
+    } else if (!hv_stage_role_owns_display(hv_stage_role_current())) {
+        printf("display: stage0 leaves DCP untouched for stage1\n");
+#endif
     } else {
         display_init();
         boot_display_initialized = true;

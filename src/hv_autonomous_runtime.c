@@ -677,8 +677,11 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
                     layout->virtual_fb_base,
                     (u64)layout->virtual_fb_stride * layout->virtual_fb_height,
                     layout->virtual_fb_width, layout->virtual_fb_height,
-                    layout->virtual_fb_stride, 32) != 1)
+                    layout->virtual_fb_stride, 32) != 1) {
+                printf("PREFLIGHT FAIL checkpoint=READY reason=display-surface\n");
+                iodev_console_kick();
                 return false;
+            }
             if (runtime->profile.virtual_display &&
                 !hv_configure_fb_stream(
                     layout->virtual_fb_base,
