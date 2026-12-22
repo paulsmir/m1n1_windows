@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 
+#include "hv_standalone_stop.h"
 #include "hv_autonomous_boot_runtime.h"
 
 #include "hv_autonomous_boot.h"
@@ -96,6 +97,9 @@ enum hv_autonomous_boot_attempt hv_autonomous_boot_if_present(bool *usb_up)
                                       &manifest_error)) {
         if (manifest_error != HV_AUTONOMOUS_ERROR_MAGIC)
             printf("Standalone: invalid manifest error=%u\n", manifest_error);
+#ifdef STANDALONE_PROFILE
+        hv_standalone_stop_note("IMAGE", "invalid-manifest");
+#endif
         return manifest_error == HV_AUTONOMOUS_ERROR_MAGIC ? HV_AUTONOMOUS_BOOT_ABSENT
                                                            : HV_AUTONOMOUS_BOOT_ATTEMPT_FAILED;
     }
@@ -105,6 +109,9 @@ enum hv_autonomous_boot_attempt hv_autonomous_boot_if_present(bool *usb_up)
 
     if (!hv_autonomous_profile_decode(payload.flags, &profile)) {
         printf("Standalone: invalid launch profile flags=%#x\n", payload.flags);
+#ifdef STANDALONE_PROFILE
+        hv_standalone_stop_note("IMAGE", "invalid-flags");
+#endif
         return HV_AUTONOMOUS_BOOT_ATTEMPT_FAILED;
     }
 
@@ -122,6 +129,9 @@ enum hv_autonomous_boot_attempt hv_autonomous_boot_if_present(bool *usb_up)
         if (hv_autonomous_prepare(&payload, &status) == HV_AUTONOMOUS_RESULT_OK)
             return HV_AUTONOMOUS_BOOT_HANDLED;
         printf("Standalone: launch returned stage=%u error=%u\n", status.stage, status.error);
+#ifdef STANDALONE_PROFILE
+        hv_standalone_stop_note(hv_standalone_stage_name(status.stage), "stage-refused");
+#endif
         return HV_AUTONOMOUS_BOOT_ATTEMPT_FAILED;
     }
 
@@ -154,5 +164,8 @@ enum hv_autonomous_boot_attempt hv_autonomous_boot_if_present(bool *usb_up)
         return HV_AUTONOMOUS_BOOT_HANDLED;
     printf("Standalone: launch returned result=%u stage=%u error=%u\n", result, status.stage,
            status.error);
+#ifdef STANDALONE_PROFILE
+    hv_standalone_stop_note(hv_standalone_stage_name(status.stage), "stage-refused");
+#endif
     return HV_AUTONOMOUS_BOOT_ATTEMPT_FAILED;
 }

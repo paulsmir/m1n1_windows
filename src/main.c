@@ -18,6 +18,7 @@
 #include "hv_autonomous_boot_runtime.h"
 #include "hv_bootstrap.h"
 #include "hv_stage_role.h"
+#include "hv_standalone_stop.h"
 #include "mcc.h"
 #include "memory.h"
 #include "nvme.h"
@@ -152,8 +153,12 @@ void run_actions(void)
         enum hv_bootstrap_attempt bootstrap = hv_bootstrap_chainload_if_present(&usb_up);
         if (bootstrap == HV_BOOTSTRAP_HANDLED)
             return;
-        if (bootstrap == HV_BOOTSTRAP_ATTEMPT_FAILED)
+        if (bootstrap == HV_BOOTSTRAP_ATTEMPT_FAILED) {
+#ifdef STANDALONE_PROFILE
+            hv_standalone_stop_note("STAGE0", "bootstrap-failed");
+#endif
             goto proxy_fallback;
+        }
     }
 
     if (hv_stage_role_allows_autonomous(stage_role)) {
@@ -173,6 +178,11 @@ void run_actions(void)
     printf("No valid payload found\n");
 
 proxy_fallback:
+#ifdef STANDALONE_PROFILE
+    /* First the panel, then USB: a hang below must not hide the reason. */
+    if (stage_role != HV_STAGE_ROLE_DEVELOPMENT)
+        hv_standalone_stop_show();
+#endif
 
 #ifndef BRINGUP
     if (!usb_up) {

@@ -216,3 +216,11 @@ bool hv_agx_local_receipt_mmio(const struct hv_agx_local_receipt *receipt,
     }
     return false;
 }
+
+#ifdef STANDALONE_PROFILE
+bool hv_agx_local_acpi_base_read(uint64_t offset, bool write, unsigned width)
+{
+    return !write && width == 2 &&
+           (offset == HV_AGX_LOCAL_REG_GUEST_IPA || offset == HV_AGX_LOCAL_REG_GUEST_IPA + 4);
+}
+#endif

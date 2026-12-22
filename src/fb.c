@@ -75,9 +75,17 @@ struct image custom_logo = {};
 const struct image *logo;
 struct image orig_logo;
 
+#ifdef STANDALONE_PROFILE
+static bool guest_surface;
+#endif
+
 void fb_update(void)
 {
     memcpy128(fb.hwptr, fb.ptr, fb.size);
+#ifdef STANDALONE_PROFILE
+    if (guest_surface)
+        dc_cvac_range(fb.hwptr, fb.size); /* cacheable alias, scanned out by DCP */
+#endif
 }
 
 static void fb_clear_font_row(u32 row)
@@ -522,3 +530,19 @@ void fb_reinit(void)
     fb_init(true);
     fb_display_logo();
 }
+
+#ifdef STANDALONE_PROFILE
+void fb_standalone_open(void *surface)
+{
+    if (!cur_boot_args.video.base)
+        return;
+    if (!console.initialized)
+        fb_init(true); /* stage0: only the framebuffer iBoot left on the panel, no DCP access */
+    if (surface) {
+        fb.hwptr = surface;
+        guest_surface = true;
+        fb_update();
+    }
+    fb_set_active(true);
+}
+#endif

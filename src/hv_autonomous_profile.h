@@ -19,6 +19,7 @@ struct hv_autonomous_profile {
     bool proxy_takeover;
     bool ans_direct;
     bool agx_g2_broker;
+    bool agx_off;
     bool cppc;
     bool expanded_ram;
     bool wifi_pcie;

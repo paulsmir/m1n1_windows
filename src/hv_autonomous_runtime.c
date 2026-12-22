@@ -6,6 +6,7 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "hv_autonomous.h"
+#include "hv_standalone_stop.h"
 
 #include "adt.h"
 #include "arm_cpu_regs.h"
@@ -120,6 +121,7 @@ static bool check_launch_checkpoint(struct hv_autonomous_runtime *runtime,
                         hv_launch_j313_capture_base(checkpoint, sequence, actual) :
                         hv_launch_j313_capture(checkpoint, sequence, actual);
     if (!captured) {
+        hv_standalone_stop_note(name, "contract-capture");
         printf("PREFLIGHT FAIL checkpoint=%s reason=capture\n", name);
         iodev_console_kick();
         return false;
@@ -129,6 +131,7 @@ static bool check_launch_checkpoint(struct hv_autonomous_runtime *runtime,
                                                 &HV_J313_STANDALONE_CONTRACT_SCHEMA;
     if (!hv_launch_preflight_check_schema(&runtime->preflight, actual, schema)) {
         const struct hv_contract_failure *failure = &runtime->preflight.failure;
+        hv_standalone_stop_note(name, "contract-mismatch");
         printf("PREFLIGHT FAIL checkpoint=%s field=%u index=%u rule=%u "
                "expected=0x%lx actual=0x%lx\n",
                name, failure->field, failure->index, failure->rule,
@@ -152,6 +155,7 @@ static bool enter_validated_guest(void *opaque)
     printf("PREFLIGHT PASS; entering guest entry=0x%lx arg0=0x%lx\n",
            runtime->firmware_entry, regs[0]);
     iodev_console_kick();
+    hv_standalone_stop_guest_entered();
     hv_start((void *)runtime->firmware_entry, regs);
     return false;
 }
@@ -378,9 +382,14 @@ static bool map_stage2(const struct hv_autonomous_runtime *runtime)
     if (!runtime->profile.agx_g2_broker)
         return true;
     if (!hv_agx_g2_resources_map()) {
+        hv_standalone_stop_note("STAGE2", "agx-g2-broker");
         printf("PREFLIGHT FAIL checkpoint=STAGE2 reason=agx-g2-broker\n");
         iodev_console_kick();
         return false;
+    }
+    if (runtime->profile.agx_off) {
+        hv_agx_local_withhold_from_acpi();
+        printf("Standalone: GPU OFF, AGX local reserve withheld from ACPI\n");
     }
     return true;
 }
@@ -480,6 +489,7 @@ static bool apply_cpu_operating_point(const struct hv_autonomous_profile *profil
         if (chip_id != T8103 ||
             cpufreq_set_cluster_pstate(HV_AUTONOMOUS_T8103_PCPU_CLUSTER, pstate) ||
             cpufreq_get_cluster_pstate(HV_AUTONOMOUS_T8103_PCPU_CLUSTER) != (int)pstate) {
+            hv_standalone_stop_note("PLATFORM", "pcpu-pstate");
             printf("PREFLIGHT FAIL checkpoint=PLATFORM reason=pcpu-pstate want=%u\n", pstate);
             iodev_console_kick();
             return false;
@@ -494,6 +504,7 @@ static bool apply_cpu_operating_point(const struct hv_autonomous_profile *profil
     if (!hv_autonomous_dramcfg_fast_wanted(pstate, threshold, &fast))
         return false;
     if (fast && mcc_dramcfg_set_fast(true)) {
+        hv_standalone_stop_note("PLATFORM", "dramcfg");
         printf("PREFLIGHT FAIL checkpoint=PLATFORM reason=dramcfg\n");
         iodev_console_kick();
         return false;
@@ -551,6 +562,7 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
                 .wifi_pcie = runtime->profile.wifi_pcie,
             };
             if (!hv_launch_golden_j313_init(runtime->golden, &golden_options)) {
+                hv_standalone_stop_note("PRE_HV_INIT", "golden");
                 printf("PREFLIGHT FAIL checkpoint=PRE_HV_INIT reason=golden\n");
                 iodev_console_kick();
                 return false;
@@ -560,6 +572,7 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
             if (!hv_launch_preflight_init(&runtime->preflight, runtime->golden,
                                           HV_LAUNCH_PREFLIGHT_BLOCKING_CHECKPOINTS,
                                           &HV_J313_STANDALONE_CONTRACT_SCHEMA)) {
+                hv_standalone_stop_note("PRE_HV_INIT", "gate");
                 printf("PREFLIGHT FAIL checkpoint=PRE_HV_INIT reason=gate\n");
                 iodev_console_kick();
                 return false;
@@ -567,6 +580,7 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
             printf("PREFLIGHT INIT step=gate ready\n");
             iodev_console_kick();
             if (!publish_runtime_launch_state(runtime, payload)) {
+                hv_standalone_stop_note("PRE_HV_INIT", "publish");
                 printf("PREFLIGHT FAIL checkpoint=PRE_HV_INIT reason=publish\n");
                 iodev_console_kick();
                 return false;
@@ -582,6 +596,7 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
             if (runtime->profile.monitor)
                 cpufreq_print_state("standalone-after");
             if (result) {
+                hv_standalone_stop_note("PLATFORM", "cpufreq");
                 printf("PREFLIGHT FAIL checkpoint=PLATFORM reason=cpufreq\n");
                 iodev_console_kick();
                 return false;
@@ -592,6 +607,7 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
                 return false;
             /* Assisted HV.init(): WOM1_WIFI_PCIE=1 trains the Wi-Fi port before hv_init (which keeps it). */
             if (runtime->profile.wifi_pcie && !hv_autonomous_wifi_link()) {
+                hv_standalone_stop_note("PLATFORM", "wifi-link");
                 printf("PREFLIGHT FAIL checkpoint=PLATFORM reason=wifi-link\n");
                 iodev_console_kick();
                 return false;
@@ -632,6 +648,7 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
             if (runtime->profile.wifi_pcie &&
                 !hv_autonomous_wifi_map(layout->pci_ecam, layout->pci_bar_window, layout->low_mem_ipa,
                                         layout->low_mem_size)) {
+                hv_standalone_stop_note("PCI_NVME", "wifi-map");
                 printf("PREFLIGHT FAIL checkpoint=PCI_NVME reason=wifi-map\n");
                 iodev_console_kick();
                 return false;
@@ -646,6 +663,7 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
             if (!hv_map_ans_broker(ANS_BROKER_BASE, ANS_BROKER_SIZE, ANS_GUEST_GSIV,
                                    ANS_ABI_MAJOR) ||
                 !hv_ans_direct(ANS_ABI_MAJOR)) {
+                hv_standalone_stop_note("PCI_NVME", "ans-direct");
                 printf("PREFLIGHT FAIL checkpoint=PCI_NVME reason=ans-direct\n");
                 iodev_console_kick();
                 return false;
@@ -666,6 +684,7 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
              * stage-2 update and before the display hand-off; the broker
              * page itself is not remapped. */
             if (runtime->profile.agx_g2_broker && !hv_agx_g2_resources_map()) {
+                hv_standalone_stop_note("READY", "agx-local-reserve");
                 printf("PREFLIGHT FAIL checkpoint=READY reason=agx-local-reserve\n");
                 iodev_console_kick();
                 return false;
@@ -678,6 +697,7 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
                     (u64)layout->virtual_fb_stride * layout->virtual_fb_height,
                     layout->virtual_fb_width, layout->virtual_fb_height,
                     layout->virtual_fb_stride, 32) != 1) {
+                hv_standalone_stop_note("READY", "display-surface");
                 printf("PREFLIGHT FAIL checkpoint=READY reason=display-surface\n");
                 iodev_console_kick();
                 return false;
@@ -688,6 +708,7 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
                     (u64)layout->virtual_fb_stride * layout->virtual_fb_height,
                     layout->virtual_fb_width, layout->virtual_fb_height,
                     layout->virtual_fb_stride)) {
+                hv_standalone_stop_note("READY", "virtual-display");
                 printf("PREFLIGHT FAIL checkpoint=READY reason=virtual-display\n");
                 iodev_console_kick();
                 return false;
@@ -703,6 +724,7 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
              * _CPC register page (P_HV_MAP_CPPC) after the PRE_GUEST capture,
              * immediately before guest entry. */
             if (runtime->profile.cppc && !hv_cppc_map()) {
+                hv_standalone_stop_note("PRE_GUEST", "cppc");
                 printf("PREFLIGHT FAIL checkpoint=PRE_GUEST reason=cppc\n");
                 iodev_console_kick();
                 return false;

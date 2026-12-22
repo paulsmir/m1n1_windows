@@ -76,6 +76,14 @@ static DECLARE_SPINLOCK(v5_lock);
 #endif
 static bool resources_mapped;
 static struct hv_agx_local_receipt local_reserve;
+#ifdef STANDALONE_PROFILE
+static bool local_reserve_withheld;
+
+void hv_agx_local_withhold_from_acpi(void)
+{
+    local_reserve_withheld = true;
+}
+#endif
 
 /*
  * Broker-lock diagnostic (receipt only, no behaviour change).
@@ -1027,6 +1035,11 @@ static bool handle_agx_power_broker_locked(struct exc_info *ctx, u64 addr, u64 *
         }
         handled = hv_agx_local_receipt_mmio(&local_reserve, offset, write,
                                              (unsigned)width, value);
+#ifdef STANDALONE_PROFILE
+        if (handled && local_reserve_withheld &&
+            hv_agx_local_acpi_base_read(offset, write, (unsigned)width))
+            *value = 0;
+#endif
         if (log_read) {
             u64 esr = hv_get_esr();
             printf("HV: AGX local receipt read addr=0x%lx width=%d ESR=0x%lx "

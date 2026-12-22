@@ -5,6 +5,7 @@
 
 #include "utils.h"
 #include "cpu_regs.h"
+#include "hv_standalone_stop.h"
 #include "iodev.h"
 #include "smp.h"
 #include "types.h"
@@ -128,6 +129,10 @@ bool timeout_expired(u64 timeout)
 
 void flush_and_reboot(void)
 {
+#ifdef STANDALONE_PROFILE
+    hv_standalone_panic_hold();
+#endif
+#line 131 "src/utils.c" /* the default image keeps its assert line numbers */
     iodev_console_flush();
     reboot();
 }

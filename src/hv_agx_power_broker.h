@@ -93,4 +93,9 @@ void hv_agx_scanout_reset_report(void);
 /* RQ-2: copies struct display_scanout_recovery_status (size must match). */
 bool hv_agx_scanout_recovery_status(void *destination, uint64_t size);
 
+#ifdef STANDALONE_PROFILE
+/* GPU off (HV_AUTONOMOUS_AGX_OFF): withhold the reserve from ACPI. Set before guest entry only. */
+void hv_agx_local_withhold_from_acpi(void);
+#endif
+
 #endif

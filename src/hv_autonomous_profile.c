@@ -16,6 +16,7 @@ bool hv_autonomous_flags_valid(uint32_t flags)
     return !(flags & ~HV_AUTONOMOUS_KNOWN_FLAGS) &&
            (debug == 0 || debug == HV_AUTONOMOUS_DEBUG_UART ||
             debug == HV_AUTONOMOUS_DEBUG_FULL || debug == HV_AUTONOMOUS_DEBUG_MONITOR) &&
+           (!(flags & HV_AUTONOMOUS_AGX_OFF) || (flags & HV_AUTONOMOUS_AGX_G2_BROKER)) &&
            pstate <= HV_AUTONOMOUS_PCPU_PSTATE_MAX;
 }
 
@@ -35,6 +36,7 @@ bool hv_autonomous_profile_decode(uint32_t flags, struct hv_autonomous_profile *
         debug == HV_AUTONOMOUS_DEBUG_UART || debug == HV_AUTONOMOUS_DEBUG_FULL;
     out->ans_direct = flags & HV_AUTONOMOUS_ANS_DIRECT;
     out->agx_g2_broker = flags & HV_AUTONOMOUS_AGX_G2_BROKER;
+    out->agx_off = flags & HV_AUTONOMOUS_AGX_OFF;
     out->cppc = flags & HV_AUTONOMOUS_CPPC;
     out->expanded_ram = flags & HV_AUTONOMOUS_EXPANDED_RAM;
     out->wifi_pcie = flags & HV_AUTONOMOUS_WIFI_PCIE;

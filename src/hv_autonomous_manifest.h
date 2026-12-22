@@ -40,7 +40,12 @@
 #define HV_AUTONOMOUS_PCPU_PSTATE_SHIFT 12u
 #define HV_AUTONOMOUS_PCPU_PSTATE_MASK  0xf000u
 #define HV_AUTONOMOUS_PCPU_PSTATE_MAX   12u
-#define HV_AUTONOMOUS_KNOWN_FLAGS      0xf3ffu
+/* GPU off (M4 escape): the AGX local reserve stays reserved and Mu's PEI
+ * (64-bit reads) sees the valid receipt it requires, but ACPI _CRS (32-bit
+ * reads) sees no base, returns BAS0 and the KMD refuses to start before any
+ * GPU or broker access.  Needs HV_AUTONOMOUS_AGX_G2_BROKER. */
+#define HV_AUTONOMOUS_AGX_OFF          0x400u
+#define HV_AUTONOMOUS_KNOWN_FLAGS      0xf7ffu
 
 /*
  * This header begins at m1n1's _payload_start. All multibyte fields are

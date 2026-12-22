@@ -12,7 +12,7 @@ int main(void)
     assert(hv_autonomous_flags_valid(HV_AUTONOMOUS_DISPLAY_PHYSICAL |
                                      HV_AUTONOMOUS_DEBUG_MONITOR));
     assert(!hv_autonomous_flags_valid(HV_AUTONOMOUS_DEBUG_MASK));
-    assert(!hv_autonomous_flags_valid(0x400)); /* 0x200 is the Wi-Fi bundle (M2); 0x400 reserved */
+    assert(!hv_autonomous_flags_valid(0x400)); /* GPU off (M4) needs the AGX broker bit 0x40 */
     assert(!hv_autonomous_flags_valid(0x10000));
     assert(!hv_autonomous_flags_valid(13u << HV_AUTONOMOUS_PCPU_PSTATE_SHIFT));
     assert(!hv_autonomous_flags_valid(15u << HV_AUTONOMOUS_PCPU_PSTATE_SHIFT));
@@ -101,7 +101,13 @@ int main(void)
     assert(HV_AUTONOMOUS_WIFI_PCIE == 0x200u && (HV_AUTONOMOUS_KNOWN_FLAGS & 0x200u));
     assert(hv_autonomous_profile_decode(HV_AUTONOMOUS_EXPANDED_RAM | HV_AUTONOMOUS_WIFI_PCIE, &profile));
     assert(profile.wifi_pcie && profile.expanded_ram && !profile.ans_direct);
-    assert(!hv_autonomous_flags_valid(0x400u));
+    assert(!hv_autonomous_flags_valid(0x800u)); /* reserved */
+    assert(!profile.agx_off);
+    /* GPU off changes nothing else of the working profile. */
+    struct hv_autonomous_profile gpu_off;
+    assert(hv_autonomous_profile_decode(0xc3f1u | HV_AUTONOMOUS_AGX_OFF, &gpu_off));
+    assert(gpu_off.agx_off && gpu_off.agx_g2_broker && gpu_off.ans_direct && gpu_off.cppc &&
+           gpu_off.expanded_ram && gpu_off.wifi_pcie && gpu_off.monitor);
     assert(hv_autonomous_profile_decode(working, &profile)); /* back to the bench working profile */
     assert(profile.pcpu_pstate == 12);
     hv_autonomous_profile_usb_plan(&profile, &usb);

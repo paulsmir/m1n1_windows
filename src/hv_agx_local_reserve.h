@@ -100,4 +100,10 @@ bool hv_agx_local_receipt_mmio(const struct hv_agx_local_receipt *receipt,
                                 uint64_t offset, bool write, unsigned width,
                                 uint64_t *value);
 
+#ifdef STANDALONE_PROFILE
+/* The 32-bit halves of the guest base, which only ACPI _CRS reads (Mu PEI and
+ * the KMD read it as one 64-bit register). */
+bool hv_agx_local_acpi_base_read(uint64_t offset, bool write, unsigned width);
+#endif
+
 #endif
