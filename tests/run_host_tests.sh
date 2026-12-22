@@ -77,6 +77,7 @@ hv_pci_state_test
 hv_stage2_state_test
 hv_stage_role_test
 hv_standalone_stop_test
+hv_standalone_panel_test
 hv_boot_health_test
 hv_agx_local_withhold_test
 hv_launch_contract_test
@@ -720,6 +721,9 @@ for name in "$@"; do
             sources="$sources src/hv_apgpio_filter.c"
             ;;
         iodev_console_backpressure_test)
+            ;;
+        hv_standalone_panel_test)
+            definitions="-Wno-unused-function -Wno-format -Isysinc"
             ;;
         hv_standalone_console_test)
             # usb_dwc3.c wants the generated build tag and m1n1's own libc headers

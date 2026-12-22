@@ -543,6 +543,7 @@ void fb_standalone_open(void *surface)
         guest_surface = true;
         fb_update();
     }
+    iodev_set_usage(IODEV_FB, USAGE_CONSOLE); /* off since the hand-over to the guest */
     fb_set_active(true);
 }
 #endif
