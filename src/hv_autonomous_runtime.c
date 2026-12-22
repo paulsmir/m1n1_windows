@@ -26,6 +26,7 @@
 #include "hv_autonomous_memory.h"
 #include "hv_autonomous_platform.h"
 #include "hv_autonomous_profile.h"
+#include "hv_standalone_console.h"
 #include "hv_vgic.h"
 #include "iodev.h"
 #include "display.h"
@@ -152,7 +153,11 @@ static bool enter_validated_guest(void *opaque)
     printf("PREFLIGHT PASS; entering guest entry=0x%lx arg0=0x%lx\n",
            runtime->firmware_entry, regs[0]);
     iodev_console_kick();
+    iodev_usage_t consoles[IODEV_USB_VUART];
+    hv_standalone_consoles_off(consoles);
+    printf("Standalone: UART and panel consoles off, USB only\n");
     hv_start((void *)runtime->firmware_entry, regs);
+    hv_standalone_consoles_restore(consoles);
     return false;
 }
 

@@ -137,6 +137,8 @@ hv_usb_observe_test
 hv_usb_pc_test
 hv_i2c_async_test
 iodev_console_backpressure_test
+hv_standalone_console_test
+hv_standalone_console_contract_test
 ringbuffer_test
 rtkit_deferred_test
 rtkit_endpoint_map_test
@@ -223,6 +225,11 @@ for name in "$@"; do
     if [ "$name" = apcie_bar_fault_contract_test ]; then
         echo "  PYTEST  $name"
         python3 tests/apcie_bar_fault_contract_test.py
+        continue
+    fi
+    if [ "$name" = hv_standalone_console_contract_test ]; then
+        echo "  PYTEST  $name"
+        python3 tests/hv_standalone_console_contract_test.py
         continue
     fi
     if [ "$name" = apcie_bar_bound_contract_test ]; then
@@ -699,6 +706,12 @@ for name in "$@"; do
             sources="$sources src/hv_apgpio_filter.c"
             ;;
         iodev_console_backpressure_test)
+            ;;
+        hv_standalone_console_test)
+            # usb_dwc3.c wants the generated build tag and m1n1's own libc headers
+            mkdir -p "$build_dir/tag/src" "$build_dir/tag/build"
+            echo '#define BUILD_TAG "host-test"' > "$build_dir/tag/build/build_tag.h"
+            definitions="-Wno-unused-function -Wno-format -I$build_dir/tag/src -Isysinc"
             ;;
         ringbuffer_test)
             definitions="-DRINGBUFFER_HOST_TEST"
