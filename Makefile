@@ -379,7 +379,7 @@ endif
 ifeq ($(STANDALONE_PROFILE),1)
 CFG += STANDALONE_PROFILE
 CFLAGS += -DSTANDALONE_PROFILE=1
-STANDALONE_OBJECTS := hv_autonomous_platform.o hv_autonomous_wifi.o apcie_wifi_layout.o
+STANDALONE_OBJECTS := hv_irq_line.o hv_autonomous_platform.o hv_autonomous_wifi.o apcie_wifi_layout.o
 endif
 ifeq ($(EXP806_SCANOUT_PATTERN),1)
 ifneq ($(IOMFB_FULL_OWNER),1)

@@ -649,6 +649,42 @@ static bool handle_vgic_dist_access(struct exc_info *ctx, u64 addr, u64 *val, bo
             // There has to be a way more efficient way of doing this...
             //
 
+#ifdef STANDALONE_PROFILE
+            /* EXP3206: the enable bit and the AIC mask change together, see hv_irq_line.h. */
+            u32 fresh = reg_num ? current_val & ~value_is_enabler : 0;
+            for (u32 i = 0; i < 32; i++) {
+                irq_num = (32 * reg_num) + i;
+                const struct hv_irq_route *route =
+                    (fresh & BIT(i)) ? hv_irq_route_from_vintid(irq_num) : NULL;
+                if (route && route->hw_irq == 857) {
+                    hv_prepare_j313_xhci_handoff();
+                    hv_prepare_j313_xhci_darts();
+                    j313_xhci_tick_trace_budget = 24;
+                    hv_mark_guest_runtime_ready();
+                }
+            }
+            if (reg_num)
+                hv_irq_line_guest_enable(&distributor->gicd_interrupt_set_enable_regs[reg_num],
+                                         &distributor->gicd_interrupt_clear_enable_regs[reg_num],
+                                         32 * reg_num, current_val);
+            UNUSED(value_ic_enabler);
+            for (u32 i = 0; i < 32; i++) {
+                irq_num = (32 * reg_num) + i;
+                const struct hv_irq_route *route =
+                    (fresh & BIT(i)) ? hv_irq_route_from_vintid(irq_num) : NULL;
+                if (!route)
+                    continue;
+                u32 transition = __atomic_add_fetch(&irq_route_transition_count, 1,
+                                                    __ATOMIC_RELAXED);
+                if (hv_vgic_diag_should_log_route_transition(transition))
+                    printf("HV: IRQ route enabled vINTID=%u AIC=%u count=%u\n",
+                           route->vintid, route->hw_irq, transition);
+                hv_vgic3_trace_intid(route->vintid, 48);
+                if (route->hw_irq == 857)
+                    hv_trace_j313_xhci("route-enable");
+            }
+#else
+#line 652 "src/hv_vgic.c"
             for(u32 i = 0; i < 32; i++) {
                 if( ( (current_val & BIT(i)) != 0 ) && ( ( value_is_enabler & BIT(i) ) == 0) ) {
                     value_is_enabler |= BIT(i);
@@ -683,6 +719,8 @@ static bool handle_vgic_dist_access(struct exc_info *ctx, u64 addr, u64 *val, bo
                 distributor->gicd_interrupt_clear_enable_regs[reg_num] = value_ic_enabler;
             }
 
+#endif
+#line 686 "src/hv_vgic.c"
             register_handled = true;
 
         }
@@ -704,6 +742,28 @@ static bool handle_vgic_dist_access(struct exc_info *ctx, u64 addr, u64 *val, bo
             //
             // There has to be a way more efficient way of doing this...
             //
+#ifdef STANDALONE_PROFILE
+            u32 dropped = reg_num ? hv_irq_line_guest_disable(
+                                        &distributor->gicd_interrupt_set_enable_regs[reg_num],
+                                        &distributor->gicd_interrupt_clear_enable_regs[reg_num],
+                                        32 * reg_num, current_val)
+                                  : 0;
+            UNUSED(value_is_enabler);
+            UNUSED(value_ic_enabler);
+            for (u32 i = 0; i < 32; i++) {
+                irq_num = (32 * reg_num) + i;
+                const struct hv_irq_route *route =
+                    (dropped & BIT(i)) ? hv_irq_route_from_vintid(irq_num) : NULL;
+                if (!route)
+                    continue;
+                u32 transition = __atomic_add_fetch(&irq_route_transition_count, 1,
+                                                    __ATOMIC_RELAXED);
+                if (hv_vgic_diag_should_log_route_transition(transition))
+                    printf("HV: IRQ route disabled vINTID=%u AIC=%u count=%u\n",
+                           route->vintid, route->hw_irq, transition);
+            }
+#else
+#line 707 "src/hv_vgic.c"
             for(u32 i = 0; i < 32; i++) {
                 if( ( (current_val & BIT(i)) != 0 ) && ( ( value_ic_enabler & BIT(i) ) != 0) ) {
                     value_is_enabler &= ~BIT(i);
@@ -728,6 +788,8 @@ static bool handle_vgic_dist_access(struct exc_info *ctx, u64 addr, u64 *val, bo
                 distributor->gicd_interrupt_set_enable_regs[reg_num] = value_is_enabler;
                 distributor->gicd_interrupt_clear_enable_regs[reg_num] = value_ic_enabler;
             }
+#endif
+#line 731 "src/hv_vgic.c"
             register_handled = true;
             //
             // ICENABLER register writes require RWP dependent things to be updated, set the bit.
@@ -2319,11 +2381,20 @@ void hv_vgic3_do_eoir1(u64 reg){
     hv_vgic3_drain_irq_queue();
     hv_vgic3_update_vi();
     hv_nvme_irq_eoi(intd);
+#ifdef STANDALONE_PROFILE
+    const struct hv_irq_route *line = hv_irq_route_from_vintid(intd);
+    if (line && line->level && HV_IRQ_PACE_UNMASK_NOW(line, intd))
+        hv_irq_line_rearm(line, &distributor->gicd_interrupt_set_enable_regs[intd / 32],
+                          trace_lr >= 0);
+#else
+#line 2322 "src/hv_vgic.c"
     u32 hw_irq;
     bool enabled = distributor->gicd_interrupt_set_enable_regs[intd / 32] & BIT(intd % 32);
     if (hv_irq_route_level_eoi_target(intd, enabled, &hw_irq) &&
         HV_IRQ_PACE_UNMASK_NOW(hv_irq_route_from_vintid(intd), intd))
         aic_set_mask(hw_irq, false);
+#endif
+#line 2327 "src/hv_vgic.c"
     if (trace_lr >= 0)
         hv_diag_count_vgic_irq(HV_DIAG_IRQ_EOI, intd, hv_pci_intx_irq());
     if (trace_lr >= 0)
@@ -2353,6 +2424,15 @@ void hv_vgic3_set_igrpen1(u64 reg){
 u64 hv_vgic3_get_igrpen1(void){
     return igrpen1;
 }
+#ifdef STANDALONE_PROFILE
+void hv_vgic3_rearm_line(const struct hv_irq_route *route, bool eoi)
+{
+    if (route->vintid < HV_IRQ_LINE_VINTIDS)
+        hv_irq_line_rearm(route,
+                          &distributor->gicd_interrupt_set_enable_regs[route->vintid / 32], eoi);
+}
+#endif
+#line 2356 "src/hv_vgic.c"
 
 #endif
 

@@ -74,8 +74,15 @@ void hv_irq_pace_hv_tick(void)
         if (!hv_irq_route_paced(r) || r->vintid >= HV_IRQ_PACE_VINTIDS)
             continue;
         int t = hv_irq_pace_tick(&irq_pace, r->vintid, now);
+#ifdef STANDALONE_PROFILE
+        if (t & HV_IRQ_PACE_TICK_UNMASK)
+            hv_vgic3_rearm_line(r, false);
+#else
+#line 77 "src/hv_irq_pace_hv.c"
         if ((t & HV_IRQ_PACE_TICK_UNMASK) && hv_vgic3_irq_enabled(r->vintid))
             aic_set_mask(r->hw_irq, false);
+#endif
+#line 79 "src/hv_irq_pace_hv.c"
         if (t & HV_IRQ_PACE_TICK_LEFT)
             log_leave(r, r->vintid);
     }
