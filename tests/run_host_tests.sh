@@ -75,6 +75,7 @@ hv_pci_state_test
 hv_stage2_state_test
 hv_stage_role_test
 hv_standalone_stop_test
+hv_boot_health_test
 hv_agx_local_withhold_test
 hv_launch_contract_test
 hv_launch_j313_test
@@ -492,6 +493,9 @@ for name in "$@"; do
         hv_standalone_stop_test)
             definitions="-DHV_STANDALONE_STOP_HOST_TEST"
             sources="$sources src/hv_standalone_stop.c"
+            ;;
+        hv_boot_health_test)
+            sources="$sources src/hv_boot_health.c"
             ;;
         hv_agx_local_withhold_test)
             definitions="-DAGX_LOCAL_RESERVE_V2"
