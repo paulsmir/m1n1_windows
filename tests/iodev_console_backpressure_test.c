@@ -110,6 +110,8 @@ static bool timeout_expired(u64 timeout)
     return ++fake_now > timeout;
 }
 
+#define IODEV_RESET_FLUSH_USEC 100000
+bool iodev_console_flush_deadline(u32 usec);
 #include "../src/iodev.c"
 
 struct iodev iodev_uart;

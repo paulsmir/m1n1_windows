@@ -397,6 +397,14 @@ void iodev_console_kick(void)
 
 void iodev_console_flush(void)
 {
+#ifdef STANDALONE_PROFILE
+    /*
+     * CPU_ON and the panic path flush with no host to rely on.  A Mac unplugged
+     * with the port open leaves a transfer that never ends, so give up on it.
+     */
+    iodev_console_flush_deadline(IODEV_RESET_FLUSH_USEC);
+    return;
+#endif
     for (iodev_id_t id = 0; id < IODEV_NUM; id++) {
         if (!iodevs[id])
             continue;
