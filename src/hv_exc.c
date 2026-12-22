@@ -2001,6 +2001,10 @@ void hv_exit_census_report(void)
         used += snprintf(line + used, sizeof(line) - used, " %s=%u", xc_names[c], total[c]);
     HV_EL2T_APPEND(line, used); printf("%s\n", line); HV_IDLE_REPORT();
     HV_IRQ_STAT_REPORT(hv_exit_report_last ? ticks_to_msecs(now - hv_exit_report_last) : 0);
+#ifdef HV_IRQ_LINE_LOCK
+    hv_irq_line_report();
+#endif
+#line 2004 "src/hv_exc.c"
     hv_exit_report_last = now;
 
     u32 mk[64], mc[64], n = 0, ovf = 0;
@@ -2267,8 +2271,15 @@ HV_EXC_BODY(hv_exc_irq)(struct exc_info *ctx)
                     u64 intd = (lr_val >> ICH_LR_VIRTUAL_SHIFT) & ICH_LR_VIRTUAL_MASK;
                     hv_vgic3_write_lr(lr, 0);
                     const struct hv_irq_route *route = hv_irq_route_from_vintid(intd);
+#ifdef HV_IRQ_LINE_LOCK
+                    if (route && HV_IRQ_PACE_UNMASK_NOW(route, intd))
+                        hv_vgic3_rearm_line(route, true);
+#else
+#line 2270 "src/hv_exc.c"
                     if (route && HV_IRQ_PACE_UNMASK_NOW(route, intd))
                         aic_set_mask(route->hw_irq, false);
+#endif
+#line 2272 "src/hv_exc.c"
                 }
             }
         }
@@ -2314,8 +2325,15 @@ HV_EXC_BODY(hv_exc_irq)(struct exc_info *ctx)
                 route->hw_irq, route->vintid, type, reason, routed_irq_trace_count + 1);
         routed_irq_trace_count++;
     }
+#ifdef HV_IRQ_LINE_LOCK
+    if (route)
+        hv_irq_line_taken(route);
+#else
+#line 2317 "src/hv_exc.c"
     if (route && route->level)
         aic_set_mask(route->hw_irq, true);
+#endif
+#line 2319 "src/hv_exc.c"
     HV_IRQ_PACE_NOTE(route, vintid);
 
     if(hv_vgic3_get_free_lr() != -1){
@@ -2337,8 +2355,15 @@ HV_EXC_BODY(hv_exc_irq)(struct exc_info *ctx)
             .hw_status = false,
             .hw_irq = 0,
         };
+#ifdef HV_IRQ_LINE_LOCK
+        if (!virq_queue_push(&PERCPU(irq_queue), &pending) && route && route->level)
+            hv_vgic3_rearm_line(route, false);
+#else
+#line 2340 "src/hv_exc.c"
         if (!virq_queue_push(&PERCPU(irq_queue), &pending) && route && route->level)
             aic_set_mask(route->hw_irq, false);
+#endif
+#line 2342 "src/hv_exc.c"
     }
 #else
     hv_wdt_breadcrumb('I');

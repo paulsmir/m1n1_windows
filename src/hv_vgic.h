@@ -601,6 +601,11 @@ int hv_vgicv3_enable_virtual_interrupts(void);
 u8 hv_vgic3_get_priority(u64 intd);
 
 bool hv_vgic3_irq_enabled(u32 intid);
+#ifdef HV_IRQ_LINE_LOCK
+#include "hv_irq_line.h"
+/* Unmask a routed level line at AIC if the guest has it enabled (hv_irq_line.h). */
+void hv_vgic3_rearm_line(const struct hv_irq_route *route, bool eoi);
+#endif
 
 int hv_vgic3_get_free_lr(void);
 

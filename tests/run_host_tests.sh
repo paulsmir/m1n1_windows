@@ -27,6 +27,8 @@ hv_irq_stat_test
 hv_irq_pace_test
 hv_irq_pace_route_test
 hv_irq_pace_contract_test
+hv_irq_line_test
+hv_irq_line_contract_test
 hv_irq_stat_contract_test
 apcie_bar_fault_contract_test
 apcie_bar_bound_contract_test
@@ -251,6 +253,11 @@ for name in "$@"; do
         python3 tests/afk_tx_reservation_contract_test.py
         continue
     fi
+    if [ "$name" = hv_irq_line_contract_test ]; then
+        echo "  PYTEST  $name"
+        python3 tests/hv_irq_line_contract_test.py
+        continue
+    fi
     if [ "$name" = rtkit_power_ack_contract_test ]; then
         echo "  PYTEST  $name"
         python3 tests/rtkit_power_ack_contract_test.py
@@ -297,6 +304,10 @@ for name in "$@"; do
             ;;
         hv_irq_pace_test)
             sources="$sources src/hv_irq_pace.c"
+            ;;
+        hv_irq_line_test)
+            definitions="-DHV_IRQ_ROUTES_HOST_TEST -DHV_IRQ_LINE_HOST_TEST -DPCIE_WLAN_LINK=1 -pthread"
+            sources="$sources src/hv_irq_routes.c src/hv_irq_line.c"
             ;;
         hv_irq_stat_test)
             sources="$sources src/hv_irq_stat.c"
