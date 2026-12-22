@@ -687,8 +687,11 @@ static bool runtime_stage(enum hv_autonomous_stage stage,
                     layout->virtual_fb_base,
                     (u64)layout->virtual_fb_stride * layout->virtual_fb_height,
                     layout->virtual_fb_width, layout->virtual_fb_height,
-                    layout->virtual_fb_stride))
+                    layout->virtual_fb_stride)) {
+                printf("PREFLIGHT FAIL checkpoint=READY reason=virtual-display\n");
+                iodev_console_kick();
                 return false;
+            }
             printf("Standalone: display physical=%u virtual=%u telemetry=%u\n",
                    runtime->profile.physical_display, runtime->profile.virtual_display,
                    runtime->profile.telemetry);

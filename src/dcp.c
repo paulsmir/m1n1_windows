@@ -454,6 +454,12 @@ static bool dcp_iomfb_observe_start_fail_closed(dcp_dev_t *dcp)
 }
 #endif
 
+#ifdef STANDALONE_PROFILE
+#define DCP_OWNER_REFUSED(reason) printf("dcp-iomfb: owner start refused reason=" reason "\n")
+#else
+#define DCP_OWNER_REFUSED(reason) ((void)0)
+#endif
+
 bool dcp_iomfb_owner_start(dcp_dev_t *dcp)
 {
     struct dcp_iomfb_mode_choice mode;
@@ -465,16 +471,22 @@ bool dcp_iomfb_owner_start(dcp_dev_t *dcp)
     enum dcp_iomfb_timing_status timing_status;
 
     if (!dcp || dcp->iomfb_owner_endpoint_started ||
-        dcp->iomfb_owner_registered || dcp->iomfb_observer_registered)
+        dcp->iomfb_owner_registered || dcp->iomfb_observer_registered) {
+        DCP_OWNER_REFUSED("already-started");
         return false;
+    }
     if (!dcp_iomfb_owner_supported()) {
         printf("dcp-iomfb: full owner is restricted to J313AP firmware 13.5\n");
         return false;
     }
-    if (adt_path_offset_trace(adt, "/arm-io/dart-disp0", dart_path) < 0)
+    if (adt_path_offset_trace(adt, "/arm-io/dart-disp0", dart_path) < 0) {
+        DCP_OWNER_REFUSED("dart-disp0-path");
         return false;
-    if (!rtkit_start_ep(dcp->rtkit, DCP_IOMFB_RPC_ENDPOINT))
+    }
+    if (!rtkit_start_ep(dcp->rtkit, DCP_IOMFB_RPC_ENDPOINT)) {
+        DCP_OWNER_REFUSED("endpoint-start");
         return false;
+    }
     dcp->iomfb_owner_endpoint_started = true;
 #if defined(DCP_IOMFB_START_OBSERVER) || \
     defined(DCP_IOMFB_EARLY_PIODMA_OBSERVER)
@@ -488,8 +500,10 @@ bool dcp_iomfb_owner_start(dcp_dev_t *dcp)
 #endif
 
     if (!rtkit_alloc_buffer_aligned(dcp->rtkit, &dcp->iomfb_shmem,
-                                    DCP_IOMFB_RPC_SHMEM_SIZE, 0x10000))
+                                    DCP_IOMFB_RPC_SHMEM_SIZE, 0x10000)) {
+        DCP_OWNER_REFUSED("shmem-alloc");
         goto fail_endpoint;
+    }
     memset(dcp->iomfb_shmem.bfr, 0, dcp->iomfb_shmem.sz);
     dcp_iomfb_resources_init(&dcp->iomfb_resources, &dcp_iomfb_resource_ops,
                              dcp);
@@ -501,18 +515,24 @@ bool dcp_iomfb_owner_start(dcp_dev_t *dcp)
     dcp_iomfb_bootstrap_init(&dcp->iomfb_bootstrap, dcp_iomfb_owner_call,
                              dcp_iomfb_owner_platform, dcp);
     if (!afk_epic_register_raw_handler(dcp->afk, DCP_IOMFB_RPC_ENDPOINT,
-                                       dcp_iomfb_owner_receive, dcp))
+                                       dcp_iomfb_owner_receive, dcp)) {
+        DCP_OWNER_REFUSED("afk-handler");
         goto fail_endpoint;
+    }
     dcp->iomfb_owner_registered = true;
     if (!dcp_iomfb_send(dcp, DCP_IOMFB_RPC_ENDPOINT,
-                        dcp_iomfb_set_shmem_message(dcp->iomfb_shmem.dva)))
+                        dcp_iomfb_set_shmem_message(dcp->iomfb_shmem.dva))) {
+        DCP_OWNER_REFUSED("set-shmem-send");
         goto fail_endpoint;
+    }
 
     for (unsigned int attempt = 0; attempt < 5000; attempt++) {
         if (dcp->iomfb_initialized)
             break;
-        if (afk_epic_work(dcp->afk, -1) < 0)
+        if (afk_epic_work(dcp->afk, -1) < 0) {
+            DCP_OWNER_REFUSED("afk-work");
             goto fail_endpoint;
+        }
         udelay(100);
     }
     if (!dcp->iomfb_initialized) {

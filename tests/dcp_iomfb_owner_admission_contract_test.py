@@ -301,4 +301,17 @@ assert "bool display_shutdown_complete(void);" in display_header
 gate = main_source.index("} else if (!hv_stage_role_owns_display(hv_stage_role_current())) {")
 assert gate < main_source.index("display_init();"), "the stage0 display gate must precede display_init()"
 
+# EXP3203: no silent refusal between the DCP owner and the standalone READY stage.
+for reason in ("already-started", "dart-disp0-path", "endpoint-start", "shmem-alloc", "afk-handler",
+               "set-shmem-send", "afk-work"):
+    assert f'DCP_OWNER_REFUSED("{reason}")' in body, f"unnamed owner refusal: {reason}"
+runtime_source = (Path(__file__).parents[1] / "src" / "hv_autonomous_runtime.c").read_text()
+ready = runtime_source[runtime_source.index("case HV_AUTONOMOUS_STAGE_READY:"):]
+ready = ready[:ready.index("case HV_AUTONOMOUS_STAGE_ENTERED:")].split("\n")
+for n, line in enumerate(ready):
+    if line.strip() == "return false;":
+        assert any("PREFLIGHT FAIL checkpoint=READY reason=" in l for l in ready[n - 2:n]), (
+            f"silent READY refusal at line {n}"
+        )
+
 print("dcp_iomfb_owner_admission_contract_test: ok")
