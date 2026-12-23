@@ -292,6 +292,32 @@ static void gpuva_execute(void *context, const AGX_GPUVA_V5_REQUEST *q,
             gpuva_v5_wire.mailbox = pa ? (unsigned char *)pa : NULL;
         break;
     }
+    case AGX_GPUVA_V5_QUERY_CAPS:
+        if (q->ProcessId || q->ProcessGeneration || q->TableIpa || q->AuxIpa ||
+            q->AllocationGeneration || q->Token || q->Slot || q->Index ||
+            q->ValidMask || q->WritableMask || q->LogicalIpa[0] ||
+            q->LogicalIpa[1] || q->LogicalIpa[2] || q->LogicalIpa[3]) {
+            result = HV_AGX_GPUVA_V5_INVALID;
+            break;
+        }
+        r->Reserved[0] = AGX_GPUVA_V5_CAP_MAP_RUN;
+        r->Token = AGX_GPUVA_V5_RUN_PAGES;
+        break;
+    case AGX_GPUVA_V5_MAP_RUN: {
+        unsigned completed = 0;
+        if (q->AuxIpa || q->AllocationGeneration || q->Slot || q->ValidMask ||
+            (q->WritableMask && q->WritableMask != 15u) ||
+            q->Token > AGX_GPUVA_V5_RUN_PAGES || q->LogicalIpa[0] ||
+            q->LogicalIpa[1] || q->LogicalIpa[2] || q->LogicalIpa[3]) {
+            result = HV_AGX_GPUVA_V5_INVALID;
+            break;
+        }
+        result = hv_agx_gpuva_v5_map_run(&gpuva_v5,q->ProcessId,
+            q->ProcessGeneration,q->TableIpa,q->Index,gpuva_v5_wire.run,
+            (unsigned)q->Token,q->Flags != 0,q->WritableMask != 0,&completed);
+        r->Reserved[0] = completed;
+        break;
+    }
     default:
         result = HV_AGX_GPUVA_V5_INVALID;
         break;

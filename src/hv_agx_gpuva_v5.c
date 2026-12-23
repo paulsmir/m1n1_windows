@@ -1,5 +1,5 @@
 #include "hv_agx_gpuva_v5.h"
-#include "apple_agx_gpuva_broker_v5.h"
+#include "hv_agx_gpuva_v5_mmio.h"
 #include "../../drivers/apple-agx/shared/include/apple_agx_uat.h"
 #include <string.h>
 #define GPUVA_PA_MASK UINT64_C(0x000000ffffffc000)
@@ -212,10 +212,10 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_validate_envelope(
 {
     if (!b || !b->active || b->tainted) return HV_AGX_GPUVA_V5_TAINTED;
     if (epoch != b->epoch) return HV_AGX_GPUVA_V5_STALE;
-    if (command < AGX_GPUVA_V5_CREATE ||
-        command > AGX_GPUVA_V5_ATTACH_MAILBOX)
+    if (!hv_agx_gpuva_v5_command_known(command))
         return HV_AGX_GPUVA_V5_INVALID;
     if (command == AGX_GPUVA_V5_CREATE ? flags > 1u :
+        command == AGX_GPUVA_V5_MAP_RUN ? flags > AGX_GPUVA_V5_RUN_SHARED :
         command == AGX_GPUVA_V5_UPDATE_LEAF ?
             (!flags || flags > 15u) : flags != 0u)
         return HV_AGX_GPUVA_V5_INVALID;
@@ -300,21 +300,33 @@ static enum hv_agx_gpuva_v5_result table_add(struct hv_agx_gpuva_v5 *b,
     return HV_AGX_GPUVA_V5_CAPACITY;
 }
 
-static enum hv_agx_gpuva_v5_result publish_entry(struct hv_agx_gpuva_v5 *b,
-    unsigned owner, uint64_t *entry, uint64_t descriptor)
+static bool owner_busy(const struct hv_agx_gpuva_v5 *b, unsigned owner)
 {
-    uint64_t old = *entry;
     unsigned slot;
     for (slot = 1; slot < HV_AGX_GPUVA_V5_SLOTS; ++slot)
         if (b->slots[slot].occupied && b->slots[slot].owner == owner &&
-            b->slots[slot].jobs) return HV_AGX_GPUVA_V5_BUSY;
-    *entry = descriptor;
+            b->slots[slot].jobs) return true;
+    return false;
+}
+
+/* Store count consecutive entries, then one barrier and one invalidation pass.
+ * old holds their previous values; NULL means that every one was invalid (0).
+ * A failure restores all of them. */
+static enum hv_agx_gpuva_v5_result publish_entries(struct hv_agx_gpuva_v5 *b,
+    unsigned owner, uint64_t *entry, const uint64_t *descriptor,
+    const uint64_t *old, unsigned count)
+{
+    unsigned slot, i;
+    if (owner_busy(b, owner)) return HV_AGX_GPUVA_V5_BUSY;
+    for (i = 0; i < count; ++i) entry[i] = descriptor[i];
     if (!HV_V5_SPAN(HV_V5_SP_SYNC, b->ops.sync_tables(b->ops.context))) goto rollback;
 #ifdef AGX_GPUVA_MAP_NO_TLBI
     /* EXP2261 (Asahi UAT semantics): an entry that was invalid cannot be cached by the
      * GPU TLB, so invalid -> valid needs only the store barrier above; changing or
      * removing a valid entry still invalidates the owner's ASIDs. */
-    if (!(old & 1))
+    for (i = 0; old && i < count; ++i)
+        if (old[i] & 1) break;
+    if (!old || i == count)
         goto published;
 #endif
     for (slot = 1; slot < HV_AGX_GPUVA_V5_SLOTS; ++slot)
@@ -324,15 +336,22 @@ static enum hv_agx_gpuva_v5_result publish_entry(struct hv_agx_gpuva_v5 *b,
 published:
 #endif
     if (HV_V5_SPAN(HV_V5_SP_CHECK, check(b)) != HV_AGX_GPUVA_V5_OK) return HV_AGX_GPUVA_V5_TAINTED;
-    ++b->processes[owner].map_generation;
+    b->processes[owner].map_generation += count;
     return HV_AGX_GPUVA_V5_OK;
 rollback:
-    *entry = old;
+    for (i = 0; i < count; ++i) entry[i] = old ? old[i] : 0;
     if (!HV_V5_SPAN(HV_V5_SP_SYNC, b->ops.sync_tables(b->ops.context))) b->tainted = true;
     for (slot = 1; slot < HV_AGX_GPUVA_V5_SLOTS; ++slot)
         if (b->slots[slot].occupied && b->slots[slot].owner == owner &&
             !HV_V5_SPAN(HV_V5_SP_INVALIDATE, b->ops.invalidate(b->ops.context, slot))) b->tainted = true;
     return b->tainted ? HV_AGX_GPUVA_V5_TAINTED : HV_AGX_GPUVA_V5_TLB;
+}
+
+static enum hv_agx_gpuva_v5_result publish_entry(struct hv_agx_gpuva_v5 *b,
+    unsigned owner, uint64_t *entry, uint64_t descriptor)
+{
+    uint64_t old = *entry;
+    return publish_entries(b, owner, entry, &descriptor, &old, 1);
 }
 
 /* M2-f6: the storage layout for n system pages: records, the PA index, the
@@ -469,34 +488,31 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_register_table(
     return table_add(b, (unsigned)owner, table_ipa, level);
 }
 
-static enum hv_agx_gpuva_v5_result register_backing(
-    struct hv_agx_gpuva_v5 *b, uint64_t id, uint64_t generation,
-    uint64_t allocation_generation, uint64_t page_ipa, bool shared)
+/* The grant of one page to an owner, after check(). No table record at or
+ * above table_limit is live. */
+static enum hv_agx_gpuva_v5_result register_page(
+    struct hv_agx_gpuva_v5 *b, unsigned owner, uint64_t allocation_generation,
+    uint64_t page_ipa, bool shared, unsigned table_limit)
 {
-    int owner;
     uint64_t pa;
     unsigned i, local_page;
     uint32_t ref;
     bool private_page;
     struct hv_agx_gpuva_v5_backing *by_pa, *by_ipa, *record;
-    enum hv_agx_gpuva_v5_result result = HV_V5_SPAN(HV_V5_SP_CHECK, check(b));
-    if (result) return result;
-    owner = process_index(b, id, generation);
-    if (owner < 0) return HV_AGX_GPUVA_V5_STALE;
     if (!allocation_generation || !page_ipa ||
         (page_ipa & (HV_AGX_GPUVA_V5_PAGE - 1))) return HV_AGX_GPUVA_V5_INVALID;
     pa = HV_V5_SPAN(HV_V5_SP_TRANSLATE, b->ops.translate_page(b->ops.context, page_ipa));
     if (!pa || (pa & (HV_AGX_GPUVA_V5_PAGE - 1)) || pa >= (UINT64_C(1) << 40) ||
         pa == b->mailbox_pa)
         return HV_AGX_GPUVA_V5_OWNERSHIP;
-    for (i = 0; i < HV_AGX_GPUVA_V5_TABLES; ++i)
+    for (i = 0; i < table_limit; ++i)
         if (b->tables[i].live && b->tables[i].pa == pa)
             return HV_AGX_GPUVA_V5_OWNERSHIP;
     if (local_index(b, page_ipa, &local_page)) {
         if (!shared || allocation_generation != b->local_base || pa != page_ipa ||
-            local_granted(b, (unsigned)owner, local_page))
+            local_granted(b, owner, local_page))
             return HV_AGX_GPUVA_V5_OWNERSHIP;
-        local_set_grant(b, (unsigned)owner, local_page, true);
+        local_set_grant(b, owner, local_page, true);
         return HV_AGX_GPUVA_V5_OK;
     }
     private_page = private_local(b, page_ipa);
@@ -508,9 +524,9 @@ static enum hv_agx_gpuva_v5_result register_backing(
         /* Only another owner's exact shared identity may join a record. */
         if (!shared || by_pa != by_ipa || !by_pa->shared ||
             by_pa->generation != allocation_generation ||
-            backing_owner(by_pa, (unsigned)owner))
+            backing_owner(by_pa, owner))
             return HV_AGX_GPUVA_V5_OWNERSHIP;
-        backing_set_owner(by_pa, (unsigned)owner, true);
+        backing_set_owner(by_pa, owner, true);
         ++b->owner_backings[owner];
         return HV_AGX_GPUVA_V5_OK;
     }
@@ -525,13 +541,26 @@ static enum hv_agx_gpuva_v5_result register_backing(
     *record = (struct hv_agx_gpuva_v5_backing){
         .ipa = page_ipa, .pa = pa, .generation = allocation_generation,
         .live = true, .shared = shared};
-    backing_set_owner(record, (unsigned)owner, true);
+    backing_set_owner(record, owner, true);
     backing_index_insert(b, ref, false);
     backing_index_insert(b, ref, true);
     if (private_page) ++b->private_backings;
     else ++b->system_backings;
     ++b->owner_backings[owner];
     return HV_AGX_GPUVA_V5_OK;
+}
+
+static enum hv_agx_gpuva_v5_result register_backing(
+    struct hv_agx_gpuva_v5 *b, uint64_t id, uint64_t generation,
+    uint64_t allocation_generation, uint64_t page_ipa, bool shared)
+{
+    int owner;
+    enum hv_agx_gpuva_v5_result result = HV_V5_SPAN(HV_V5_SP_CHECK, check(b));
+    if (result) return result;
+    owner = process_index(b, id, generation);
+    if (owner < 0) return HV_AGX_GPUVA_V5_STALE;
+    return register_page(b, (unsigned)owner, allocation_generation, page_ipa,
+                         shared, HV_AGX_GPUVA_V5_TABLES);
 }
 
 enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_register_backing(
@@ -550,39 +579,47 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_register_shared_backing(
                             page_ipa, true);
 }
 
+/* Drop an owner's grant of one page, after check(). */
+static enum hv_agx_gpuva_v5_result revoke_page(
+    struct hv_agx_gpuva_v5 *b, unsigned owner, uint64_t allocation_generation,
+    uint64_t page_ipa)
+{
+    unsigned local_page;
+    struct hv_agx_gpuva_v5_backing *record;
+    if (local_index(b, page_ipa, &local_page)) {
+        if (allocation_generation != b->local_base ||
+            !local_granted(b, owner, local_page))
+            return HV_AGX_GPUVA_V5_STALE;
+        /* No leaf of any owner maps the page: skip the owner's table scan. */
+        if (b->local_leaf_refs[local_page] &&
+            referenced(b, owner, page_ipa, 2))
+            return HV_AGX_GPUVA_V5_BUSY;
+        local_set_grant(b, owner, local_page, false);
+        return HV_AGX_GPUVA_V5_OK;
+    }
+    record = backing_find(b, page_ipa, true);
+    if (!record || !backing_owner(record, owner) ||
+        record->generation != allocation_generation)
+        return HV_AGX_GPUVA_V5_STALE;
+    /* No leaf of any owner maps the page: skip the owner's table scan. */
+    if (record->leaf_refs && referenced(b, owner, record->pa, 2))
+        return HV_AGX_GPUVA_V5_BUSY;
+    backing_set_owner(record, owner, false);
+    --b->owner_backings[owner];
+    if (backing_unowned(record)) backing_drop(b, record);
+    return HV_AGX_GPUVA_V5_OK;
+}
+
 enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_revoke_backing(
     struct hv_agx_gpuva_v5 *b, uint64_t id, uint64_t generation,
     uint64_t allocation_generation, uint64_t page_ipa)
 {
     int owner;
-    unsigned local_page;
-    struct hv_agx_gpuva_v5_backing *record;
     enum hv_agx_gpuva_v5_result result = HV_V5_SPAN(HV_V5_SP_CHECK, check(b));
     if (result) return result;
     owner = process_index(b, id, generation);
     if (owner < 0) return HV_AGX_GPUVA_V5_STALE;
-    if (local_index(b, page_ipa, &local_page)) {
-        if (allocation_generation != b->local_base ||
-            !local_granted(b, (unsigned)owner, local_page))
-            return HV_AGX_GPUVA_V5_STALE;
-        /* No leaf of any owner maps the page: skip the owner's table scan. */
-        if (b->local_leaf_refs[local_page] &&
-            referenced(b, (unsigned)owner, page_ipa, 2))
-            return HV_AGX_GPUVA_V5_BUSY;
-        local_set_grant(b, (unsigned)owner, local_page, false);
-        return HV_AGX_GPUVA_V5_OK;
-    }
-    record = backing_find(b, page_ipa, true);
-    if (!record || !backing_owner(record, (unsigned)owner) ||
-        record->generation != allocation_generation)
-        return HV_AGX_GPUVA_V5_STALE;
-    /* No leaf of any owner maps the page: skip the owner's table scan. */
-    if (record->leaf_refs && referenced(b, (unsigned)owner, record->pa, 2))
-        return HV_AGX_GPUVA_V5_BUSY;
-    backing_set_owner(record, (unsigned)owner, false);
-    --b->owner_backings[owner];
-    if (backing_unowned(record)) backing_drop(b, record);
-    return HV_AGX_GPUVA_V5_OK;
+    return revoke_page(b, (unsigned)owner, allocation_generation, page_ipa);
 }
 
 enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_revoke_table(
@@ -632,6 +669,41 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_update_parent(
                          descriptor);
 }
 
+/* The descriptor of a complete leaf: four consecutive 4-KiB parts of one
+ * 16-KiB page that the owner holds with this generation. */
+static enum hv_agx_gpuva_v5_result leaf_descriptor(
+    struct hv_agx_gpuva_v5 *b, unsigned owner, const uint64_t ipa[4],
+    uint64_t allocation_generation, bool writable, uint64_t *descriptor)
+{
+    uint64_t pa;
+    unsigned long long encoded = 0;
+    unsigned i, local_page;
+    struct hv_agx_gpuva_v5_backing *record;
+    if (ipa[0] & (HV_AGX_GPUVA_V5_PAGE - 1)) return HV_AGX_GPUVA_V5_INVALID;
+    pa = HV_V5_SPAN(HV_V5_SP_TRANSLATE, b->ops.translate_page(b->ops.context, ipa[0]));
+    if (!pa || (pa & (HV_AGX_GPUVA_V5_PAGE - 1)))
+        return HV_AGX_GPUVA_V5_OWNERSHIP;
+    for (i = 0; i < 4; ++i)
+        if (ipa[i] != ipa[0] + i * UINT64_C(0x1000))
+            return HV_AGX_GPUVA_V5_OWNERSHIP;
+    record = local_index(b, ipa[0], &local_page) ? NULL :
+             backing_find(b, pa, false);
+    if (record && (record->generation != allocation_generation ||
+                   !backing_owner(record, owner) ||
+                   record->ipa != ipa[0])) record = NULL;
+    if (!record &&
+        (!local_index(b, ipa[0], &local_page) ||
+         allocation_generation != b->local_base || pa != ipa[0] ||
+         !local_granted(b, owner, local_page)))
+        return HV_AGX_GPUVA_V5_OWNERSHIP;
+    if (AppleAgxUatEncodePageDescriptor(1u, pa,
+          writable ? AppleAgxUatGpuSharedReadWrite :
+                     AppleAgxUatGpuSharedReadOnly,
+          &encoded) != AppleAgxUatResultOk) return HV_AGX_GPUVA_V5_INVALID;
+    *descriptor = encoded;
+    return HV_AGX_GPUVA_V5_OK;
+}
+
 enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_update_leaf(
     struct hv_agx_gpuva_v5 *b, uint64_t id, uint64_t generation,
     uint64_t table_ipa, unsigned index, const uint64_t logical_ipa[4],
@@ -640,7 +712,7 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_update_leaf(
 {
     int owner, table;
     uint64_t pa = 0, descriptor = 0, before, ipa[4] = {0};
-    unsigned long long encoded = 0, ro = 0, rw = 0;
+    unsigned long long ro = 0, rw = 0;
     unsigned i, local_page, final_valid = 0, final_write = 0;
     struct hv_agx_gpuva_v5_backing *record;
     enum hv_agx_gpuva_v5_result result = HV_V5_SPAN(HV_V5_SP_CHECK, check(b));
@@ -685,30 +757,11 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_update_leaf(
     }
     if (final_valid != 0u && final_valid != 15u) return HV_AGX_GPUVA_V5_INVALID;
     if (final_valid == 15u) {
-        if ((ipa[0] & (HV_AGX_GPUVA_V5_PAGE - 1)) ||
-            (final_write != 0u && final_write != 15u))
+        if (final_write != 0u && final_write != 15u)
             return HV_AGX_GPUVA_V5_INVALID;
-        pa = HV_V5_SPAN(HV_V5_SP_TRANSLATE, b->ops.translate_page(b->ops.context, ipa[0]));
-        if (!pa || (pa & (HV_AGX_GPUVA_V5_PAGE - 1)))
-            return HV_AGX_GPUVA_V5_OWNERSHIP;
-        for (i = 0; i < 4; ++i)
-            if (ipa[i] != ipa[0] + i * UINT64_C(0x1000))
-                return HV_AGX_GPUVA_V5_OWNERSHIP;
-        record = local_index(b, ipa[0], &local_page) ? NULL :
-                 backing_find(b, pa, false);
-        if (record && (record->generation != allocation_generation ||
-                       !backing_owner(record, (unsigned)owner) ||
-                       record->ipa != ipa[0])) record = NULL;
-        if (!record &&
-            (!local_index(b, ipa[0], &local_page) ||
-             allocation_generation != b->local_base || pa != ipa[0] ||
-             !local_granted(b, (unsigned)owner, local_page)))
-            return HV_AGX_GPUVA_V5_OWNERSHIP;
-        if (AppleAgxUatEncodePageDescriptor(1u, pa,
-              final_write ? AppleAgxUatGpuSharedReadWrite :
-                            AppleAgxUatGpuSharedReadOnly,
-              &encoded) != AppleAgxUatResultOk) return HV_AGX_GPUVA_V5_INVALID;
-        descriptor = encoded;
+        result = leaf_descriptor(b, (unsigned)owner, ipa, allocation_generation,
+                                 final_write != 0u, &descriptor);
+        if (result) return result;
     }
     result = publish_entry(b, (unsigned)owner, &b->tables[table].entries[index],
                            descriptor);
@@ -716,6 +769,73 @@ enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_update_leaf(
         backing_leaf_ref(b, before, false);
         backing_leaf_ref(b, descriptor, true);
     }
+    return result;
+}
+
+/* One page of a run: its grant, then its descriptor. A page refused after its
+ * grant leaves no grant, as the guest's REVOKE_BACKING after a refused
+ * UPDATE_LEAF. Nothing is stored in the table here. */
+static enum hv_agx_gpuva_v5_result run_page(struct hv_agx_gpuva_v5 *b,
+    unsigned owner, const AGX_GPUVA_V5_RUN_ENTRY *page, bool shared,
+    bool writable, unsigned table_limit, uint64_t *descriptor)
+{
+    const uint64_t base = page->Ipa & ~(HV_AGX_GPUVA_V5_PAGE - 1);
+    const uint64_t flags = page->Ipa & (HV_AGX_GPUVA_V5_PAGE - 1);
+    const uint64_t part[4] = {base, base + 0x1000, base + 0x2000, base + 0x3000};
+    enum hv_agx_gpuva_v5_result result;
+    if (flags & ~AGX_GPUVA_V5_RUN_REGISTERED) return HV_AGX_GPUVA_V5_INVALID;
+    if (!flags) {
+        result = register_page(b, owner, page->AllocationGeneration, base,
+                               shared, table_limit);
+        if (result) return result;
+    }
+    result = leaf_descriptor(b, owner, part, page->AllocationGeneration,
+                             writable, descriptor);
+    if (result && !flags &&
+        revoke_page(b, owner, page->AllocationGeneration, base)) {
+        b->tainted = true;
+        return HV_AGX_GPUVA_V5_TAINTED;
+    }
+    return result;
+}
+
+enum hv_agx_gpuva_v5_result hv_agx_gpuva_v5_map_run(
+    struct hv_agx_gpuva_v5 *b, uint64_t id, uint64_t generation,
+    uint64_t table_ipa, unsigned index, const AGX_GPUVA_V5_RUN_ENTRY *pages,
+    unsigned count, bool shared, bool writable, unsigned *completed)
+{
+    uint64_t descriptor[AGX_GPUVA_V5_RUN_PAGES], *entries;
+    unsigned done, i, table_limit = 0;
+    int owner, table;
+    enum hv_agx_gpuva_v5_result result, published;
+    if (!completed) return HV_AGX_GPUVA_V5_INVALID;
+    *completed = 0;
+    result = HV_V5_SPAN(HV_V5_SP_CHECK, check(b));
+    if (result) return result;
+    owner = process_index(b, id, generation);
+    if (owner < 0) return HV_AGX_GPUVA_V5_STALE;
+    table = table_index(b, (unsigned)owner, table_ipa, 2);
+    if (table < 0 || index >= 2048u || !pages || !count ||
+        count > AGX_GPUVA_V5_RUN_PAGES) return HV_AGX_GPUVA_V5_INVALID;
+    if (owner_busy(b, (unsigned)owner)) return HV_AGX_GPUVA_V5_BUSY;
+    /* A run changes no table record: find the last live one once, so that the
+     * check against live tables does not read 4096 records for every page. */
+    for (i = 0; i < HV_AGX_GPUVA_V5_TABLES; ++i)
+        if (b->tables[i].live) table_limit = i + 1u;
+    entries = &b->tables[table].entries[index];
+    for (done = 0; done < count; ++done) {
+        if (index + done >= 2048u) result = HV_AGX_GPUVA_V5_INVALID;
+        else if (entries[done]) result = HV_AGX_GPUVA_V5_BUSY;
+        else result = run_page(b, (unsigned)owner, &pages[done], shared,
+                               writable, table_limit, &descriptor[done]);
+        if (result) break;
+    }
+    if (!done || result == HV_AGX_GPUVA_V5_TAINTED) return result;
+    published = publish_entries(b, (unsigned)owner, entries, descriptor, NULL,
+                                done);
+    if (published) return published;
+    for (i = 0; i < done; ++i) backing_leaf_ref(b, descriptor[i], true);
+    *completed = done;
     return result;
 }
 

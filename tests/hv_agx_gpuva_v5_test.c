@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../src/hv_agx_gpuva_v5.h"
-#include "apple_agx_gpuva_broker_v5.h"
+#include "../src/hv_agx_gpuva_v5_mmio.h"
 
 #define P_ROOT UINT64_C(0x10000000)
 #define P_L1   UINT64_C(0x10004000)
@@ -20,7 +20,8 @@ struct fixture {
     uint64_t pages[9][2048];
     uint64_t ipa[9];
     uint64_t slots[64][2];
-    unsigned invalidations[64], fail_once;
+    unsigned invalidations[64], fail_once, syncs, watched;
+    const uint64_t *watch; /* counts the barrier and TLB passes that see it set */
     uint64_t blocked_ipa, remapped_ipa, remapped_pa;
     bool prefix;
     bool legacy_slot63;
@@ -58,12 +59,19 @@ static bool write_slot(void *opaque, unsigned slot, uint64_t low, uint64_t high)
     if (!slot || slot >= 64 || high) return false;
     f->slots[slot][0] = low; f->slots[slot][1] = high; return true;
 }
-static bool sync_tables(void *opaque) { (void)opaque; return true; }
+static bool sync_tables(void *opaque)
+{
+    struct fixture *f = opaque;
+    ++f->syncs;
+    if (f->watch && *f->watch) ++f->watched;
+    return true;
+}
 static bool invalidate(void *opaque, unsigned slot)
 {
     struct fixture *f = opaque;
     if (!slot || slot >= 64) return false;
     if (f->fail_once) { --f->fail_once; return false; }
+    if (f->watch && *f->watch) ++f->watched;
     ++f->invalidations[slot]; return true;
 }
 static bool prefix(void *opaque) { return ((struct fixture *)opaque)->prefix; }
@@ -444,7 +452,7 @@ static void mailbox_ownership(void)
     assert(hv_agx_gpuva_v5_validate_envelope(&f->broker, 7,
            AGX_GPUVA_V5_ATTACH_MAILBOX, 1) == HV_AGX_GPUVA_V5_INVALID);
     assert(hv_agx_gpuva_v5_validate_envelope(&f->broker, 7,
-           AGX_GPUVA_V5_ATTACH_MAILBOX + 1, 0) == HV_AGX_GPUVA_V5_INVALID);
+           AGX_GPUVA_V5_REGISTER_SYSMEM_BACKING, 0) == HV_AGX_GPUVA_V5_INVALID);
     /* A live table or backing page can never become the response page. */
     assert(hv_agx_gpuva_v5_attach_mailbox(&f->broker, P_L2, &pa) ==
            HV_AGX_GPUVA_V5_OWNERSHIP && pa == 1);
@@ -527,6 +535,182 @@ static void closed_broker_lookup_is_empty(void)
     free(closed);
 }
 
+/* MAP_RUN. WHAT REAL BUG OR INVARIANT WILL THIS TEST CATCH? A run that maps a
+ * page the single calls refuse (another owner's page, a table, the mailbox, a
+ * page without a grant), goes past the table end or over a valid entry, maps
+ * anything behind the first refusal, or leaves other records, reference
+ * counts or generations than the single calls for the completed prefix. */
+#define RUN_PAGE(n) (P_DATA + UINT64_C(0x100000) + (uint64_t)(n) * 0x4000u)
+static struct fixture *run_fixture(unsigned system_limit)
+{
+    struct fixture *f = new_fixture();
+    uint64_t pa;
+    f->range_backing = true;
+    prepare(f, 1, P_ROOT, P_L1, P_L2, P_DATA, false);
+    assert(hv_agx_gpuva_v5_create(&f->broker,2,1,Q_ROOT,false)==HV_AGX_GPUVA_V5_OK);
+    assert(hv_agx_gpuva_v5_register_backing(&f->broker,2,1,5,RUN_PAGE(100))==HV_AGX_GPUVA_V5_OK);
+    assert(hv_agx_gpuva_v5_register_shared_backing(&f->broker,2,1,6,RUN_PAGE(101))==HV_AGX_GPUVA_V5_OK);
+    assert(hv_agx_gpuva_v5_attach_mailbox(&f->broker,RUN_PAGE(102),&pa)==HV_AGX_GPUVA_V5_OK);
+    if (system_limit)
+        assert(hv_agx_gpuva_v5_configure_system_backings(&f->broker,system_limit)==HV_AGX_GPUVA_V5_OK);
+    return f;
+}
+/* The guest's single calls: stop at the first refusal, without a grant. */
+static enum hv_agx_gpuva_v5_result run_single(struct fixture *f, uint64_t table,
+    unsigned index, const AGX_GPUVA_V5_RUN_ENTRY *e, unsigned count, bool shared,
+    bool writable, unsigned *completed)
+{
+    enum hv_agx_gpuva_v5_result result = HV_AGX_GPUVA_V5_OK;
+    for (*completed = 0; *completed < count; ++*completed, ++index, ++e) {
+        uint64_t ipa = e->Ipa & ~AGX_GPUVA_V5_RUN_REGISTERED;
+        uint64_t part[4] = {ipa,ipa+0x1000,ipa+0x2000,ipa+0x3000};
+        if (!(e->Ipa & AGX_GPUVA_V5_RUN_REGISTERED)) {
+            result = shared ?
+                hv_agx_gpuva_v5_register_shared_backing(&f->broker,1,1,e->AllocationGeneration,ipa) :
+                hv_agx_gpuva_v5_register_backing(&f->broker,1,1,e->AllocationGeneration,ipa);
+            if (result) break;
+        }
+        result = hv_agx_gpuva_v5_update_leaf(&f->broker,1,1,table,index,part,
+            e->AllocationGeneration,15,15,writable?15:0);
+        if (result) {
+            if (!(e->Ipa & AGX_GPUVA_V5_RUN_REGISTERED))
+                assert(hv_agx_gpuva_v5_revoke_backing(&f->broker,1,1,
+                    e->AllocationGeneration,ipa)==HV_AGX_GPUVA_V5_OK);
+            break;
+        }
+    }
+    return result;
+}
+static void run_same(const struct fixture *a, const struct fixture *b)
+{
+    const struct hv_agx_gpuva_v5 *x = &a->broker, *y = &b->broker;
+    assert(!memcmp(a->pages,b->pages,sizeof(a->pages)));
+    assert(!memcmp(x->processes,y->processes,sizeof(x->processes)));
+    assert(!memcmp(x->owner_backings,y->owner_backings,sizeof(x->owner_backings)));
+    assert(!memcmp(x->builtin_backings,y->builtin_backings,sizeof(x->builtin_backings)));
+    assert(!memcmp(x->builtin_by_pa,y->builtin_by_pa,sizeof(x->builtin_by_pa)));
+    assert(!memcmp(x->builtin_by_ipa,y->builtin_by_ipa,sizeof(x->builtin_by_ipa)));
+    assert(!memcmp(x->local_grants,y->local_grants,sizeof(x->local_grants)));
+    assert(!memcmp(x->local_leaf_refs,y->local_leaf_refs,sizeof(x->local_leaf_refs)));
+    assert(x->system_backings==y->system_backings && x->tainted==y->tainted);
+}
+static void run_case(const AGX_GPUVA_V5_RUN_ENTRY *e, unsigned index, unsigned count,
+    bool shared, unsigned limit, enum hv_agx_gpuva_v5_result expected, unsigned prefix)
+{
+    struct fixture *a = run_fixture(limit), *b = run_fixture(limit);
+    unsigned done = 99, single = 99;
+    assert(hv_agx_gpuva_v5_map_run(&a->broker,1,1,P_L2,index,e,count,shared,true,&done)==expected);
+    assert(done==prefix);
+    (void)run_single(b,P_L2,index,e,prefix,shared,true,&single);
+    assert(single==prefix);
+    run_same(a,b);
+    if (count <= AGX_GPUVA_V5_RUN_PAGES && prefix < count && index + prefix < 2048u && !(e[prefix].Ipa & 0x3ffe) &&
+        !b->pages[2][index+prefix]) { /* the single calls refuse it alike */
+        assert(run_single(b,P_L2,index+prefix,e+prefix,1,shared,true,&single)==expected);
+        run_same(a,b);
+    }
+    free(a); free(b);
+}
+static void map_run_refusals(void)
+{
+    AGX_GPUVA_V5_RUN_ENTRY good[AGX_GPUVA_V5_RUN_PAGES + 1], e[AGX_GPUVA_V5_RUN_PAGES + 1];
+    struct fixture *f;
+    unsigned i, done;
+    uint64_t token;
+    for (i = 0; i <= AGX_GPUVA_V5_RUN_PAGES; ++i)
+        good[i] = (AGX_GPUVA_V5_RUN_ENTRY){RUN_PAGE(i), 1000u + i};
+#define FRESH() memcpy(e, good, sizeof(e))
+    FRESH(); run_case(e,100,AGX_GPUVA_V5_RUN_PAGES,false,0,HV_AGX_GPUVA_V5_OK,AGX_GPUVA_V5_RUN_PAGES);
+    run_case(e,100,AGX_GPUVA_V5_RUN_PAGES,true,0,HV_AGX_GPUVA_V5_OK,AGX_GPUVA_V5_RUN_PAGES);
+    /* The whole table end, and one entry past it. */
+    run_case(e,2040,8,false,0,HV_AGX_GPUVA_V5_OK,8);
+    run_case(e,2040,9,false,0,HV_AGX_GPUVA_V5_INVALID,8);
+    run_case(e,2048,1,false,0,HV_AGX_GPUVA_V5_INVALID,0);
+    run_case(e,UINT32_MAX,2,false,0,HV_AGX_GPUVA_V5_INVALID,0);
+    /* Count 0 and above the limit. */
+    run_case(e,100,0,false,0,HV_AGX_GPUVA_V5_INVALID,0);
+    run_case(e,100,AGX_GPUVA_V5_RUN_PAGES+1,false,0,HV_AGX_GPUVA_V5_INVALID,0);
+    /* prepare() mapped entry 8. */
+    run_case(e,5,6,false,0,HV_AGX_GPUVA_V5_BUSY,3);
+    run_case(e,8,2,false,0,HV_AGX_GPUVA_V5_BUSY,0);
+    /* Another owner's exclusive page, its shared page with another
+     * generation (and with the right one: allowed), a table, the mailbox. */
+    e[3] = (AGX_GPUVA_V5_RUN_ENTRY){RUN_PAGE(100),5};
+    run_case(e,100,6,false,0,HV_AGX_GPUVA_V5_OWNERSHIP,3);
+    run_case(e,100,6,true,0,HV_AGX_GPUVA_V5_OWNERSHIP,3);
+    e[3] = (AGX_GPUVA_V5_RUN_ENTRY){RUN_PAGE(101),7};
+    run_case(e,100,6,true,0,HV_AGX_GPUVA_V5_OWNERSHIP,3);
+    e[3].AllocationGeneration = 6;
+    run_case(e,100,6,false,0,HV_AGX_GPUVA_V5_OWNERSHIP,3);
+    run_case(e,100,6,true,0,HV_AGX_GPUVA_V5_OK,6);
+    e[3].Ipa = Q_ROOT; run_case(e,100,6,false,0,HV_AGX_GPUVA_V5_OWNERSHIP,3);
+    e[3].Ipa = P_L2; run_case(e,100,6,false,0,HV_AGX_GPUVA_V5_OWNERSHIP,3);
+    e[3].Ipa = RUN_PAGE(102); run_case(e,100,6,false,0,HV_AGX_GPUVA_V5_OWNERSHIP,3);
+    /* A page claimed as registered that is not, or with a stale generation. */
+    e[3].Ipa = RUN_PAGE(3) | AGX_GPUVA_V5_RUN_REGISTERED;
+    run_case(e,100,6,false,0,HV_AGX_GPUVA_V5_OWNERSHIP,3);
+    e[3] = (AGX_GPUVA_V5_RUN_ENTRY){P_DATA | AGX_GPUVA_V5_RUN_REGISTERED,18};
+    run_case(e,100,6,false,0,HV_AGX_GPUVA_V5_OWNERSHIP,3);
+    e[3].AllocationGeneration = 17;
+    run_case(e,100,6,false,0,HV_AGX_GPUVA_V5_OK,6);
+    /* The same page twice: only the flagged repeat is an alias. */
+    e[3] = e[1]; run_case(e,100,6,false,0,HV_AGX_GPUVA_V5_OWNERSHIP,3);
+    e[3].Ipa |= AGX_GPUVA_V5_RUN_REGISTERED; run_case(e,100,6,false,0,HV_AGX_GPUVA_V5_OK,6);
+    /* Misaligned, unknown flag bits, page 0, generation 0, not guest RAM. */
+    FRESH(); e[2].Ipa += 0x1000; run_case(e,100,6,false,0,HV_AGX_GPUVA_V5_INVALID,2);
+    e[2].Ipa = good[2].Ipa | 2u; run_case(e,100,6,false,0,HV_AGX_GPUVA_V5_INVALID,2);
+    e[2].Ipa = 0; run_case(e,100,6,false,0,HV_AGX_GPUVA_V5_INVALID,2);
+    FRESH(); e[2].AllocationGeneration = 0; run_case(e,100,6,false,0,HV_AGX_GPUVA_V5_INVALID,2);
+    FRESH(); e[2].Ipa = UINT64_C(0x4000); run_case(e,100,6,false,0,HV_AGX_GPUVA_V5_OWNERSHIP,2);
+    /* Capacity: three system pages are registered by the fixture. */
+    FRESH(); run_case(e,100,6,false,7,HV_AGX_GPUVA_V5_CAPACITY,4);
+
+    /* Table, owner and busy rules of the whole run. */
+    f = run_fixture(0);
+    assert(hv_agx_gpuva_v5_map_run(&f->broker,2,1,P_L2,100,e,4,false,true,&done)==HV_AGX_GPUVA_V5_INVALID && !done);
+    assert(hv_agx_gpuva_v5_map_run(&f->broker,1,1,P_L1,100,e,4,false,true,&done)==HV_AGX_GPUVA_V5_INVALID && !done);
+    assert(hv_agx_gpuva_v5_map_run(&f->broker,1,2,P_L2,100,e,4,false,true,&done)==HV_AGX_GPUVA_V5_STALE && !done);
+    assert(hv_agx_gpuva_v5_lease(&f->broker,1,1,1,&token)==HV_AGX_GPUVA_V5_OK);
+    assert(hv_agx_gpuva_v5_job_begin(&f->broker,1,token)==HV_AGX_GPUVA_V5_OK);
+    assert(hv_agx_gpuva_v5_map_run(&f->broker,1,1,P_L2,100,e,4,false,true,&done)==HV_AGX_GPUVA_V5_BUSY && !done);
+    assert(!hv_agx_gpuva_v5_backing_by_ipa(&f->broker,RUN_PAGE(0)) && !f->pages[2][100]);
+    free(f);
+}
+/* WHAT REAL BUG OR INVARIANT WILL THIS TEST CATCH? The GPU running on a run
+ * whose stores or TLB pass is not finished, one pass per page instead of one
+ * per run, or a failed pass that reports pages as mapped. */
+static void map_run_publication(void)
+{
+    AGX_GPUVA_V5_RUN_ENTRY e[8];
+    struct fixture *f = run_fixture(0);
+    uint64_t token1, token2;
+    unsigned i, done, syncs, first;
+    uint64_t generation = f->broker.processes[0].map_generation;
+    for (i = 0; i < 8; ++i) e[i] = (AGX_GPUVA_V5_RUN_ENTRY){RUN_PAGE(i), 1000u + i};
+    assert(hv_agx_gpuva_v5_lease(&f->broker,1,1,1,&token1)==HV_AGX_GPUVA_V5_OK);
+    assert(hv_agx_gpuva_v5_lease(&f->broker,1,1,3,&token2)==HV_AGX_GPUVA_V5_OK);
+    syncs = f->syncs; first = f->invalidations[1];
+    f->watch = &f->pages[2][107];
+    assert(hv_agx_gpuva_v5_map_run(&f->broker,1,1,P_L2,100,e,8,false,false,&done)==HV_AGX_GPUVA_V5_OK && done==8);
+    assert(f->syncs==syncs+1 && f->invalidations[1]==first+1 && f->watched==3);
+    assert(f->broker.processes[0].map_generation==generation+8);
+    f->watch = NULL;
+    /* TLB failure: the entries are invalid again, the grants stay. */
+    for (i = 0; i < 8; ++i) e[i].Ipa += UINT64_C(0x40000);
+    f->fail_once = 1;
+    assert(hv_agx_gpuva_v5_map_run(&f->broker,1,1,P_L2,200,e,8,false,true,&done)==HV_AGX_GPUVA_V5_TLB && !done);
+    for (i = 0; i < 8; ++i) {
+        assert(!f->pages[2][200+i]);
+        assert(hv_agx_gpuva_v5_backing_by_ipa(&f->broker,e[i].Ipa)->leaf_refs==0);
+        e[i].Ipa |= AGX_GPUVA_V5_RUN_REGISTERED;
+    }
+    assert(!f->broker.tainted && f->broker.processes[0].map_generation==generation+8);
+    f->fail_once = 2;
+    assert(hv_agx_gpuva_v5_map_run(&f->broker,1,1,P_L2,200,e,8,false,true,&done)==HV_AGX_GPUVA_V5_TAINTED && !done);
+    assert(f->broker.tainted && !f->pages[2][200]);
+    assert(hv_agx_gpuva_v5_map_run(&f->broker,1,1,P_L2,200,e,8,false,true,&done)==HV_AGX_GPUVA_V5_TAINTED && !done);
+    free(f);
+}
 int main(void)
 {
     closed_broker_lookup_is_empty();
@@ -630,5 +814,7 @@ int main(void)
     assert(hv_agx_gpuva_v5_destroy(&f->broker,1,1)==HV_AGX_GPUVA_V5_OK);
     free(f);
     mailbox_ownership();
+    map_run_refusals();
+    map_run_publication();
     return 0;
 }

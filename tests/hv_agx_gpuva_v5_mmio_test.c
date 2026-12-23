@@ -4,6 +4,10 @@
 #include "../src/hv_agx_gpuva_v5_mmio.h"
 
 static unsigned executed;
+static void (*during)(void);
+static unsigned char box[AGX_GPUVA_V5_MAILBOX_BYTES];
+/* The guest rewrites the whole page while the command runs. */
+static void scribble(void) { memset(box, 0xa5, sizeof(box)); }
 static void execute(void *opaque, const AGX_GPUVA_V5_REQUEST *q,
                     AGX_GPUVA_V5_RESPONSE *r)
 {
@@ -11,7 +15,10 @@ static void execute(void *opaque, const AGX_GPUVA_V5_REQUEST *q,
     assert(q->ProcessId == 17 &&
            (q->Command == AGX_GPUVA_V5_CREATE ||
             q->Command == AGX_GPUVA_V5_REGISTER_SHARED_BACKING ||
-            q->Command == AGX_GPUVA_V5_FLUSH_TLB));
+            q->Command == AGX_GPUVA_V5_FLUSH_TLB ||
+            q->Command == AGX_GPUVA_V5_QUERY_CAPS ||
+            q->Command == AGX_GPUVA_V5_MAP_RUN));
+    if (during) during();
     ++executed;
     r->Status = 0;
     r->Epoch = q->Epoch;
@@ -75,7 +82,6 @@ int main(void)
     write32(&s,AGX_GPUVA_V5_DOORBELL,1);
     assert(executed==3 && s.response.Receipt==4 && s.response.Status!=0);
     /* Mailbox doorbell: no request words cross the trapped window. */
-    static unsigned char box[AGX_GPUVA_V5_MAILBOX_BYTES];
     AGX_GPUVA_V5_RESPONSE in_box;
     assert(!hv_agx_gpuva_v5_mmio(&s,AGX_GPUVA_V5_DOORBELL,&(uint64_t){2},
                                  true,2,execute,NULL)); /* not attached */
@@ -91,11 +97,46 @@ int main(void)
     write32(&s,AGX_GPUVA_V5_DOORBELL,AGX_GPUVA_V5_DOORBELL_MAILBOX);
     memcpy(&in_box,box+AGX_GPUVA_V5_MAILBOX_RESPONSE,sizeof(in_box));
     assert(executed==4 && in_box.Receipt==5 && in_box.Status!=0);
-    q.Command=AGX_GPUVA_V5_ATTACH_MAILBOX+1; q.Sequence=6;
+    /* Extensions of other builds and unassigned commands stay refused. */
+    for (unsigned command=AGX_GPUVA_V5_REGISTER_SYSMEM_BACKING;
+         command<=AGX_GPUVA_V5_MAP_RUN+1u;++command) {
+        if (command==AGX_GPUVA_V5_MAP_RUN) continue;
+        q.Command=command; ++q.Sequence;
+        memcpy(box,&q,sizeof(q));
+        write32(&s,AGX_GPUVA_V5_DOORBELL,AGX_GPUVA_V5_DOORBELL_MAILBOX);
+        memcpy(&in_box,box+AGX_GPUVA_V5_MAILBOX_RESPONSE,sizeof(in_box));
+        assert(executed==4 && in_box.Receipt==q.Sequence && in_box.Status!=0);
+    }
+    q.Command=AGX_GPUVA_V5_QUERY_CAPS; ++q.Sequence;
     memcpy(box,&q,sizeof(q));
     write32(&s,AGX_GPUVA_V5_DOORBELL,AGX_GPUVA_V5_DOORBELL_MAILBOX);
-    memcpy(&in_box,box+AGX_GPUVA_V5_MAILBOX_RESPONSE,sizeof(in_box));
-    assert(executed==4 && in_box.Receipt==6 && in_box.Status!=0);
+    assert(executed==5);
+    /* MAP_RUN: the list is m1n1's own copy, taken before the command runs. */
+    AGX_GPUVA_V5_RUN_ENTRY list[AGX_GPUVA_V5_RUN_PAGES];
+    for (unsigned i=0;i<AGX_GPUVA_V5_RUN_PAGES;++i)
+        list[i]=(AGX_GPUVA_V5_RUN_ENTRY){0x4000ull*(i+1),i+1};
+    q.Command=AGX_GPUVA_V5_MAP_RUN; q.Token=AGX_GPUVA_V5_RUN_PAGES; ++q.Sequence;
+    memcpy(box,&q,sizeof(q));
+    memcpy(box+AGX_GPUVA_V5_MAILBOX_RUN,list,sizeof(list));
+    during=scribble;
+    write32(&s,AGX_GPUVA_V5_DOORBELL,AGX_GPUVA_V5_DOORBELL_MAILBOX);
+    during=NULL;
+    assert(executed==6 && memcmp(s.run,list,sizeof(list))==0);
+    /* A count above the limit reaches the command (which refuses it), and
+     * copies nothing past the limit. */
+    q.Token=AGX_GPUVA_V5_RUN_PAGES+1u; ++q.Sequence;
+    memcpy(box,&q,sizeof(q));
+    write32(&s,AGX_GPUVA_V5_DOORBELL,AGX_GPUVA_V5_DOORBELL_MAILBOX);
+    assert(executed==7 && memcmp(s.run,list,sizeof(list))==0);
+    /* The register window has no page to take a list from. */
+    q.Token=1; ++q.Sequence;
+    for (unsigned i=0;i<sizeof(q);i+=8) {
+        uint64_t word;
+        memcpy(&word,(unsigned char *)&q+i,8);
+        write64(&s,i,word);
+    }
+    write32(&s,AGX_GPUVA_V5_DOORBELL,AGX_GPUVA_V5_DOORBELL_WINDOW);
+    assert(executed==7 && s.response.Status!=0);
     assert(!hv_agx_gpuva_v5_mmio(&s,AGX_GPUVA_V5_DOORBELL,&(uint64_t){3},
                                  true,2,execute,NULL));
     return 0;
