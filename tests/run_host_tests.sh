@@ -157,6 +157,8 @@ hv_apple_audio_guard_contract_test
 hv_sdz_quiesce_contract_test
 hv_sdz_standing_line_contract_test
 hv_sdz_deep_idle_test
+hv_sdz_dog_test
+hv_sdz_dog_contract_test
 hv_sdz_online_test
 hv_stage2_hook_range_test
 hv_apgpio_probe_test
@@ -272,6 +274,11 @@ for name in "$@"; do
     if [ "$name" = hv_sdz_standing_line_contract_test ]; then
         echo "  PYTEST  $name"
         python3 tests/hv_sdz_standing_line_contract_test.py
+        continue
+    fi
+    if [ "$name" = hv_sdz_dog_contract_test ]; then
+        echo "  PYTEST  $name"
+        python3 tests/hv_sdz_dog_contract_test.py
         continue
     fi
     if [ "$name" = hv_sdz_quiesce_contract_test ]; then
@@ -400,6 +407,10 @@ for name in "$@"; do
             ;;
         hv_apple_audio_guard_stress_test)
             definitions="-DHV_APPLE_AUDIO_GUARD_HOST_TEST -DHV_APPLE_AUDIO_SDZ_RAISE=1 -DHV_SDZG_TEST_POINTS -pthread"
+            sources="$sources src/hv_apple_audio_guard.c"
+            ;;
+        hv_sdz_dog_test)
+            definitions="-DHV_APPLE_AUDIO_GUARD_HOST_TEST -DHV_APPLE_AUDIO_SDZ_RAISE=1 -DHV_APPLE_AUDIO_SDZ_WDT=1 -pthread"
             sources="$sources src/hv_apple_audio_guard.c"
             ;;
         hv_sdz_deep_idle_test)
