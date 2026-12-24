@@ -185,7 +185,8 @@ static void test_psci(void)
 /* ---- two CPUs: a raise on one, a latching quiesce plus a foreign alarm on the other --------- */
 static struct {
     struct hv_sdzg_rt rt;
-    int go, foreign;       /* foreign = 1: the reset path owns the control and alarm registers */
+    int ready, go, foreign; /* foreign = 1: the reset path owns the control and alarm registers */
+    int hold;              /* the raise waits this long after go */
     unsigned late;         /* START or STOP writes after that */
     u64 clock;
 } two;
@@ -210,15 +211,18 @@ static void *cpu_raises(void *arg)
     u64 v = HV_SDZG_CTRL(HV_SDZG_CTRL_RELEASE, 250u, 7u);
 
     (void)arg;
+    __atomic_store_n(&two.ready, 1, __ATOMIC_RELEASE);
     while (!__atomic_load_n(&two.go, __ATOMIC_ACQUIRE))
         ;
+    for (int k = 0; k < two.hold; k++)
+        __asm__ volatile("" ::: "memory");
     hv_sdzg_rt_access(&two.rt, 1, true, HV_SDZG_REG_CTRL, 2, &v);
     return NULL;
 }
 
 static void test_race(void)
 {
-    unsigned started = 0;
+    unsigned started = 0, refused = 0;
 
     two_ops = fake_ops;
     two_ops.write = two_write;
@@ -233,7 +237,8 @@ static void test_race(void)
         f.cpus = 8;
         f.filter = true;
         two_ops.ctx = &f;
-        two.go = two.foreign = 0;
+        two.ready = two.go = two.foreign = 0;
+        two.hold = i & 1 ? (i * 13) % 3000 : 0; /* sweep the raise and the latch across each other */
         two.clock = MS(1000);
         hv_sdzg_rt_init(&two.rt, &rt_facts_ok, HZ, &two_ops);
         hv_sdzg_rt_tick(&two.rt, 0);
@@ -241,18 +246,22 @@ static void test_race(void)
         hv_sdzg_rt_tick(&two.rt, 0);
         if (pthread_create(&t, NULL, cpu_raises, NULL))
             return;
+        while (!__atomic_load_n(&two.ready, __ATOMIC_ACQUIRE))
+            sched_yield();
         __atomic_store_n(&two.go, 1, __ATOMIC_RELEASE);
-        for (int k = 0; k < (i * 7) % 900; k++)
+        for (int k = 0; k < (i & 1 ? 0 : (i * 7) % 3000); k++)
             __asm__ volatile("" ::: "memory");
         hv_sdzg_rt_quiesce(&two.rt, 2, HV_SDZG_QUIESCE_PSCI, 0);
         __atomic_store_n(&two.foreign, 1, __ATOMIC_SEQ_CST); /* wdt_arm(WDT_ARM_3S) */
         pthread_join(t, NULL);
         hv_sdzg_rt_tick(&two.rt, 0);
         started += two.rt.dog_starts;
+        refused += !two.rt.dog_starts;
         CHECK(two.rt.dog == HV_SDZG_DOG_OFF && two.rt.dog_stuck == 0);
     }
     CHECK(two.late == 0);
-    CHECK(started > 0); /* some raises got through before the latch */
+    CHECK(started > 100 && refused > 100); /* the sweep saw both orders */
+    printf("hv_sdz_dog_test: race %u started, %u latched first\n", started, refused);
 }
 
 /* The same interleaving, forced: the latch lands between the start's BUSY and its latch check, and while the
@@ -273,6 +282,18 @@ static void inject_dog(void *ctx, enum hv_sdzg_dog_op op)
     }
 }
 
+/* A PSCI latch, and the reset path's own alarm, between the raise's decision and the start. */
+static int psci_at_start;
+void hv_sdzg_test_point(struct hv_sdzg_rt *rt, enum hv_sdzg_test_point where)
+{
+    if (where != HV_SDZG_TP_DOG_START || !psci_at_start)
+        return;
+    psci_at_start = 0;
+    hv_sdzg_rt_quiesce(rt, 2, HV_SDZG_QUIESCE_PSCI, 0);
+    soc.on = true; /* wdt_arm(WDT_ARM_3S) */
+    soc.alarm = MS(3000);
+}
+
 static void test_forced(void)
 {
     static struct hv_sdzg_rt rt;
@@ -285,10 +306,11 @@ static void test_forced(void)
     CHECK(inject_stuck == 1);                 /* the latching CPU did wait for the registers */
     CHECK(f.level == 0 && !soc.on && rt.dog == HV_SDZG_DOG_OFF);
 
-    setup(&rt, &f); /* latched before the raise: never started */
-    rt.latched = 1;
-    (void)release(&rt, &f, 250);
-    CHECK(soc.starts == 0);
+    setup(&rt, &f); /* latched just before the start: the guard writes nothing, the 3 s alarm stands */
+    psci_at_start = 1;
+    CHECK(!release(&rt, &f, 250) && !psci_at_start);
+    CHECK(soc.starts == 0 && soc.stops == 0 && soc.on && soc.alarm == MS(3000));
+    CHECK(f.level == 0 && rt.dog == HV_SDZG_DOG_OFF);
 }
 
 int main(void)

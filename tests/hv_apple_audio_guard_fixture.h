@@ -96,8 +96,9 @@ static bool fake_amp_refused(void *ctx)
     return ((struct fake *)ctx)->amp_refused;
 }
 
-static struct hv_sdzg_pin_ops fake_ops = {fake_write, fake_read_pin, fake_read_link, fake_now,
-                                          fake_cpus,  fake_filter,   fake_amp_refused, NULL};
+static struct hv_sdzg_pin_ops fake_ops = {.write = fake_write, .read_pin = fake_read_pin, .read_link = fake_read_link,
+                                          .now = fake_now, .guest_cpus_online = fake_cpus,
+                                          .filter_deny_active = fake_filter, .amp_bus_refused = fake_amp_refused};
 
 /* Layout 4 carries the lease and a sequence in the CTRL write.  Test shim: a "write" of LEASE_MS
  * sets the lease the next CTRL command carries (layout 3 wrote it to its own register); CTRL

@@ -60,3 +60,22 @@ void wdt_reboot(void)
     write32(wdt_base + WDT_COUNT, 0);
     write32(wdt_base + WDT_CTL, 4);
 }
+
+#ifdef HV_APPLE_AUDIO_SDZ_WDT
+bool wdt_ready(void)
+{
+    return wdt_base != 0;
+}
+
+void wdt_restart(void)
+{
+    if (wdt_base)
+        write32(wdt_base + WDT_COUNT, 0);
+}
+
+void wdt_stop(void)
+{
+    if (wdt_base)
+        write32(wdt_base + WDT_CTL, 0);
+}
+#endif

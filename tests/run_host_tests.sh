@@ -410,7 +410,7 @@ for name in "$@"; do
             sources="$sources src/hv_apple_audio_guard.c"
             ;;
         hv_sdz_dog_test)
-            definitions="-DHV_APPLE_AUDIO_GUARD_HOST_TEST -DHV_APPLE_AUDIO_SDZ_RAISE=1 -DHV_APPLE_AUDIO_SDZ_WDT=1 -pthread"
+            definitions="-DHV_APPLE_AUDIO_GUARD_HOST_TEST -DHV_APPLE_AUDIO_SDZ_RAISE=1 -DHV_APPLE_AUDIO_SDZ_WDT=1 -DHV_SDZG_TEST_POINTS -pthread"
             sources="$sources src/hv_apple_audio_guard.c"
             ;;
         hv_sdz_deep_idle_test)

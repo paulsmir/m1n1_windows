@@ -332,6 +332,26 @@ ifeq ($(APPLE_AUDIO_SDZ_RELEASE),1)
 CFG += APPLE_AUDIO_SDZ_RELEASE_BUILD
 CFLAGS += -DHV_APPLE_AUDIO_SDZ_RAISE=1
 endif
+# APPLE_AUDIO_SDZ_WDT (docs/drivers/audio/SPEAKER_GUARD_DEEP_IDLE.md, SoC watchdog): while SDZ is released
+# the SoC watchdog runs and only a guard poll that sees a live lease restarts it, so a machine whose CPUs
+# are all stuck in EL2 resets instead of playing on.  It resets the whole machine.  Default off.
+#   =measure  the same logic and receipts, no watchdog register write (the measurement run);
+#   =1        armed.
+# Needs level RELEASE: without a raise there is nothing to watch.
+ifneq ($(filter 1 measure,$(APPLE_AUDIO_SDZ_WDT)),)
+ifneq ($(APPLE_AUDIO_SDZ_RELEASE),1)
+$(error APPLE_AUDIO_SDZ_WDT requires APPLE_AUDIO_SDZ_RELEASE=1)
+endif
+CFLAGS += -DHV_APPLE_AUDIO_SDZ_WDT=1
+ifeq ($(APPLE_AUDIO_SDZ_WDT),measure)
+CFG += APPLE_AUDIO_SDZ_WDT_MEASURE_BUILD
+CFLAGS += -DHV_APPLE_AUDIO_SDZ_WDT_MEASURE=1
+else
+CFG += APPLE_AUDIO_SDZ_WDT_BUILD
+endif
+else ifneq ($(APPLE_AUDIO_SDZ_WDT),)
+$(error APPLE_AUDIO_SDZ_WDT is 1 or measure)
+endif
 # B3 design (b): early SDZ boot word print after pmgr_init (src/hv_sdz_boot_word.c), both guard levels.
 ifeq ($(APPLE_AUDIO_SDZ_GUARD_PAGE),1)
 OBJECTS_APPLE_AUDIO += hv_sdz_boot_word.o

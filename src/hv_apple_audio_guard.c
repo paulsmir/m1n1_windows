@@ -14,6 +14,9 @@
 #include "smp.h"
 #include "string.h"
 #include "utils.h"
+#ifdef HV_APPLE_AUDIO_SDZ_WDT
+#include "wdt.h"
+#endif
 #endif
 #endif
 
@@ -716,6 +719,87 @@ static u64 rt_now(struct hv_sdzg_rt *rt)
     return rt->ops->now(rt->ops->ctx);
 }
 
+#ifdef HV_APPLE_AUDIO_SDZ_WDT
+/*
+ * SoC watchdog while SDZ is high (APPLE_AUDIO_SDZ_WDT).  The lease already ends in software as long as one
+ * CPU enters EL2; the watchdog covers the rest, every CPU stuck without a poll.
+ *  - start: before the raise, by the raising CPU, never once latched;
+ *  - restart: only a poll that sees a live lease (any CPU), so nothing restarts it past the deadline;
+ *  - stop: with every low write, thus with every quiesce (host session, console flush, panic, reboot,
+ *    chainload, guest exit, PSCI) before that path does anything slow.
+ * PSCI reset / off arm their own 3 s / 150 s alarm right after their quiesce, without the big lock.  The BUSY
+ * state makes that safe: a stop that finds another CPU in the registers waits for it, and a start checks the
+ * latch after it took BUSY, so either it sees the latch or the latching CPU sees BUSY.  A late restart write
+ * only sets the count to 0, which every alarm tolerates.
+ */
+static void rt_dog_stop(struct hv_sdzg_rt *rt)
+{
+    u64 since = 0, now;
+
+    if (!rt->ops->dog)
+        return;
+    for (;;) {
+        u32 s = HV_SDZG_DOG_ON;
+        if (__atomic_compare_exchange_n(&rt->dog, &s, HV_SDZG_DOG_BUSY, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+            rt->ops->dog(rt->ops->ctx, HV_SDZG_DOG_STOP);
+            now = rt_now(rt);
+            store_max(&rt->dog_gap_max, now - __atomic_load_n(&rt->dog_at, __ATOMIC_RELAXED));
+            inc_atomic(&rt->dog_stops);
+            __atomic_store_n(&rt->dog, HV_SDZG_DOG_OFF, __ATOMIC_SEQ_CST);
+            return;
+        }
+        if (s == HV_SDZG_DOG_OFF)
+            return;
+        /* another CPU is between two register writes: it cannot be descheduled, only dead */
+        now = max64(rt_now(rt), 1u);
+        if (!since)
+            since = now;
+        else if (now - since > ms_ticks(&rt->g, HV_SDZG_ACCESS_WAIT_MS)) {
+            inc_atomic(&rt->dog_stuck);
+            return;
+        }
+    }
+}
+
+#ifdef HV_APPLE_AUDIO_SDZ_RAISE
+static void rt_dog_start(struct hv_sdzg_rt *rt)
+{
+    u32 s = HV_SDZG_DOG_OFF;
+
+    TEST_POINT(rt, HV_SDZG_TP_DOG_START);
+    if (!rt->ops->dog ||
+        !__atomic_compare_exchange_n(&rt->dog, &s, HV_SDZG_DOG_BUSY, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+        return;
+    if (__atomic_load_n(&rt->latched, __ATOMIC_SEQ_CST)) {
+        __atomic_store_n(&rt->dog, HV_SDZG_DOG_OFF, __ATOMIC_SEQ_CST);
+        return; /* the raise's own re-check ends the grant */
+    }
+    __atomic_store_n(&rt->dog_at, rt_now(rt), __ATOMIC_RELAXED);
+    rt->ops->dog(rt->ops->ctx, HV_SDZG_DOG_START);
+    inc_atomic(&rt->dog_starts);
+    __atomic_store_n(&rt->dog, HV_SDZG_DOG_ON, __ATOMIC_SEQ_CST);
+}
+#endif
+
+/* From a poll that saw a live lease. */
+static void rt_dog_restart(struct hv_sdzg_rt *rt, u64 now)
+{
+    u64 at = __atomic_load_n(&rt->dog_at, __ATOMIC_RELAXED);
+
+    if (!rt->ops->dog || now <= at || now - at < ms_ticks(&rt->g, HV_SDZG_DOG_RESTART_MS) ||
+        __atomic_load_n(&rt->dog, __ATOMIC_ACQUIRE) != HV_SDZG_DOG_ON ||
+        !__atomic_compare_exchange_n(&rt->dog_at, &at, now, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+        return;
+    rt->ops->dog(rt->ops->ctx, HV_SDZG_DOG_RESTART);
+    store_max(&rt->dog_gap_max, now - at);
+    inc_atomic(&rt->dog_restarts);
+}
+#else
+#define rt_dog_start(rt) ((void)0)
+#define rt_dog_stop(rt) ((void)0)
+#define rt_dog_restart(rt, now) ((void)0)
+#endif
+
 /* Every SDZ low write of the guard; records when the pin last went from high to low (A11). */
 static void rt_pin_low(struct hv_sdzg_rt *rt)
 {
@@ -724,6 +808,7 @@ static void rt_pin_low(struct hv_sdzg_rt *rt)
     rt->ops->write(rt->ops->ctx, false);
     if (__atomic_exchange_n(&rt->pin_high, 0u, __ATOMIC_SEQ_CST))
         __atomic_store_n(&rt->high_end_at, rt->ops->now ? max64(rt_now(rt), 1u) : 1u, __ATOMIC_SEQ_CST);
+    rt_dog_stop(rt); /* after the low write: the pin is never high without it */
 }
 
 void hv_sdzg_rt_init(struct hv_sdzg_rt *rt, const struct hv_sdzg_facts *facts, u64 counter_hz,
@@ -886,6 +971,7 @@ void hv_sdzg_rt_apply(struct hv_sdzg_rt *rt, enum hv_sdzg_effect effect)
             rt_quiesced_during_section(rt);
             return;
         }
+        rt_dog_start(rt); /* before the write: the pin is never high without it */
         __atomic_store_n(&rt->pin_high, 1u, __ATOMIC_SEQ_CST); /* before the write: A11 sees it */
         rt->ops->write(rt->ops->ctx, true);
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
@@ -1083,6 +1169,8 @@ void hv_sdzg_rt_poll(struct hv_sdzg_rt *rt, u32 cpu)
     if (__atomic_load_n(&rt->low_due, __ATOMIC_RELAXED)) /* C2: 0 unless a re-entry is pending */
         rt_low_due(rt, cpu);
     word = __atomic_load_n(&rt->word, __ATOMIC_ACQUIRE);
+    if (word && now < word)
+        rt_dog_restart(rt, now);
     if (!word || now < word)
         return;
     if (!__atomic_compare_exchange_n(&rt->word, &word, 0, false, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED))
@@ -1261,6 +1349,26 @@ static bool env_amp_refused(void *ctx)
     return hv_apple_audio_amp_bus_refused ? hv_apple_audio_amp_bus_refused() : true;
 }
 
+#ifdef HV_APPLE_AUDIO_SDZ_WDT
+/* The watchdog runs on the 24 MHz reference clock (wdt.c). */
+static void soc_dog(void *ctx, enum hv_sdzg_dog_op op)
+{
+    UNUSED(ctx);
+#ifdef HV_APPLE_AUDIO_SDZ_WDT_MEASURE
+    UNUSED(op); /* measurement build: the receipts only */
+#else
+    if (op == HV_SDZG_DOG_START)
+        wdt_arm(HV_SDZG_DOG_MS * 24000u);
+    else if (op == HV_SDZG_DOG_RESTART)
+        wdt_restart();
+    else
+        wdt_stop();
+    if (op != HV_SDZG_DOG_RESTART)
+        sysop("dsb sy");
+#endif
+}
+#endif
+
 static struct hv_sdzg_pin_ops pin_ops = {
     .write = NULL, /* set by prepare when the SDZ hold is armed */
     .read_pin = sdz_pin_read,
@@ -1270,6 +1378,9 @@ static struct hv_sdzg_pin_ops pin_ops = {
     .filter_deny_active = env_filter,
     .amp_bus_refused = env_amp_refused,
     .ctx = NULL,
+#ifdef HV_APPLE_AUDIO_SDZ_WDT
+    .dog = soc_dog,
+#endif
 };
 
 static bool guard_mmio(struct exc_info *ctx, u64 addr, u64 *val, bool write, int width)
@@ -1355,6 +1466,16 @@ void hv_apple_audio_guard_report(void)
         if (g->deny[r])
             printf(" %u=%u", r, g->deny[r]);
     printf("\n");
+#ifdef HV_APPLE_AUDIO_SDZ_WDT
+    printf("HV: audio SDZ guard soc-wdt %s ms=%u state=%u starts=%u stops=%u restarts=%u stuck=%u gap_max=%uus\n",
+#ifdef HV_APPLE_AUDIO_SDZ_WDT_MEASURE
+           "measure-only",
+#else
+           "armed",
+#endif
+           HV_SDZG_DOG_MS, rt.dog, rt.dog_starts, rt.dog_stops, rt.dog_restarts, rt.dog_stuck,
+           hv_sdzg_ticks_to_us(g, rt.dog_gap_max));
+#endif
     printf("HV: audio SDZ guard poll_gap_us (uncovered/since-clear/covered,nested):");
     for (i = 0; i < HV_SDZG_MAX_CPUS; i++)
         printf(" %u/%u/%u,%u", report_reg(HV_SDZG_REG_POLL_GAP_MAX_US(i), now),
@@ -1395,6 +1516,9 @@ void hv_apple_audio_guard_prepare_runtime(void)
     int ret;
 
     hv_apple_audio_release_facts(&launch);
+#ifdef HV_APPLE_AUDIO_SDZ_WDT
+    launch.sdz_armed = launch.sdz_armed && wdt_ready(); /* no watchdog, no release */
+#endif
     facts = hv_sdzg_launch_facts(launch.platform_ok, launch.failed_mask, launch.platform_refused, launch.sdz_armed,
                                  hv_boot_tick_rate(), hv_runtime_tick_rate(),
                                  /* hv_init's own ECV test (hv_has_ecv is set after this point) */

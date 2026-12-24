@@ -309,6 +309,8 @@ typedef uint64_t u64;
 #define HV_SDZG_MIN_GUEST_CPUS 2u   /* D4 */
 #define HV_SDZG_MIN_LOW_MS 10u      /* finding 14 / A11: since SDZ was last actually high */
 #define HV_SDZG_LOCK_STUCK_MS 1u    /* finding 9 / A10: consecutive failed tick entries */
+#define HV_SDZG_DOG_MS 500u          /* APPLE_AUDIO_SDZ_WDT: SoC reset after this long without a poll */
+#define HV_SDZG_DOG_RESTART_MS 25u   /* at most one count restart per this long */
 #define HV_SDZG_ACCESS_WAIT_MS 1u   /* page access: wait for the guard lock at most this long */
 #define HV_SDZG_PENDING_MAX 16u     /* A10: pending quiesces per reason, beyond that coalesced */
 #define HV_SDZG_MAX_CPUS 16u
@@ -621,6 +623,11 @@ bool hv_sdzg_cpus_ok(u32 online, u32 cpu_count);
  * __atomic_thread_fence() calls are kept for the C11 model and for the device write that follows,
  * and are pinned by hv_apple_audio_guard_contract_test.
  */
+#ifdef HV_APPLE_AUDIO_SDZ_WDT
+enum hv_sdzg_dog_op { HV_SDZG_DOG_START, HV_SDZG_DOG_RESTART, HV_SDZG_DOG_STOP };
+enum hv_sdzg_dog_state { HV_SDZG_DOG_OFF, HV_SDZG_DOG_ON, HV_SDZG_DOG_BUSY };
+#endif
+
 struct hv_sdzg_pin_ops {
     void (*write)(void *ctx, bool high);         /* SDZ word RMW, completed (NULL: not armed) */
     u32 (*read_pin)(void *ctx);                  /* SDZ pin word */
@@ -630,6 +637,9 @@ struct hv_sdzg_pin_ops {
     bool (*filter_deny_active)(void *ctx);       /* D5 (m1n1 line); NULL = false */
     bool (*amp_bus_refused)(void *ctx);          /* D6 (platform plan, P1); NULL = refused */
     void *ctx;
+#ifdef HV_APPLE_AUDIO_SDZ_WDT
+    void (*dog)(void *ctx, enum hv_sdzg_dog_op op); /* SoC watchdog; START and STOP completed */
+#endif
 };
 
 #define HV_SDZG_TRANSITIONS 16u
@@ -664,6 +674,14 @@ struct hv_sdzg_rt {
         u64 at;
         u32 status;
     } ring[HV_SDZG_TRANSITIONS];
+#ifdef HV_APPLE_AUDIO_SDZ_WDT
+    /* SoC watchdog while SDZ is high.  dog: only the CPU that moved it to BUSY writes the control and
+     * alarm registers, so after rt_dog_stop() no CPU writes them again (PSCI reset arms its own alarm). */
+    u32 dog __attribute__((aligned(HV_SDZG_LINE)));
+    u32 dog_starts, dog_stops, dog_restarts, dog_stuck;
+    u64 dog_at;      /* counter of the last start or restart */
+    u64 dog_gap_max; /* longest time between two of them, or until the stop */
+#endif
 };
 
 void hv_sdzg_rt_init(struct hv_sdzg_rt *rt, const struct hv_sdzg_facts *facts, u64 counter_hz,
@@ -702,6 +720,7 @@ enum hv_sdzg_test_point {
     HV_SDZG_TP_TICK_SEQ,       /* tick section: after loading the sequence, before storing it */
     HV_SDZG_TP_POLL_CLAIMED,   /* poll: after winning the claim CAS, before the low write */
     HV_SDZG_TP_QUIESCE_PUBLISH, /* quiesce: after the latch and pending, before the sequence */
+    HV_SDZG_TP_DOG_START,       /* the raise is decided, the watchdog registers are not taken yet */
 };
 void hv_sdzg_test_point(struct hv_sdzg_rt *rt, enum hv_sdzg_test_point where);
 #endif

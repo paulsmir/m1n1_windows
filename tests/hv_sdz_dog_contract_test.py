@@ -44,7 +44,7 @@ assert e.index("HV_SDZ_LATCH(HV_SDZG_QUIESCE_PSCI, 0);") < e.index("wdt_arm(WDT_
 g = src["src/hv_apple_audio_guard.c"]
 poll = g[g.index("void hv_sdzg_rt_poll("):]
 poll = poll[:poll.index("\n}\n")]
-assert "if (word && now < word && ops->dog)\n        rt_dog_restart(rt, now);" in poll and g.count("rt_dog_restart(rt, now)") == 1
+assert "if (word && now < word)\n        rt_dog_restart(rt, now);" in poll and g.count("rt_dog_restart(rt, now);") == 1
 low = g[g.index("static void rt_pin_low("):]
 low = low[:low.index("\n}\n")]
 assert low.index("write(rt->ops->ctx, false)") < low.index("rt_dog_stop(rt);") and g.count("rt_dog_stop(rt);") == 1
@@ -64,7 +64,7 @@ for p in ("src/hv_apple_audio_guard.c", "src/hv_apple_audio_guard.h", "src/wdt.c
             stack.append("HV_APPLE_AUDIO_SDZ_WDT" in ln)
         elif re.match(r"\s*#\s*endif", ln):
             stack.pop()
-        elif re.search(r"dog_|->dog\b|\.dog\b|soc_dog|wdt_(restart|stop|ready)", strip(ln)) and not ln.lstrip().startswith("*"):
+        elif re.search(r"(?<!rt_)dog_|->dog\b|\.dog\b|soc_dog|wdt_(restart|stop|ready)", strip(ln)) and not ln.lstrip().startswith("*"):
             assert any(stack), (p, n, ln)
 mk = (ROOT / "Makefile").read_text()
 assert "$(error APPLE_AUDIO_SDZ_WDT requires APPLE_AUDIO_SDZ_RELEASE=1)" in mk
