@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-
+#include "hv_sdz_quiesce.h" /* D-SDZ-2; kept off its own line: __LINE__ users below */
 /*
  * PSCI_OFF_HOLD (power line decision D-OFF-BENCH, option "hold"; make flag, default off).
  * Guest PSCI SYSTEM_OFF does not reset: the host tells a Windows shutdown from a restart by

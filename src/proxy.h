@@ -170,7 +170,12 @@ typedef enum {
     P_HV_APCIE_DMA = 0xc43,        /* WIFI_PCIE_LINK builds only (G3c) */
     P_HV_APCIE_BAR_TRAP = 0xc44,   /* WIFI_PCIE_LINK builds only (posted BAR writes) */
     P_HV_SERROR_POLICY = 0xc45,    /* WIFI_PCIE_LINK builds only: 1 = inject virtual SError */
-    P_WLAN_PERST_FIRST = 0xc46,    /* WIFI_PCIE_LINK builds only: assert PERST# before the rail */
+    P_WLAN_PERST_FIRST = 0xc46,
+    /* 0xc47 P_HV_APCIE_BAR_RO (BAR line); 0xc4a used on another branch */
+    P_HV_APGPIO_FILTER = 0xc48,    /* APGPIO_FILTER builds only (R3): install the AP GPIO filter hook */
+    P_HV_APGPIO_STATS = 0xc49,     /* APGPIO_FILTER builds only: print the access summary */    /* WIFI_PCIE_LINK builds only: assert PERST# before the rail */
+    P_HV_SDZG_REPORT = 0xc4b,      /* APPLE_AUDIO_SDZ_RELEASE builds only: guard tick-gap line */
+    P_HV_APGPIO_PROBE = 0xc4c,     /* APGPIO_FILTER builds only: deny proof for one pin (never writes) */
 
     P_FB_INIT = 0xd00,
     P_FB_SHUTDOWN,

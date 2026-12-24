@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-
+#include "hv_sdz_quiesce.h" /* D-SDZ-1; kept off its own line: __LINE__ users below */
 // #define DEBUG_IODEV
 
 #include "iodev.h"
@@ -396,7 +396,7 @@ void iodev_console_kick(void)
 }
 
 void iodev_console_flush(void)
-{
+{   HV_SDZ_LEVEL(HV_SDZG_QUIESCE_CONSOLE_FLUSH, 0); /* D-SDZ-1: waits for the host to drain */
     for (iodev_id_t id = 0; id < IODEV_NUM; id++) {
         if (!iodevs[id])
             continue;

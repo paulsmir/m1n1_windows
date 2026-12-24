@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <stdbool.h>
 #include <stdio.h>
 
 #include "../src/hv_apgpio_filter.h"
@@ -73,6 +74,59 @@ int main(void)
     c = hv_apgpio_hpm_pin_config(c, 9, false);
     assert(((c & HV_APGPIO_MODE_MASK) >> HV_APGPIO_MODE_SHIFT) == HV_APGPIO_MODE_IRQ_OFF);
     assert(((c & HV_APGPIO_GROUP_MASK) >> HV_APGPIO_GROUP_SHIFT) == 1); /* 9 & 7 */
+    /* R3 deny mode: the speaker SDZ pin 181 (AP GPIO, owned by EL2's audio guard) is never
+     * reachable by the guest - no width, offset or value reads or writes it. */
+    {
+        struct hv_apgpio_filter d = {.cfg = {0x100000, 212, 195, HV_APGPIO_NO_PIN}};
+        const u64 sdz = hv_apgpio_pin_offset(181);
+        u32 o2 = 0;
+        assert(hv_apgpio_cfg_valid(&d.cfg));
+        assert(sdz == 0x2d4);
+        for (int w = 0; w <= 3; w++) {
+            assert(hv_apgpio_filter_read(&d, sdz, w, 0x203) == 0);
+            for (u32 v = 0; v < 0x10; v++)
+                assert(!hv_apgpio_filter_write(&d, sdz, w, v | 0x200, 0x200, &o2));
+        }
+        /* every aligned word of the block except pin 195's config word is refused */
+        for (u64 off = 0; off < d.cfg.size; off += 4) {
+            bool guest = off == hv_apgpio_pin_offset(195);
+            assert((hv_apgpio_filter_read(&d, off, 2, 0x203) != 0) == guest);
+            o2 = 0;
+            assert(hv_apgpio_filter_write(&d, off, 2, 0x202, 0x203, &o2) == guest);
+        }
+        assert(d.guest_reads == 1 && d.guest_writes == 1);
+        /* a NO_PIN EL2 pin is still refused for the guest (it is not the guest pin) */
+        assert(hv_apgpio_filter_read(&d, hv_apgpio_pin_offset(106), 2, 0x7) == 0);
+    }
+
+    /* R3 count-only mode (B1): nothing refused, every access classified and counted. */
+    {
+        static struct hv_apgpio_counts c;
+        const struct hv_apgpio_cfg cfg = {0x100000, 212, 195, HV_APGPIO_NO_PIN};
+        u32 top[8];
+        hv_apgpio_count(&c, &cfg, hv_apgpio_pin_offset(195), 2, false);
+        hv_apgpio_count(&c, &cfg, hv_apgpio_pin_offset(195), 2, true);
+        hv_apgpio_count(&c, &cfg, hv_apgpio_pin_offset(195), 2, true);
+        hv_apgpio_count(&c, &cfg, hv_apgpio_pin_offset(181), 2, true);
+        hv_apgpio_count(&c, &cfg, hv_apgpio_irq_status_offset(106, 2), 2, false);
+        hv_apgpio_count(&c, &cfg, hv_apgpio_pin_offset(211) + 4, 2, true); /* past the pins */
+        hv_apgpio_count(&c, &cfg, hv_apgpio_pin_offset(195), 1, false);   /* 16-bit */
+        hv_apgpio_count(&c, &cfg, 0x30e, 2, false);                       /* misaligned */
+        hv_apgpio_count(&c, &cfg, cfg.size, 2, false);                    /* outside */
+        assert(c.pin_reads[195] == 1 && c.pin_writes[195] == 2 && c.pin_writes[181] == 1);
+        assert(c.other_reads == 1 && c.other_writes == 1 && c.odd == 3);
+        assert(hv_apgpio_top_pins(&c, cfg.pin_count, top, 8) == 2 && top[0] == 195 && top[1] == 181);
+        /* top-N keeps the busiest when more pins than slots are touched */
+        for (u32 pin = 0; pin < 20; pin++)
+            for (u32 k = 0; k <= pin; k++)
+                hv_apgpio_count(&c, &cfg, hv_apgpio_pin_offset(pin), 2, false);
+        assert(hv_apgpio_top_pins(&c, cfg.pin_count, top, 4) == 4);
+        assert(top[0] == 19 && top[1] == 18 && top[2] == 17 && top[3] == 16);
+        c.pin_reads[3] = ~0U;
+        hv_apgpio_count(&c, &cfg, hv_apgpio_pin_offset(3), 2, false);
+        assert(c.pin_reads[3] == ~0U); /* saturates */
+    }
+
     puts("hv_apgpio_filter_test: OK");
     return 0;
 }

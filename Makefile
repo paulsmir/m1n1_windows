@@ -308,6 +308,46 @@ CFG += HV_APPLE_AUDIO_PLATFORM
 CFLAGS += -DHV_APPLE_AUDIO_HOOKS=1 -DHV_IRQ_ROUTE_OWNER_AUDIO=2u
 OBJECTS_APPLE_AUDIO := hv_apple_audio.o
 endif
+# Speaker SDZ guard page (P2, SPEAKER_STAGE3.md section 4; src/hv_apple_audio_guard.h): two levels,
+# both default off, both requiring APPLE_AUDIO_PLATFORM=1.
+#   APPLE_AUDIO_SDZ_GUARD_PAGE=1  level GUARD: page, tick, poll, quiesce, receipts; every RELEASE is
+#                                 refused and no pin write with level 1 is compiled;
+#   APPLE_AUDIO_SDZ_RELEASE=1     level RELEASE: GUARD + the raise path (implies GUARD_PAGE).
+# HV_APPLE_AUDIO_SDZ_RELEASE marks the guard object at both levels (the call sites use it);
+# HV_APPLE_AUDIO_SDZ_RAISE marks the raise path.  The *_BUILD markers put the level into
+# build_cfg.h, so a level change rebuilds every object.  Without either flag: no object, hook or
+# mapping.
+ifeq ($(APPLE_AUDIO_SDZ_RELEASE),1)
+override APPLE_AUDIO_SDZ_GUARD_PAGE := 1
+endif
+ifeq ($(APPLE_AUDIO_SDZ_GUARD_PAGE),1)
+ifneq ($(APPLE_AUDIO_PLATFORM),1)
+$(error APPLE_AUDIO_SDZ_GUARD_PAGE / APPLE_AUDIO_SDZ_RELEASE require APPLE_AUDIO_PLATFORM=1)
+endif
+CFG += APPLE_AUDIO_SDZ_GUARD_PAGE_BUILD
+CFLAGS += -DHV_APPLE_AUDIO_SDZ_GUARD_PAGE=1 -DHV_APPLE_AUDIO_SDZ_RELEASE=1
+OBJECTS_APPLE_AUDIO += hv_apple_audio_guard.o
+endif
+ifeq ($(APPLE_AUDIO_SDZ_RELEASE),1)
+CFG += APPLE_AUDIO_SDZ_RELEASE_BUILD
+CFLAGS += -DHV_APPLE_AUDIO_SDZ_RAISE=1
+endif
+# B3 design (b): early SDZ boot word print after pmgr_init (src/hv_sdz_boot_word.c), both guard levels.
+ifeq ($(APPLE_AUDIO_SDZ_GUARD_PAGE),1)
+OBJECTS_APPLE_AUDIO += hv_sdz_boot_word.o
+endif
+# APPLE_AUDIO_AMP_BUS=1 (P1, docs/drivers/audio/SPEAKER_STAGE3.md 5a): the platform plan also
+# powers the left speaker amp's I2C1 bus after proving /arm-io/i2c1 and the amp node from the ADT
+# (refusal 10 drops only that action).  No map, no route.  Default off.
+ifeq ($(APPLE_AUDIO_AMP_BUS),1)
+ifneq ($(APPLE_AUDIO_PLATFORM),1)
+$(error APPLE_AUDIO_AMP_BUS=1 requires APPLE_AUDIO_PLATFORM=1)
+endif
+CFG += HV_APPLE_AUDIO_AMP_BUS
+# hv_apple_audio.h changes its structs with the flag, and its includers see build_cfg.h only after
+# it: define it on the command line too (empty, identical to the build_cfg.h line).
+CFLAGS += -DHV_APPLE_AUDIO_AMP_BUS=
+endif
 ifeq ($(HV_CAMERA_ISP),1)
 CFLAGS += -DHV_CAMERA_ISP=1
 OBJECTS_CAMERA_ISP := hv_camera_isp.o
@@ -332,6 +372,21 @@ endif
 ifeq ($(IRQ_PACE),1)
 CFLAGS += -DHV_IRQ_PACE=1
 OBJECTS_IRQ_PACE := hv_irq_pace.o hv_irq_pace_hv.o
+endif
+# APGPIO_FILTER (R3): EL2 owns the AP GPIO block; the launcher installs the filter hook with
+# WOM1_APGPIO_FILTER=1.  Default count-only (every access forwarded and counted per pin);
+# APGPIO_FILTER_DENY=1: only AppleInput's pin 195 config word (mode/data) reaches the guest.
+ifeq ($(APGPIO_FILTER),1)
+CFLAGS += -DHV_APGPIO_FILTER=1
+CFG += APGPIO_FILTER_BUILD # into build_cfg.h: a flag change rebuilds every object
+OBJECTS_APGPIO := hv_apgpio_filter.o hv_apgpio_filter_hv.o
+endif
+ifeq ($(APGPIO_FILTER_DENY),1)
+ifneq ($(APGPIO_FILTER),1)
+$(error APGPIO_FILTER_DENY requires APGPIO_FILTER=1)
+endif
+CFLAGS += -DHV_APGPIO_FILTER_DENY=1
+CFG += APGPIO_FILTER_DENY_BUILD
 endif
 ifeq ($(IRQ_STAT),1)
 CFLAGS += -DHV_IRQ_STAT=1
@@ -669,7 +724,7 @@ OBJECTS := \
 	hv_launch_contract.o \
 	hv_launch_j313.o hv_launch_transport.o hv_pci_state.o hv_stage2_state.o hv_stage_role.o \
 	hv_launch_snapshot.o hv_launch_preflight.o hv_watchdog_snapshot.o \
-	$(DCP_OBJECTS) $(OBJECTS_PSCI_OFF_HOLD) $(OBJECTS_CAMERA_ISP) $(OBJECTS_APPLE_AUDIO) $(OBJECTS_IRQ_STAT) $(OBJECTS_IRQ_PACE) \
+	$(DCP_OBJECTS) $(OBJECTS_PSCI_OFF_HOLD) $(OBJECTS_CAMERA_ISP) $(OBJECTS_APPLE_AUDIO) $(OBJECTS_IRQ_STAT) $(OBJECTS_IRQ_PACE) $(OBJECTS_APGPIO) \
 	$(MINILZLIB_OBJECTS) $(TINF_OBJECTS) $(DLMALLOC_OBJECTS) $(LIBFDT_OBJECTS) $(RUST_LIB)
 
 FP_OBJECTS := \
@@ -775,12 +830,30 @@ build/build_tag.h: FORCE
 	( mv -f build/build_tag.tmp build/build_tag.h && echo "  TAG   build/build_tag.h" )
 	$(QUIET)rm -f build/build_tag.tmp
 
-build/build_cfg.h: FORCE
+# SDZ_LOCK_WAIT=pause (speaker SDZ guard builds only): the lock wait polls in a calibrated pause
+# instead of wfe + the EL2 event stream (GUARD-boot A-B, round-2 item 4).  Default: wfe.
+ifeq ($(SDZ_LOCK_WAIT),pause)
+ifneq ($(APPLE_AUDIO_SDZ_GUARD_PAGE),1)
+$(error SDZ_LOCK_WAIT=pause requires APPLE_AUDIO_SDZ_GUARD_PAGE=1 or APPLE_AUDIO_SDZ_RELEASE=1)
+endif
+CFLAGS += -DHV_SDZ_LOCK_WAIT_PAUSE=1
+CFG += SDZ_LOCK_WAIT_PAUSE_BUILD
+endif
+
+# build_cfg.h is written while this Makefile is read, before any target is considered, and a
+# change of its content (any level marker) deletes every object: GNU make 3.81 -j8 rebuilt only
+# part of the tree after a flag change, with the FORCE rule and with parse-time generation alike
+# (-j1 rebuilt all; finding 17, tests/build_cfg_parse_time_contract_test.py).  Unchanged content
+# keeps the objects and the old mtime.  '#' comes from a variable: GNU make 3.81 needs the escape
+# inside a function, 4.3 no longer strips it there (round-2 item 7).
+BUILD_CFG_HASH := \#
+BUILD_CFG_UPDATE := $(shell mkdir -p build && for i in $(CFG); do echo "$(BUILD_CFG_HASH)define $$i"; done > build/build_cfg.tmp && (cmp -s build/build_cfg.h build/build_cfg.tmp 2>/dev/null || (mv -f build/build_cfg.tmp build/build_cfg.h && find build -name '*.o' -delete && echo changed)); rm -f build/build_cfg.tmp)
+ifneq ($(BUILD_CFG_UPDATE),)
+$(info   CFG   build/build_cfg.h)
+endif
+build/build_cfg.h:
 	$(QUIET)mkdir -p build
-	$(QUIET)for i in $(CFG); do echo "#define $$i"; done > build/build_cfg.tmp
-	$(QUIET)cmp -s build/build_cfg.h build/build_cfg.tmp 2>/dev/null || \
-	( mv -f build/build_cfg.tmp build/build_cfg.h && echo "  CFG   build/build_cfg.h" )
-	$(QUIET)rm -f build/build_cfg.tmp
+	$(QUIET)for i in $(CFG); do echo "#define $$i"; done > build/build_cfg.h
 
 build/%.bin: data/%.bin
 	$(QUIET)echo "  IMG   $@"

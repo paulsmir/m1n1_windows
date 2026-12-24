@@ -34,6 +34,9 @@
 #include "utils.h"
 #include "wdt.h"
 #include "xnuboot.h"
+#ifdef HV_APPLE_AUDIO_SDZ_RELEASE
+void hv_sdz_boot_word_print(void);
+#endif
 
 #if defined(DCP_IOMFB_START_OBSERVER) || defined(DCP_IOMFB_EARLY_PIODMA_OBSERVER) || \
     defined(DCP_IOMFB_SET_SHMEM_OBSERVER) || defined(DCP_IOMFB_A401_OBSERVER) || \
@@ -221,6 +224,9 @@ void m1n1_main(void)
     wdt_disable();
 #ifndef BRINGUP
     pmgr_init();
+#ifdef HV_APPLE_AUDIO_SDZ_RELEASE
+    hv_sdz_boot_word_print(); /* B3 design (b): SDZ pin word as early boot found it, read-only */
+#endif
 #ifdef USE_FB
     if (boot_option_skip_display(boot_cmdline())) {
         printf("display: Device initialization explicitly disabled by boot option\n");

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-
+#include "hv_sdz_quiesce.h" /* D-SDZ-2; kept off its own line: __LINE__ users below */
 /*
  * Guest ECAM filter for the trained wireless APCIE port (build flag WIFI_PCIE_LINK).
  *

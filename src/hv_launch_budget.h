@@ -30,9 +30,13 @@
 #define HV_STAGE2_OWNER_AUDIO_MAX   0u /* hv_apple_audio.c A1 plan: no stage-2 mapping (17603938) */
 #define HV_STAGE2_OWNER_CAMERA_MAX  0u /* hv_camera_isp.c: routes only; DAPF writes registers */
 #define HV_STAGE2_OWNER_SMC_MAX     0u /* hv_smc_irq.c: route only */
-/* Declared before their code exists (budget only, no behaviour; 2026-11-18): */
-#define HV_STAGE2_OWNER_AUDIO_GUARD_MAX   1u /* speaker SDZ guard page hook, hv_apple_audio_guard.c (audio line) */
-#define HV_STAGE2_OWNER_APGPIO_FILTER_MAX 1u /* AP GPIO filter hook, hv_apgpio_filter.c (R3) */
+/* Owners added 2026-11-18 (counted when their flag is on; see the totals below): */
+#define HV_STAGE2_OWNER_AUDIO_GUARD_MAX   1u /* speaker SDZ guard page hook at IPA HV_SDZG_IPA,
+                                               * outside /arm-io (no split), hv_apple_audio_guard.c */
+/* AP GPIO filter (R3, hv_apgpio_filter_hv.c): its hook (+1) and the split of the launcher's
+ * /arm-io pass-through zone around the reserved block (+1: EXP2693 records 0x23b758000+0x1b28000
+ * as one HW map covering 0x23c100000). */
+#define HV_STAGE2_OWNER_APGPIO_FILTER_MAX 2u
 
 #ifdef PCIE_WLAN_LINK
 #define HV_STAGE2_OWNER_WLAN HV_STAGE2_OWNER_WLAN_MAX
@@ -44,7 +48,7 @@
 #else
 #define HV_STAGE2_OWNER_AUDIO 0u
 #endif
-#ifdef HV_APPLE_AUDIO_GUARD_PAGE
+#ifdef HV_APPLE_AUDIO_SDZ_RELEASE
 #define HV_STAGE2_OWNER_AUDIO_GUARD HV_STAGE2_OWNER_AUDIO_GUARD_MAX
 #else
 #define HV_STAGE2_OWNER_AUDIO_GUARD 0u

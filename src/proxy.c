@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "proxy.h"
+#include "hv_sdz_quiesce.h"
 #include "proxy_boot_identity.h"
 #include "cpufreq.h"
 #include "dapf.h"
@@ -140,6 +141,7 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             put_simd_state((void *)request->args[0]);
             break;
         case P_REBOOT:
+            HV_SDZ_LATCH(HV_SDZG_QUIESCE_REBOOT, 1);
             reboot();
             break;
         case P_SLEEP:
@@ -368,7 +370,7 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             smp_start_secondaries();
             break;
         case P_SMP_STOP_SECONDARIES:
-            smp_stop_secondaries(request->args[0]);
+            smp_stop_secondaries(request->args[0]); HV_SDZ_ONLINE_KEEP_SELF(); /* D4 */
             break;
         case P_SMP_CALL:
             smp_call4(request->args[0], (void *)request->args[1], request->args[2],
@@ -582,6 +584,30 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
                             hv_launch_j313_publish_descriptor((void *)request->args[0]) &&
                             seal_heap_below_guest((void *)request->args[0]);
             break;
+#ifdef HV_APGPIO_FILTER
+        case P_HV_APGPIO_FILTER:
+            // args: block base, size, ADT #gpio-pins (base/size must equal AppleInput's contract)
+            reply->retval = hv_apgpio_filter_install(request->args[0], request->args[1],
+                                                     (u32)request->args[2]);
+            break;
+        case P_HV_APGPIO_STATS:
+            reply->retval = hv_apgpio_filter_stats();
+            break;
+        case P_HV_APGPIO_PROBE:
+            // args: pin, value (data bit must be 0); inside a proxy session, so under the big lock
+            reply->retval = hv_apgpio_filter_probe((u32)request->args[0], (u32)request->args[1]);
+            break;
+#endif
+#ifdef HV_APPLE_AUDIO_SDZ_RELEASE
+        case P_HV_SDZG_REPORT:
+            // D-SDZ-1 / B2: the guard's tick-gap figures and quiesce counts, no grant needed.
+            hv_apple_audio_guard_report();
+            hv_sdz_lock_wait_report(); /* lock-wait receipt: waits / total / max per CPU */
+            if (request->args[0]) /* 1 = then clear the guard's since-clear maxima (new window) */
+                hv_apple_audio_guard_clear_max();
+            reply->retval = 1;
+            break;
+#endif
         case P_HV_LAUNCH_CAPTURE:
             /* Size probe (contract v2): size 0 asks for the record size and captures nothing.
              * Images built before v2 answer 0 here (their size check fails first). */

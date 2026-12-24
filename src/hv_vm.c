@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-
+#include "hv_sdz_quiesce.h" /* D-SDZ-1; kept off its own line: __LINE__ users below */
 // #define DEBUG
 
 #include "hv.h"
@@ -122,7 +122,7 @@ void hv_pt_init(void)
     uint64_t pa_range = FIELD_GET(ID_AA64MMFR0_PARange, mrs(ID_AA64MMFR0_EL1));
 
     vaddr_bits = min(44, pa_bits[pa_range]);
-    hv_stage2_state_reset();
+    hv_stage2_state_reset(); HV_APGPIO_STAGE2_RESET();
 
     printf("HV: Initializing for %ld-bit PA range\n", vaddr_bits);
 
@@ -397,7 +397,7 @@ static int hv_map_under_owner_lock(u64 from, u64 to, u64 size, u64 incr)
 
 int hv_map(u64 from, u64 to, u64 size, u64 incr)
 {
-    if (!hv_ans_mapping_begin(from,size)) return -1;
+    HV_APGPIO_STAGE2_EDIT(from, size); if (!hv_ans_mapping_begin(from,size)) return -1; /* B3 (a) */
     int result=hv_map_under_owner_lock(from,to,size,incr);
     hv_ans_mapping_end();return result;
 }
@@ -1009,7 +1009,7 @@ static void emit_mmiotrace(u64 pc, u64 addr, u64 *data, u64 width, u64 flags, bo
         evt.data = *data++;
         hv_wdt_suspend();
         uartproxy_send_event(EVT_MMIOTRACE, &evt, sizeof(evt));
-        if (sync) {
+        if (sync) { HV_SDZ_LEVEL(HV_SDZG_QUIESCE_PROXY, 0xe); /* P8: synchronous mmiotrace */
             iodev_flush(uartproxy_iodev);
         }
         hv_wdt_resume();
@@ -1461,3 +1461,77 @@ bool hv_handle_dabort(struct exc_info *ctx)
 
     return true;
 }
+
+#ifdef HV_APGPIO_FILTER
+#include "hv_stage2_hook_range.h"
+/* True when every stage-2 entry covering [ipa, ipa + size) is the software hook `hook` right now:
+ * a leaf at L1/L2/L3, or every 4-byte subpage entry of a split page (round-3 review: one address
+ * per page missed the SDZ word of a split page).  Read-only; callers hold the big lock, under which
+ * stage 2 changes. */
+/* The stage-2 descriptor that covers address a, at the level it sits: an L1/L2/L3 leaf (sub = NULL)
+ * or an L3 subpage table (sub = its entries).  *next = the end of the region that descriptor
+ * covers (L1/L2 block, or the 16 KiB page). */
+static u64 hv_stage2_cover(u64 a, const u64 **sub, u64 *next)
+{
+    u64 *l2;
+    *sub = NULL;
+    if (vaddr_bits > 36) {
+        u64 l1d = hv_Ltop[a >> VADDR_L1_OFFSET_BITS];
+        if (!L1_IS_TABLE(l1d)) {
+            *next = ALIGN_DOWN(a, BIT(VADDR_L1_OFFSET_BITS)) + BIT(VADDR_L1_OFFSET_BITS);
+            return l1d;
+        }
+        l2 = (u64 *)(l1d & PTE_TARGET_MASK);
+    } else {
+        l2 = hv_Ltop;
+    }
+    u64 l2d = l2[(a >> VADDR_L2_OFFSET_BITS) & MASK(VADDR_L2_INDEX_BITS)];
+    if (!L2_IS_TABLE(l2d)) {
+        *next = ALIGN_DOWN(a, BIT(VADDR_L2_OFFSET_BITS)) + BIT(VADDR_L2_OFFSET_BITS);
+        return l2d;
+    }
+    u64 l3d = ((u64 *)(l2d & PTE_TARGET_MASK))[(a >> VADDR_L3_OFFSET_BITS) & MASK(VADDR_L3_INDEX_BITS)];
+    *next = ALIGN_DOWN(a, BIT(VADDR_L3_OFFSET_BITS)) + BIT(VADDR_L3_OFFSET_BITS);
+    if (L3_IS_TABLE(l3d))
+        *sub = (const u64 *)(l3d & PTE_TARGET_MASK);
+    return l3d;
+}
+
+/* True when every stage-2 entry covering [ipa, ipa + size) is the software hook `hook` right now:
+ * a leaf at L1/L2/L3, or every 4-byte subpage entry of a split page (round-3 review: one address
+ * per page missed the SDZ word of a split page).  Read-only; callers hold the big lock, under which
+ * stage 2 changes. */
+bool hv_stage2_range_is_hook(u64 ipa, u64 size, hv_hook_t *hook)
+{
+    const u64 h = (u64)hook;
+    const u64 end = ipa + size;
+    u64 a = ipa;
+
+    while (a < end) {
+        const u64 *sub;
+        u64 next;
+        u64 d = hv_stage2_cover(a, &sub, &next);
+        u64 page = ALIGN_DOWN(a, BIT(VADDR_L3_OFFSET_BITS));
+        if (sub) {
+            u64 stop = end < next ? end : next;
+            if (!hv_s2hr_page_is_hook(d, sub, a - page, stop - a, h))
+                return false;
+        } else if (!hv_s2hr_is_hook(d, h)) {
+            return false;
+        }
+        a = next;
+    }
+    return true;
+}
+
+/* What covers the word at ipa (the AP GPIO probe verb); same walk, same lock rule. */
+int hv_stage2_word_kind(u64 ipa, hv_hook_t *hook)
+{
+    const u64 *sub;
+    u64 next;
+    u64 d = hv_stage2_cover(ipa, &sub, &next);
+    if (sub)
+        return hv_s2hr_word_kind(d, sub, ipa & (BIT(VADDR_L3_OFFSET_BITS) - 1), (u64)hook);
+    return hv_s2hr_leaf_kind(d, (u64)hook);
+}
+#endif

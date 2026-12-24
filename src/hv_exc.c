@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-
+#include "hv_sdz_quiesce.h" /* D-SDZ-1; kept off its own line: __LINE__ users below */
 #include "hv.h"
 #include "hv_ans_platform.h"
 #include "hv_diag.h"
@@ -300,7 +300,7 @@ void hv_vgic3_drain_irq_queue(void)
 
 static void _hv_exc_proxy(struct exc_info *ctx, uartproxy_boot_reason_t reason, u32 type,
                           void *extra)
-{
+{   HV_SDZ_LEVEL(HV_SDZG_QUIESCE_PROXY, HV_SDZG_PROXY_DETAIL(reason, type)); /* D-SDZ-1 (b) */
     int from_el = FIELD_GET(SPSR_M, ctx->spsr) >> 2;
 
     hv_wdt_breadcrumb('P');
@@ -359,14 +359,14 @@ static void hv_maybe_switch_cpu(struct exc_info *ctx, uartproxy_boot_reason_t re
             // Unlock the HV so the target CPU can get into the proxy
             spin_unlock(&bhl);
             while (hv_want_cpu != -1)
-                sysop("dmb sy");
+                HV_SDZ_WAIT_RELAX();
             spin_lock(&bhl);
         }
     }
 }
 
 void hv_exc_proxy(struct exc_info *ctx, uartproxy_boot_reason_t reason, u32 type, void *extra)
-{
+{   HV_SDZ_LEVEL(HV_SDZG_QUIESCE_PROXY, HV_SDZG_PROXY_DETAIL(reason, type)); /* D-SDZ-1 (a) */
     /*
      * Wait while another CPU is pinned or being switched to.
      * If a CPU switch is requested, handle it before actually handling the
@@ -380,7 +380,7 @@ void hv_exc_proxy(struct exc_info *ctx, uartproxy_boot_reason_t reason, u32 type
             // Unlock the HV so the target CPU can get into the proxy
             spin_unlock(&bhl);
             while ((hv_pinned_cpu != -1 && hv_pinned_cpu != smp_id()) || hv_want_cpu != -1)
-                sysop("dmb sy");
+                HV_SDZ_WAIT_RELAX();
             spin_lock(&bhl);
         }
     }
@@ -1730,7 +1730,7 @@ static bool hv_handle_smc(struct exc_info *ctx) {
     // address so the caller can be identified: subtract the FD base (PcdFdBaseAddress,
     // 0x8510B4000) and look the offset up in Build/.../FV/FVMAIN.Fv.map.
     //
-    if (ctx->regs[0] == 0x84000009 || ctx->regs[0] == 0x84000008) {
+    if (ctx->regs[0] == 0x84000009 || ctx->regs[0] == 0x84000008) { HV_SDZ_LATCH(HV_SDZG_QUIESCE_PSCI, 0); /* D-SDZ-1 S1 */
         //
         // RST-1: bound the whole reset/off path first.  Both end in a SoC watchdog reset
         // (hv_psci_reset_system and hv_psci_turn_off_system both end in reboot()), so
@@ -2001,6 +2001,7 @@ void hv_exit_census_report(void)
         used += snprintf(line + used, sizeof(line) - used, " %s=%u", xc_names[c], total[c]);
     HV_EL2T_APPEND(line, used); printf("%s\n", line); HV_IDLE_REPORT();
     HV_IRQ_STAT_REPORT(hv_exit_report_last ? ticks_to_msecs(now - hv_exit_report_last) : 0);
+    HV_APGPIO_REPORT();
     hv_exit_report_last = now;
 
     u32 mk[64], mc[64], n = 0, ovf = 0;
@@ -2031,7 +2032,7 @@ void hv_exit_census_report(void)
 #include "pmgr_ps_unused.h"
 #endif
 HV_EXC_BODY(hv_exc_sync)(struct exc_info *ctx)
-{
+{   HV_SDZ_POLL(); /* D-SDZ-2 (a): first statement of every EL2 vector handler */
     hv_wdt_breadcrumb('S');
     hv_get_context(ctx);
     bool handled = false;
@@ -2223,7 +2224,7 @@ HV_EXC_BODY(hv_exc_sync)(struct exc_info *ctx)
         hv_wdt_breadcrumb('+');
         if (advance_elr)
             ctx->elr += 4;
-    } else {
+    } else { HV_SDZ_LEVEL(HV_SDZG_QUIESCE_PROXY, HV_SDZG_PROXY_DETAIL(START_EXCEPTION_LOWER, EXC_SYNC)); /* P5 */
         hv_wdt_breadcrumb('-');
 #ifdef HV_PMGR_PS_UNUSED
         if (ec == ESR_EC_DABORT_LOWER)
@@ -2246,7 +2247,7 @@ HV_EXC_BODY(hv_exc_sync)(struct exc_info *ctx)
 }
 
 HV_EXC_BODY(hv_exc_irq)(struct exc_info *ctx)
-{
+{   HV_SDZ_POLL(); /* D-SDZ-2 (a): first statement of every EL2 vector handler */
     hv_exit_count(XC_IRQ);
 #ifdef ENABLE_VGIC_MODULE
     u32 reason = aic_ack();
@@ -2351,7 +2352,7 @@ HV_EXC_BODY(hv_exc_irq)(struct exc_info *ctx)
 }
 
 HV_EXC_BODY(hv_exc_fiq)(struct exc_info *ctx)
-{
+{   HV_SDZ_POLL(); /* D-SDZ-2 (a): first statement of every EL2 vector handler */
     hv_exit_count(XC_FIQ);
     bool tick = false;
 
@@ -2596,7 +2597,7 @@ struct hv_serror_policy hv_serror_policy; /* inject set by P_HV_SERROR_POLICY */
 #endif
 
 void hv_exc_serr(struct exc_info *ctx)
-{
+{   HV_SDZ_POLL(); /* D-SDZ-2 (a): first statement of every EL2 vector handler */
     hv_wdt_breadcrumb('E');
     hv_get_context(ctx);
     hv_exc_entry();
@@ -2605,7 +2606,7 @@ void hv_exc_serr(struct exc_info *ctx)
 #endif
 #ifdef PCIE_WLAN_DMA
     {
-        enum hv_serror_action a = hv_serror_decide(&hv_serror_policy);
+        enum hv_serror_action a = hv_serror_decide(&hv_serror_policy); if (a == HV_SERROR_PROXY) HV_SDZ_LEVEL(HV_SDZG_QUIESCE_PROXY, HV_SDZG_PROXY_DETAIL(START_EXCEPTION_LOWER, EXC_SERROR)); /* P5 */
         if (a != HV_SERROR_INJECT_QUIET)
             hv_apcie_serror_diag(ctx);
         if (a != HV_SERROR_PROXY) {

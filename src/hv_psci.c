@@ -15,7 +15,7 @@
  * 
  * License: SPDX-License-Identifier: MIT OR BSD-3-Clause
 */
-
+#include "hv_sdz_quiesce.h" /* D-SDZ-1; kept off its own line: __LINE__ users below */
 #include "hv.h"
 #include "hv_psci.h"
 #include "assert.h"
@@ -1102,7 +1102,7 @@ void hv_psci_get_parent_nodes(unsigned int cpu_index, unsigned int end_power_lev
  * - PSCI_SUCCESS if CPU powered off successfully.
  * - PSCI_OPERATION_DENIED if an error occurred.
 */
-int hv_psci_turn_off_cpu(void) {
+int hv_psci_turn_off_cpu(void) { HV_SDZ_QUIESCE_TICK_CPU_OFF(); /* D-SDZ-1, see the macro */
    int retval = PSCI_STATUS_SUCCESS; //assume success
    int index = hv_psci_get_core_position();
    psci_power_state_status_t power_state_info;

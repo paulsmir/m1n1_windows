@@ -42,6 +42,10 @@ typedef uint64_t u64;
 #define HV_APGPIO_GROUP_SHIFT  16U
 #define HV_APGPIO_GROUP_MASK   (7U << HV_APGPIO_GROUP_SHIFT)
 #define HV_APGPIO_INPUT_ENABLE (1U << 9)
+/* No EL2-owned pin in this configuration (the port-controller pin is not used yet). */
+#define HV_APGPIO_NO_PIN 0xffffffffU
+/* Config words occupy 0..0x7ff (IRQ registers start at 0x800): at most 512 pins. */
+#define HV_APGPIO_MAX_PINS 512U
 
 enum hv_apgpio_refusal {
     HV_APGPIO_REFUSED_OTHER_OFFSET, /* any register other than pin 195's config word */
@@ -54,7 +58,7 @@ struct hv_apgpio_cfg {
     u64 size;      /* ADT reg size of the block */
     u32 pin_count; /* ADT #gpio-pins */
     u32 guest_pin; /* AppleInput "function-spi_en" pin */
-    u32 el2_pin;   /* port-controller interrupt pin (usbc,manager "interrupts") */
+    u32 el2_pin;   /* port-controller interrupt pin (usbc,manager "interrupts"), or HV_APGPIO_NO_PIN */
 };
 
 /* False when the description is inconsistent (pins outside the block, guest pin ==
@@ -78,7 +82,42 @@ bool hv_apgpio_filter_write(struct hv_apgpio_filter *filter, u64 offset, int wid
 /* EL2's own configuration of the port-controller interrupt pin: input, level-low IRQ in `group`
  * (irq = true) or input with IRQ off (irq = false, polling stage). */
 u32 hv_apgpio_hpm_pin_config(u32 hw_current, u32 group, bool irq);
+
+/*
+ * R3 count-only mode (B1): every guest access is forwarded unchanged and counted, so one boot
+ * shows which pins the guest really uses before the deny mode takes them away.
+ */
+struct hv_apgpio_counts {
+    u32 pin_reads[HV_APGPIO_MAX_PINS];
+    u32 pin_writes[HV_APGPIO_MAX_PINS];
+    u32 other_reads;  /* aligned 32-bit accesses outside the config words (IRQ registers, ...) */
+    u32 other_writes;
+    u32 odd;          /* not an aligned 32-bit access, or outside the block */
+};
+/* Classify one guest access (never refuses; counters saturate). */
+void hv_apgpio_count(struct hv_apgpio_counts *c, const struct hv_apgpio_cfg *cfg, u64 offset,
+                     int width, bool write);
+/* Pins with any access, busiest first (reads + writes); returns how many were written to pins[]. */
+u32 hv_apgpio_top_pins(const struct hv_apgpio_counts *c, u32 pin_count, u32 *pins, u32 max);
 u64 hv_apgpio_pin_offset(u32 pin);
 u64 hv_apgpio_irq_status_offset(u32 pin, u32 group);
+
+/*
+ * Host-request probe of the filter's deny proof (L3/B3): take one pin's config word through the
+ * path a guest write takes.  The plan decides what the verb may do; it never lets the verb write
+ * hardware: only pins of the block, never the guest's own pin (the one word the filter forwards),
+ * never a value with the data bit set, and in count-only mode no call at all.
+ */
+enum hv_apgpio_probe_action {
+    HV_APGPIO_PROBE_CALL_HOOK = 0,     /* deny build, the hook covers the word: run the guest path */
+    HV_APGPIO_PROBE_WOULD_FORWARD = 1, /* count-only build: the hook would forward; not called */
+    HV_APGPIO_PROBE_NOT_HOOKED = 2,    /* the word is not covered by the filter hook */
+    HV_APGPIO_PROBE_REFUSE_PIN = 3,    /* not a pin of the block */
+    HV_APGPIO_PROBE_REFUSE_GUEST_PIN = 4,
+    HV_APGPIO_PROBE_REFUSE_VALUE = 5,  /* data bit set: the verb never drives a pin high */
+    HV_APGPIO_PROBE_NOT_INSTALLED = 6,
+};
+enum hv_apgpio_probe_action hv_apgpio_probe_plan(const struct hv_apgpio_cfg *cfg, u32 pin, u32 value,
+                                                 bool installed, bool deny_built, bool hooked);
 
 #endif

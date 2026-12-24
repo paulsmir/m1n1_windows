@@ -1843,6 +1843,8 @@ class HV(Reloadable):
 
         self.map_vuart()
         self.map_pci()
+        if os.environ.get("WOM1_APGPIO_FILTER", "0") == "1":
+            self.map_apgpio_filter()
         self.map_agx_power_broker()
         self.map_ans_native_broker()
 
@@ -1864,6 +1866,28 @@ class HV(Reloadable):
         irq = node.interrupts[0]
         self.p.hv_map_vuart(base, irq, self.iodev)
         self.add_tracer(zone, "VUART", TraceMode.RESERVED)
+
+    def map_apgpio_filter(self):
+        # R3: m1n1 (APGPIO_FILTER build) owns the AP GPIO block.  Reserve it first so the final
+        # /arm-io pass-through (pt_update) never replaces the C hook, then let m1n1 install the
+        # hook over AppleInput's identity map.  A refusal or an image without the opcode stops
+        # the launch: a requested filter never silently stays off.
+        node = None
+        for path in ("/arm-io/gpio", "/arm-io/gpio0"):
+            try:
+                node = self.adt[path]
+                break
+            except KeyError:
+                continue
+        if node is None:
+            raise RuntimeError("APGPIO filter: no /arm-io/gpio node")
+        base, size = node.get_reg(0)
+        pins = node.getprop("#gpio-pins")
+        pins = pins if isinstance(pins, int) else int.from_bytes(bytes(pins)[:4], "little")
+        self.add_tracer(irange(base, size), "APGPIO-FILTER", TraceMode.RESERVED)
+        if not self.p.hv_apgpio_filter(base, size, pins):
+            raise RuntimeError("m1n1 refused the AP GPIO filter (P_HV_APGPIO_FILTER)")
+        print(f"HV: AP GPIO filter requested: 0x{base:x}+0x{size:x}, {pins} pins")
 
     def map_pci(self):
         # Emulated PCIe root + NVMe (m1n1 hv_pci.c / hv_nvme.c). ECAM and the MMIO BAR window

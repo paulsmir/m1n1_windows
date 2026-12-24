@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-
+#include "hv_sdz_quiesce.h" /* D-SDZ-2; kept off its own line: __LINE__ users below */
 #include "smp.h"
 #include "adt.h"
 #include "aic.h"
@@ -461,7 +461,7 @@ void smp_call4(int cpu, void *func, u64 arg0, u64 arg1, u64 arg2, u64 arg3)
     sysop("sev");
 
     while (target->flag == flag)
-        sysop("dmb sy");
+        HV_SDZ_WAIT_RELAX(); /* D-SDZ-2: CPU_ON waits poll */
 }
 
 u64 smp_wait(int cpu)
@@ -472,7 +472,7 @@ u64 smp_wait(int cpu)
     struct spin_table *target = &spin_table[cpu];
 
     while (target->target)
-        sysop("dmb sy");
+        HV_SDZ_WAIT_RELAX();
 
     return target->retval;
 }

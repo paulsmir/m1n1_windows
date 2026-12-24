@@ -62,5 +62,11 @@ assert 5 <= seconds <= 30 and seconds * 24000000 < 2**32
 budget = src[src.index("Watchdog budget"):src.index("#define HV_APPLE_AUDIO_WDT_SECONDS")]
 for word in ("pmgr_set_mode", "PMGR_POLL_TIMEOUT", "61", "margin"):
     assert word in budget, word
+# P1 (APPLE_AUDIO_AMP_BUS): one more power action, /arm-io/i2c1 (gate I2C1, 3 pmgr_set_mode calls
+# on the recorded ADT, as i2c3), so the budget is restated for 64 calls and still fits the window.
+for word in ("APPLE_AUDIO_AMP_BUS", "/arm-io/i2c1", "64"):
+    assert word in budget, word
+m = re.search(r"Total <= (\d+(?:\.\d+)?) s", budget)
+assert m and float(m.group(1)) * 5 <= seconds, "5x margin over the stated worst case"
 
 print("hv_apple_audio_wdt_contract_test: PASS")
