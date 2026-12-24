@@ -29,6 +29,8 @@ class HV(Reloadable):
     PTE_SH_NS               = 0b11 << 8
     PTE_ACCESS              = 1 << 10
     PTE_ATTRIBUTES          = PTE_ACCESS | PTE_SH_NS | PTE_S2AP_RW | PTE_MEMATTR_UNCHANGED
+    PTE_MEMATTR_DEVICE_nGnRE = 0b0001 << 2      # HCR_EL2.FWB = 0 encoding
+    PTE_ATTRIBUTES_DEVICE   = PTE_ACCESS | PTE_SH_NS | PTE_S2AP_RW | PTE_MEMATTR_DEVICE_nGnRE
 
     SPTE_TRACE_READ         = 1 << 63
     SPTE_TRACE_WRITE        = 1 << 62
@@ -1930,7 +1932,24 @@ class HV(Reloadable):
         # SErrors in the HV and inject a virtual SError instead of a proxy round trip.
         if os.environ.get("WOM1_HV_SERROR_INJECT", "0") == "1":
             self.p.hv_serror_policy(True)
-        if os.environ.get("WOM1_WIFI_PCIE_BAR_TRAP", "0") == "1":
+        # WOM1_WIFI_PCIE_BAR_DIRECT=1: no per-access trap.  Stage 2 maps the window Device-nGnRE;
+        # with a guest stage-1 Normal-NC mapping (Windows PAGE_WRITECOMBINE) the combined type is
+        # Device-nGnRE: posted.  A guest nGnRnE mapping (PAGE_NOCACHE) stays nGnRnE and its first
+        # write raises an SError.  The window holds the BARs of BOTH functions (Wi-Fi and
+        # Bluetooth): every guest driver on it must map write-combining first.  Default off.
+        trap = os.environ.get("WOM1_WIFI_PCIE_BAR_TRAP", "0") == "1"
+        direct = os.environ.get("WOM1_WIFI_PCIE_BAR_DIRECT", "0") == "1"
+        if trap and direct:
+            raise RuntimeError("WOM1_WIFI_PCIE_BAR_DIRECT and WOM1_WIFI_PCIE_BAR_TRAP are exclusive")
+        if direct:
+            if (bus | cpu | self.APCIE_GUEST_BAR_SIZE) & 0x3fff:
+                raise RuntimeError("APCIE BAR direct: window not 16 KiB aligned")
+            if self.p.hv_map(bus, cpu | self.PTE_ATTRIBUTES_DEVICE | self.PTE_VALID,
+                             self.APCIE_GUEST_BAR_SIZE, 1) < 0:
+                raise RuntimeError("APCIE BAR direct map refused")
+            self.add_tracer(irange(bus, self.APCIE_GUEST_BAR_SIZE), "APCIE-BAR", TraceMode.RESERVED)
+            print("HV: APCIE BAR window direct, stage-2 Device-nGnRE")
+        elif trap:
             if not self.p.hv_apcie_bar_trap(bus, cpu, self.APCIE_GUEST_BAR_SIZE):
                 raise RuntimeError("APCIE BAR trap refused")
             self.add_tracer(irange(bus, self.APCIE_GUEST_BAR_SIZE), "APCIE-BAR", TraceMode.RESERVED)
