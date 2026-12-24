@@ -19,7 +19,7 @@
 #define N(a) (sizeof(a) / sizeof((a)[0]))
 
 /* optional owners: one bit each */
-enum { O_WLAN = 1, O_SMC = 2, O_CAMERA = 4, O_AUDIO = 8, O_ALL = 15 };
+enum { O_WLAN = 1, O_SMC = 2, O_CAMERA = 4, O_AUDIO = 8, O_GUARD = 16, O_APGPIO = 32, O_ALL = 63 };
 
 static unsigned routes_of(unsigned o)
 {
@@ -35,7 +35,9 @@ static unsigned maps_of(unsigned o)
     return HV_STAGE2_BUDGET_J313_BASE + (o & O_WLAN ? HV_STAGE2_OWNER_WLAN_MAX : 0) +
            (o & O_SMC ? HV_STAGE2_OWNER_SMC_MAX : 0) +
            (o & O_CAMERA ? HV_STAGE2_OWNER_CAMERA_MAX : 0) +
-           (o & O_AUDIO ? HV_STAGE2_OWNER_AUDIO_MAX : 0);
+           (o & O_AUDIO ? HV_STAGE2_OWNER_AUDIO_MAX : 0) +
+           (o & O_GUARD ? HV_STAGE2_OWNER_AUDIO_GUARD_MAX : 0) +
+           (o & O_APGPIO ? HV_STAGE2_OWNER_APGPIO_FILTER_MAX : 0);
 }
 
 static int fits(unsigned o, unsigned max_maps, unsigned max_routes)
@@ -62,8 +64,11 @@ int main(void)
 
     /* the same arithmetic against the v1 record names tonight's two failures */
     assert(fits(O_WLAN, 64, 16));                       /* the Wi-Fi profile */
-    assert(maps_of(O_WLAN | O_AUDIO) == 67);           /* EXP2668: 61 + 6 > 64 */
-    assert(!fits(O_WLAN | O_AUDIO, 64, 16));
+    /* EXP2668: the pre-17603938 A1 plan mapped 6 blocks; 61 + 6 > 64 refused checkpoint 2 */
+    assert(N(wifi_post_maps) + 6 > 64);
+    assert(maps_of(O_WLAN | O_AUDIO) == 61);           /* the A1 plan maps nothing now */
+    assert(maps_of(O_ALL) == 63);                     /* + SDZ guard page + AP GPIO filter */
+    assert(fits(O_WLAN | O_AUDIO | O_GUARD | O_APGPIO, 64, 16));
     assert(routes_of(O_WLAN | O_AUDIO | O_CAMERA) == 17); /* audio + camera > 16 */
     assert(routes_of(O_ALL) == 18);
     assert(!fits(O_WLAN | O_CAMERA | O_AUDIO, 1000, 16));

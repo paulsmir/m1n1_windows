@@ -46,12 +46,17 @@ BASE_MAP_SITES = {  # covered by HV_STAGE2_BUDGET_J313_BASE (measured, EXP2495)
 }
 OWNER_MAP_SITES = {
     "src/hv_apcie_ecam.c": define(budget, "HV_STAGE2_OWNER_WLAN_MAX"),  # one map per site
-    "src/hv_apple_audio.c": 1,  # the plan executor; its count is bounded by hv_apple_audio_test
 }
 assert maps == {**BASE_MAP_SITES, **OWNER_MAP_SITES}, maps
 assert define(budget, "HV_STAGE2_BUDGET_J313_BASE") == 59
 assert define(budget, "HV_STAGE2_OWNER_CAMERA_MAX") == 0 and "src/hv_camera_isp.c" not in maps
 assert define(budget, "HV_STAGE2_OWNER_SMC_MAX") == 0 and "src/hv_smc_irq.c" not in maps
+# A1 plan maps nothing (17603938); the declared-only owners have no code yet (budget only).
+assert define(budget, "HV_STAGE2_OWNER_AUDIO_MAX") == 0 and "src/hv_apple_audio.c" not in maps
+assert define(budget, "HV_STAGE2_OWNER_AUDIO_GUARD_MAX") == 1
+assert define(budget, "HV_STAGE2_OWNER_APGPIO_FILTER_MAX") == 1
+assert maps.get("src/hv_apple_audio_guard.c", 0) <= define(budget, "HV_STAGE2_OWNER_AUDIO_GUARD_MAX")
+assert maps.get("src/hv_apgpio_filter.c", 0) <= define(budget, "HV_STAGE2_OWNER_APGPIO_FILTER_MAX")
 
 # IRQ routes: one registration per route except the audio plan executor (bounded in its test).
 regs = sites(r"hv_irq_route_register\(")

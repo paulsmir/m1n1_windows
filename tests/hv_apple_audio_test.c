@@ -5,6 +5,9 @@
 
 #include "../src/hv_apple_audio.h"
 #include "../src/hv_launch_budget.h"
+#include "../src/hv_launch_contract.h"
+#include "../src/hv_stage2_state.h"
+#include "hv_apple_audio_stage2_exp2656.h"
 
 static int failures;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
@@ -64,7 +67,7 @@ static void test_actions_depend_on_their_power_domain(void)
 {
     struct hv_apple_audio_observed o = good();
     struct hv_apple_audio_plan p;
-    u32 i, j, k, power_at[8];
+    u32 i, k, power_at[8];
 
     CHECK(hv_apple_audio_plan(&o, HV_AUDIO_FLAG_SDZ_GUARD | HV_AUDIO_FLAG_PLATFORM, &p) == HV_AUDIO_OK);
     for (k = 0; k < 8; k++)
@@ -77,11 +80,6 @@ static void test_actions_depend_on_their_power_domain(void)
         case HV_AUDIO_ACT_GPIO_OUT: break; /* gpio / nub-gpio: always-on, not in the plan's domains */
         case HV_AUDIO_ACT_MCA_MUXES: want = power_bit("/arm-io/mca-switch"); break; /* mca-switch reg[2] */
         case HV_AUDIO_ACT_DART_STREAM_OFF: want = power_bit("/arm-io/dart-sio"); break;
-        case HV_AUDIO_ACT_MAP:
-            for (j = 0; j < HV_AUDIO_MMIO_COUNT; j++)
-                if (o.mmio_base[j] == a->a)
-                    want = power_bit(hv_apple_audio_mmio_paths[j]);
-            break;
         case HV_AUDIO_ACT_ROUTE:
             want = power_bit(hv_apple_audio_mmio_paths[a->a == 626 ? 2 : 4]);
             break;
@@ -93,7 +91,7 @@ static void test_actions_depend_on_their_power_domain(void)
                 CHECK(power_at[k] < i); /* its power action ran first */
     }
     /* The mca-switch and dart-sio register accesses are covered, and nothing is left without a
-     * domain except the GPIO writes and the NCO map (NCO is not a plan power domain). */
+     * domain except the GPIO writes. */
     CHECK(power_bit("/arm-io/mca-switch") && power_bit("/arm-io/dart-sio"));
 
     /* Blocking: a failed domain blocks exactly its dependents, never SDZ or a power action. */
@@ -147,7 +145,7 @@ static void test_platform_refusal_falls_back_to_sdz_only(void)
               p.act[0].b == 181 && p.act[0].c == 0 && p.act[0].needs == 0);
     }
     o = good();
-    CHECK(hv_apple_audio_plan(&o, flags, &p) == HV_AUDIO_OK && p.platform_refused == 0 && p.count == 16);
+    CHECK(hv_apple_audio_plan(&o, flags, &p) == HV_AUDIO_OK && p.platform_refused == 0 && p.count == 10);
     o = good(); o.admac_irq_count = 2; o.admac_irqs[0] = 7; o.admac_irqs[1] = 626; /* listed, not first */
     CHECK(hv_apple_audio_plan(&o, flags, &p) == HV_AUDIO_OK && p.platform_refused == 0);
     /* M0 alone never looks at the platform facts. */
@@ -196,15 +194,48 @@ static void test_pins_need_the_adt_proof(void)
           p.count == 1);
 }
 
+/*
+ * EXP2668 (A1 launch refused at launch-contract checkpoint 2): every stage-2 operation m1n1 performs
+ * is recorded in one table of HV_STAGE2_STATE_MAX_MAPPINGS slots, and the checkpoint snapshot fails
+ * once it overflows (hv_stage2_state.c; hv_launch_j313.c platform_read_state).  The plan's operations
+ * share that table with the launcher's, which already used 61 at checkpoint 2 on the bench base
+ * (EXP2656, regression case).  The full A1 plan must leave the snapshot capturable.
+ */
+static void test_plan_fits_the_launch_contract(void)
+{
+    struct hv_apple_audio_observed o = good();
+    struct hv_apple_audio_plan p;
+    struct hv_stage2_mapping m[HV_STAGE2_STATE_MAX_MAPPINGS];
+    size_t i, count = 0, base = sizeof(exp2656_post_maps) / sizeof(exp2656_post_maps[0]);
+
+    CHECK(hv_apple_audio_plan(&o, HV_AUDIO_FLAG_SDZ_GUARD | HV_AUDIO_FLAG_PLATFORM, &p) == HV_AUDIO_OK);
+    hv_stage2_state_reset();
+    for (i = 0; i < base; i++)
+        CHECK(hv_stage2_state_record(exp2656_post_maps[i].ipa, exp2656_post_maps[i].pa, exp2656_post_maps[i].size,
+                                     exp2656_post_maps[i].attributes >> 32, (uint32_t)exp2656_post_maps[i].attributes));
+    /* The plan has no action kind that reaches hv_map_hw (main() fails on any unknown kind), so
+     * nothing of it is recorded in the table. */
+    CHECK(hv_stage2_state_snapshot(m, HV_CONTRACT_MAX_MAPPINGS, &count));
+    CHECK(count == base); /* the plan adds no stage-2 operation */
+
+    /* Why none is needed: both launch profiles pass the whole /arm-io range through as hardware
+     * (proxyclient hv/__init__.py "Map MMIO ranges as HW by default"; standalone
+     * hv_autonomous_runtime.c map_arm_io_ranges), and every audio contract block lies inside the
+     * J313 /arm-io range 0x200000000..0x300000000 (the first "Mapping MMIO range" of EXP2668). */
+    for (i = 0; i < HV_AUDIO_MMIO_COUNT; i++)
+        CHECK(o.mmio_base[i] >= 0x200000000ull && o.mmio_base[i] + o.mmio_size[i] <= 0x300000000ull);
+}
+
 int main(void)
 {
     struct hv_apple_audio_observed o = good();
     struct hv_apple_audio_plan p;
-    u32 i, powers = 0, maps = 0, routes = 0, muxes_at = 99, last_power = 0, reset_at = 99, dart_off_at = 99;
+    u32 i, powers = 0, routes = 0, muxes_at = 99, last_power = 0, reset_at = 99, dart_off_at = 99;
 
     test_pins_need_the_adt_proof();
     test_actions_depend_on_their_power_domain();
     test_platform_refusal_falls_back_to_sdz_only();
+    test_plan_fits_the_launch_contract();
 
     /* No flag: nothing at all. */
     CHECK(hv_apple_audio_plan(&o, 0, &p) == HV_AUDIO_OK && p.count == 0);
@@ -215,14 +246,13 @@ int main(void)
           p.act[0].b == 181 && p.act[0].c == 0);
 
     /* A1 (platform): SDZ low first, power before muxes, codec reset after,
-     * exactly six contract maps (incl. the audio DART MMIO the driver owns) and two routes 626->963, 630->964 (registry GSIVs). */
+     * no stage-2 map (EXP2668) and two routes 626->963, 630->964 (registry GSIVs). */
     CHECK(hv_apple_audio_plan(&o, HV_AUDIO_FLAG_SDZ_GUARD | HV_AUDIO_FLAG_PLATFORM, &p) == HV_AUDIO_OK);
     CHECK(p.act[0].kind == HV_AUDIO_ACT_GPIO_OUT && p.act[0].b == 181 && p.act[0].c == 0);
     for (i = 0; i < p.count; i++) {
         switch (p.act[i].kind) {
         case HV_AUDIO_ACT_POWER: powers++; last_power = i; break;
         case HV_AUDIO_ACT_MCA_MUXES: muxes_at = i; break;
-        case HV_AUDIO_ACT_MAP: maps++; break;
         case HV_AUDIO_ACT_ROUTE: routes++; break;
         case HV_AUDIO_ACT_DART_STREAM_OFF:
             CHECK(p.act[i].a == HV_APPLE_AUDIO_DART_BASE && p.act[i].b == 2);
@@ -236,11 +266,11 @@ int main(void)
     }
     /* Launch-contract budgets (hv_launch_budget.h): the plan's maps and routes are what the
      * audio owner declared; a plan that grows past them fails here, not as a refused checkpoint. */
-    CHECK(maps <= HV_STAGE2_OWNER_AUDIO_MAX);
+    CHECK(HV_STAGE2_OWNER_AUDIO_MAX == 0); /* a MAP action would hit default: CHECK(0) above */
     CHECK(routes <= HV_IRQ_ROUTE_OWNER_AUDIO_MAX);
     CHECK(powers == hv_apple_audio_power_path_count && muxes_at > last_power && reset_at > muxes_at);
-    CHECK(maps == 6 && routes == 2 && p.count == 16);
-    CHECK(dart_off_at > last_power && dart_off_at < p.count - 8); /* powered, before any map/route */
+    CHECK(routes == 2 && p.count == 10);
+    CHECK(dart_off_at > last_power && dart_off_at < p.count - 2); /* powered, before any route */
     CHECK(p.act[p.count - 2].a == 626 && p.act[p.count - 2].b == 963);
     CHECK(p.act[p.count - 1].a == 630 && p.act[p.count - 1].b == 964);
     for (i = 0; i < p.count; i++)

@@ -28,8 +28,9 @@ const u32 hv_apple_audio_power_path_count =
     sizeof(hv_apple_audio_power_paths) / sizeof(hv_apple_audio_power_paths[0]);
 
 #ifndef HV_APPLE_AUDIO_HOST_TEST
-/* The A1 plan maps at most HV_AUDIO_MMIO_COUNT blocks: its launch-contract stage-2 budget. */
-_Static_assert(HV_AUDIO_MMIO_COUNT <= HV_STAGE2_OWNER_AUDIO_MAX, "audio stage-2 budget");
+/* The A1 plan installs no stage-2 mapping (17603938): HV_STAGE2_OWNER_AUDIO_MAX is 0, and
+ * hv_apple_audio_test bounds the plan's MAP and ROUTE actions by the declared budgets. */
+_Static_assert(HV_STAGE2_OWNER_AUDIO_MAX == 0u, "a mapping A1 plan needs its stage-2 budget back");
 #endif
 
 const char *const hv_apple_audio_mmio_paths[HV_AUDIO_MMIO_COUNT] = {
@@ -203,11 +204,12 @@ enum hv_apple_audio_failure hv_apple_audio_plan(const struct hv_apple_audio_obse
                          HV_APPLE_AUDIO_DART_BASE, HV_APPLE_AUDIO_DMA_DART_STREAM, 0);
         /* M4: jack codec out of reset (physical high, m1n1 audio_capture.py). */
         ok &= push(plan, HV_AUDIO_ACT_GPIO_OUT, obs->nub_gpio_base, HV_APPLE_AUDIO_CODEC_RESET_NUB_GPIO, 1);
-        /* Passthrough of exactly the contract MMIO, then M6 routes: a guest access to an
-         * unpowered block is not mapped, so it traps instead of reaching the bus. */
-        for (i = 0; i < HV_AUDIO_MMIO_COUNT; i++)
-            ok &= push_needs(plan, HV_AUDIO_ACT_MAP, power_bit(hv_apple_audio_mmio_paths[i]), expected_base[i],
-                             expected_size[i], 0);
+        /* M6 routes.  No stage-2 mapping (EXP2668): both launch profiles pass the whole /arm-io
+         * range through as hardware after this plan (proxyclient hv/__init__.py "Map MMIO ranges
+         * as HW by default", standalone hv_autonomous_runtime.c map_arm_io_ranges), so the guest
+         * reaches the contract blocks without one, and a mapping here would only take slots of
+         * the launch contract's 64-entry stage-2 record (EXP2668: 61 + 6 > 64 refused
+         * checkpoint 2).  The contract blocks are still proven from the ADT above. */
         ok &= push_needs(plan, HV_AUDIO_ACT_ROUTE, power_bit(hv_apple_audio_mmio_paths[2]),
                          HV_APPLE_AUDIO_ADMAC_AIC_IRQ, HV_APPLE_AUDIO_ADMAC_GUEST_VINTID, 0);
         ok &= push_needs(plan, HV_AUDIO_ACT_ROUTE, power_bit(hv_apple_audio_mmio_paths[4]),
@@ -239,8 +241,8 @@ enum hv_apple_audio_failure hv_apple_audio_plan(const struct hv_apple_audio_obse
  *     i2c3 3, counted on the recorded ADT), each bounded by PMGR_POLL_TIMEOUT = 10000 polls of
  *     one PS read + udelay(1), <= 20 ms -> <= 1.22 s;
  *   - console: <= 64 lines (61 possible pmgr timeout lines + CLK + ours), <= 10 ms each -> 0.64 s;
- *   - MCA muxes (6 read-modify-writes), DART stream off (poll <= 100 us), two GPIO words, six
- *     stage-2 maps, two route registrations: < 20 ms.
+ *   - MCA muxes (6 read-modify-writes), DART stream off (poll <= 100 us), two GPIO words, two
+ *     route registrations: < 20 ms.
  *   Total <= 1.9 s; with a 5x margin the alarm is 10 s.  The normal case is far below 0.1 s.
  */
 #define HV_APPLE_AUDIO_WDT_SECONDS 10U
@@ -483,10 +485,6 @@ void hv_apple_audio_prepare_runtime(void)
             break;
         case HV_AUDIO_ACT_MCA_MUXES:
             clk_set_mca_muxes();
-            break;
-        case HV_AUDIO_ACT_MAP:
-            if (hv_map_hw(a->a, a->a, a->b))
-                failed |= 1u << i;
             break;
         case HV_AUDIO_ACT_DART_STREAM_OFF: {
             int r = dart_stream_off(a->a, (u32)a->b);

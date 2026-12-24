@@ -27,9 +27,12 @@
  * measured 59 in EXP2495 (GPU pair 6a9c2435 + MUCPC001; tests/hv_launch_budget_fixtures.h). */
 #define HV_STAGE2_BUDGET_J313_BASE  59u
 #define HV_STAGE2_OWNER_WLAN_MAX    2u /* hv_apcie_ecam.c: ECAM filter hook + BAR trap hook */
-#define HV_STAGE2_OWNER_AUDIO_MAX   6u /* hv_apple_audio.c A1 plan: HV_AUDIO_MMIO_COUNT maps */
+#define HV_STAGE2_OWNER_AUDIO_MAX   0u /* hv_apple_audio.c A1 plan: no stage-2 mapping (17603938) */
 #define HV_STAGE2_OWNER_CAMERA_MAX  0u /* hv_camera_isp.c: routes only; DAPF writes registers */
 #define HV_STAGE2_OWNER_SMC_MAX     0u /* hv_smc_irq.c: route only */
+/* Declared before their code exists (budget only, no behaviour; 2026-11-18): */
+#define HV_STAGE2_OWNER_AUDIO_GUARD_MAX   1u /* speaker SDZ guard page hook, hv_apple_audio_guard.c (audio line) */
+#define HV_STAGE2_OWNER_APGPIO_FILTER_MAX 1u /* AP GPIO filter hook, hv_apgpio_filter.c (R3) */
 
 #ifdef PCIE_WLAN_LINK
 #define HV_STAGE2_OWNER_WLAN HV_STAGE2_OWNER_WLAN_MAX
@@ -41,12 +44,24 @@
 #else
 #define HV_STAGE2_OWNER_AUDIO 0u
 #endif
+#ifdef HV_APPLE_AUDIO_GUARD_PAGE
+#define HV_STAGE2_OWNER_AUDIO_GUARD HV_STAGE2_OWNER_AUDIO_GUARD_MAX
+#else
+#define HV_STAGE2_OWNER_AUDIO_GUARD 0u
+#endif
+#ifdef HV_APGPIO_FILTER
+#define HV_STAGE2_OWNER_APGPIO_FILTER HV_STAGE2_OWNER_APGPIO_FILTER_MAX
+#else
+#define HV_STAGE2_OWNER_APGPIO_FILTER 0u
+#endif
 
 #define HV_STAGE2_BUDGET_ALL_OWNERS                                                         \
     (HV_STAGE2_BUDGET_J313_BASE + HV_STAGE2_OWNER_WLAN_MAX + HV_STAGE2_OWNER_AUDIO_MAX +     \
-     HV_STAGE2_OWNER_CAMERA_MAX + HV_STAGE2_OWNER_SMC_MAX)
+     HV_STAGE2_OWNER_CAMERA_MAX + HV_STAGE2_OWNER_SMC_MAX + HV_STAGE2_OWNER_AUDIO_GUARD_MAX + \
+     HV_STAGE2_OWNER_APGPIO_FILTER_MAX)
 #define HV_STAGE2_BUDGET_THIS_BUILD                                                         \
-    (HV_STAGE2_BUDGET_J313_BASE + HV_STAGE2_OWNER_WLAN + HV_STAGE2_OWNER_AUDIO)
+    (HV_STAGE2_BUDGET_J313_BASE + HV_STAGE2_OWNER_WLAN + HV_STAGE2_OWNER_AUDIO +             \
+     HV_STAGE2_OWNER_AUDIO_GUARD + HV_STAGE2_OWNER_APGPIO_FILTER)
 
 /* IRQ routes: the static table plus every dynamic owner. */
 #define HV_IRQ_ROUTE_BUDGET_ALL_OWNERS                                                      \

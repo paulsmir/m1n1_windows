@@ -325,7 +325,7 @@ for name in "$@"; do
             ;;
         hv_apple_audio_test)
             definitions="-DHV_APPLE_AUDIO_HOST_TEST -DHV_IRQ_ROUTES_HOST_TEST"
-            sources="$sources src/hv_apple_audio.c"
+            sources="$sources src/hv_apple_audio.c src/hv_stage2_state.c"
             ;;
         apcie_ecam_policy_test)
             definitions="-DAPCIE_ECAM_POLICY_HOST_TEST"
