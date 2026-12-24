@@ -366,6 +366,8 @@ ifneq ($(IOMFB_FULL_OWNER),1)
 $(error AGX_SCANOUT_DISPLAY_POWER requires IOMFB_FULL_OWNER=1)
 endif
 CFG += AGX_SCANOUT_DISPLAY_POWER
+# The portable broker files do not include the configuration header.
+CFLAGS += -DAGX_SCANOUT_DISPLAY_POWER=
 endif
 
 ifeq ($(AGX_LOCAL_RESERVE_V2),1)
