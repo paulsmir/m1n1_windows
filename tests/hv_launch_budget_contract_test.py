@@ -48,6 +48,9 @@ OWNER_MAP_SITES = {
     "src/hv_apcie_ecam.c": define(budget, "HV_STAGE2_OWNER_WLAN_MAX"),  # one map per site
     "src/hv_apple_audio.c": 1,  # the plan executor; its count is bounded by hv_apple_audio_test
 }
+# the external display page trap sits beside the two base sites of its file
+OWNER_MAP_SITES["src/hv_agx_power_mmio.c"] = (
+    BASE_MAP_SITES["src/hv_agx_power_mmio.c"] + define(budget, "HV_STAGE2_OWNER_TBX_MAX"))
 assert maps == {**BASE_MAP_SITES, **OWNER_MAP_SITES}, maps
 assert define(budget, "HV_STAGE2_BUDGET_J313_BASE") == 59
 assert define(budget, "HV_STAGE2_OWNER_CAMERA_MAX") == 0 and "src/hv_camera_isp.c" not in maps

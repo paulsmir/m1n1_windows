@@ -19,7 +19,7 @@
 #define N(a) (sizeof(a) / sizeof((a)[0]))
 
 /* optional owners: one bit each */
-enum { O_WLAN = 1, O_SMC = 2, O_CAMERA = 4, O_AUDIO = 8, O_ALL = 15 };
+enum { O_WLAN = 1, O_SMC = 2, O_CAMERA = 4, O_AUDIO = 8, O_TBX = 16, O_ALL = 31 };
 
 static unsigned routes_of(unsigned o)
 {
@@ -35,7 +35,8 @@ static unsigned maps_of(unsigned o)
     return HV_STAGE2_BUDGET_J313_BASE + (o & O_WLAN ? HV_STAGE2_OWNER_WLAN_MAX : 0) +
            (o & O_SMC ? HV_STAGE2_OWNER_SMC_MAX : 0) +
            (o & O_CAMERA ? HV_STAGE2_OWNER_CAMERA_MAX : 0) +
-           (o & O_AUDIO ? HV_STAGE2_OWNER_AUDIO_MAX : 0);
+           (o & O_AUDIO ? HV_STAGE2_OWNER_AUDIO_MAX : 0) +
+           (o & O_TBX ? HV_STAGE2_OWNER_TBX_MAX : 0);
 }
 
 static int fits(unsigned o, unsigned max_maps, unsigned max_routes)

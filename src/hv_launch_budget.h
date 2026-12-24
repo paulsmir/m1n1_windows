@@ -30,6 +30,7 @@
 #define HV_STAGE2_OWNER_AUDIO_MAX   6u /* hv_apple_audio.c A1 plan: HV_AUDIO_MMIO_COUNT maps */
 #define HV_STAGE2_OWNER_CAMERA_MAX  0u /* hv_camera_isp.c: routes only; DAPF writes registers */
 #define HV_STAGE2_OWNER_SMC_MAX     0u /* hv_smc_irq.c: route only */
+#define HV_STAGE2_OWNER_TBX_MAX     1u /* hv_agx_power_mmio.c: external display page trap */
 
 #ifdef PCIE_WLAN_LINK
 #define HV_STAGE2_OWNER_WLAN HV_STAGE2_OWNER_WLAN_MAX
@@ -41,12 +42,18 @@
 #else
 #define HV_STAGE2_OWNER_AUDIO 0u
 #endif
+#ifdef TBX_INSTANCE_PAGES
+#define HV_STAGE2_OWNER_TBX HV_STAGE2_OWNER_TBX_MAX
+#else
+#define HV_STAGE2_OWNER_TBX 0u
+#endif
 
 #define HV_STAGE2_BUDGET_ALL_OWNERS                                                         \
     (HV_STAGE2_BUDGET_J313_BASE + HV_STAGE2_OWNER_WLAN_MAX + HV_STAGE2_OWNER_AUDIO_MAX +     \
-     HV_STAGE2_OWNER_CAMERA_MAX + HV_STAGE2_OWNER_SMC_MAX)
+     HV_STAGE2_OWNER_CAMERA_MAX + HV_STAGE2_OWNER_SMC_MAX + HV_STAGE2_OWNER_TBX_MAX)
 #define HV_STAGE2_BUDGET_THIS_BUILD                                                         \
-    (HV_STAGE2_BUDGET_J313_BASE + HV_STAGE2_OWNER_WLAN + HV_STAGE2_OWNER_AUDIO)
+    (HV_STAGE2_BUDGET_J313_BASE + HV_STAGE2_OWNER_WLAN + HV_STAGE2_OWNER_AUDIO +            \
+     HV_STAGE2_OWNER_TBX)
 
 /* IRQ routes: the static table plus every dynamic owner. */
 #define HV_IRQ_ROUTE_BUDGET_ALL_OWNERS                                                      \
