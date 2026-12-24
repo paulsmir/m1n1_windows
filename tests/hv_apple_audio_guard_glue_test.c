@@ -25,6 +25,7 @@ static bool serdes_faults;
 static unsigned serdes_reads, pin_writes, pin_high_writes, other_accesses;
 static u64 now_ticks = 1000000ull;
 static u64 cntfrq = 24000000ull;
+static u64 mmfr0;             /* ID_AA64MMFR0_EL1: ECV in bits 63:60 (0 on T8103) */
 static char trail[64][16]; /* barrier / access trail around the SERDES read */
 static unsigned trail_n;
 static int guard_at_serdes = -1;
@@ -82,6 +83,8 @@ u64 stub_mrs(const char *reg)
 {
     if (!strcmp(reg, "CNTFRQ_EL0"))
         return cntfrq;
+    if (!strcmp(reg, "ID_AA64MMFR0_EL1"))
+        return mmfr0;
     if (!strcmp(reg, "DAIF"))
         return 0x3c0;
     if (!strcmp(reg, "ISR_EL1"))
@@ -111,6 +114,7 @@ int hv_map_hook(u64 from, hv_hook_t *h, u64 size)
 }
 u32 hv_boot_tick_rate(void) { return 5000; }
 u32 hv_runtime_tick_rate(void) { return 5000; }
+u32 hv_secondary_tick_rate(bool has_ecv) { return has_ecv ? 1 : 100; } /* as hv_tick_policy.c */
 void hv_apple_audio_release_facts(struct hv_apple_audio_release_facts *o) { *o = launch; }
 u32 hv_online_cpu_count(void) { return cpus_online; }
 bool hv_apgpio_filter_deny_active(void) { filter_calls++; return filter_deny; }
@@ -158,6 +162,16 @@ static u32 release(u32 lease, u32 seq)
 int main(void)
 {
     u32 r, facts;
+
+    /* A SoC with ECV runs its secondaries at 1 Hz: with the tick CPU stuck, their polls would lower SDZ up
+     * to a second late.  The cadence fact covers every CPU, so such a machine gets no RELEASE. */
+    mmfr0 = 1ull << 60;
+    prepare();
+    CHECK(strstr(out, "cadence=0") != NULL);
+    r = release(100, 1);
+    CHECK(HV_SDZG_RESULT_CODE(r) != HV_SDZG_RESULT_OK && pin_high_writes == 0);
+    mmfr0 = 0;
+    amp_calls = filter_calls = 0;
 
     /* prepare: pin word, level, facts, CPU count, the page (finding 15) */
     prepare();
