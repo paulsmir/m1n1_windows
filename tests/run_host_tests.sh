@@ -139,6 +139,7 @@ dptx_phy_test
 tbx_dpxbar_plan_test
 tbx_coldplug_plan_test
 tbx_mirror_plan_test
+tbx_power_levers_contract_test
 iodev_console_backpressure_test
 ringbuffer_test
 rtkit_deferred_test
@@ -196,6 +197,11 @@ for name in "$@"; do
     if [ "$name" = hv_idle_contract_test ]; then
         echo "  PYTEST  $name"
         python3 tests/hv_idle_contract_test.py
+        continue
+    fi
+    if [ "$name" = tbx_power_levers_contract_test ]; then
+        echo "  PYTEST  $name"
+        python3 tests/tbx_power_levers_contract_test.py
         continue
     fi
     if [ "$name" = pmgr_ps_unused_contract_test ]; then

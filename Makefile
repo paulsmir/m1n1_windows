@@ -685,6 +685,13 @@ ifeq ($(TBX_DCPEXT),1)
 ifneq ($(TBX_ATCPHY),1)
 $(error TBX_DCPEXT=1 needs TBX_ATCPHY=1)
 endif
+# DISPEXT_CPU0/DISPEXT_FE have a consumer in this build (EXP2959 gated them).
+ifeq ($(HV_PMGR_PS_UNUSED),1)
+$(error TBX_DCPEXT=1 excludes HV_PMGR_PS_UNUSED=1)
+endif
+ifeq ($(HV_LEVER_PS_AUTO_ALL),1)
+$(error TBX_DCPEXT=1 excludes HV_LEVER_PS_AUTO_ALL=1)
+endif
 CFLAGS += -DTBX_DCPEXT=1
 OBJECTS += afk_wait_policy.o dcp/dptx_phy_atc.o dcp/dptx_phy_lpdptx.o tbx_dcpext.o dcp_ext.o display_ext.o \
 	tbx_dpxbar.o tbx_dpxbar_plan.o
