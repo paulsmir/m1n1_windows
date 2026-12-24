@@ -64,16 +64,16 @@ static bool scaled_geometry_valid(const struct hv_agx_scanout_broker *broker)
     uint32_t dest_w = HV_AGX_SCANOUT_DEST_LOW(broker->staging_dest_size);
     uint32_t dest_h = HV_AGX_SCANOUT_DEST_HIGH(broker->staging_dest_size);
 
-    if (width == 0 || width > HV_AGX_SCANOUT_J313_WIDTH || height == 0 ||
-        height > HV_AGX_SCANOUT_J313_HEIGHT ||
+    if (width == 0 || width > HV_AGX_SCANOUT_BOUND_WIDTH(broker) || height == 0 ||
+        height > HV_AGX_SCANOUT_BOUND_HEIGHT(broker) ||
         (uint64_t)stride < (uint64_t)width * 4 || (stride & 63) != 0 ||
         broker->staging_surface_size != (uint64_t)stride * height)
         return false;
     return dest_w != 0 && dest_h != 0 &&
-           dest_w <= HV_AGX_SCANOUT_J313_WIDTH &&
-           dest_x <= HV_AGX_SCANOUT_J313_WIDTH - dest_w &&
-           dest_h <= HV_AGX_SCANOUT_J313_HEIGHT &&
-           dest_y <= HV_AGX_SCANOUT_J313_HEIGHT - dest_h;
+           dest_w <= HV_AGX_SCANOUT_BOUND_WIDTH(broker) &&
+           dest_x <= HV_AGX_SCANOUT_BOUND_WIDTH(broker) - dest_w &&
+           dest_h <= HV_AGX_SCANOUT_BOUND_HEIGHT(broker) &&
+           dest_y <= HV_AGX_SCANOUT_BOUND_HEIGHT(broker) - dest_h;
 }
 
 static bool native_geometry_valid(const struct hv_agx_scanout_broker *broker)
@@ -136,8 +136,8 @@ layer_validate(const struct hv_agx_scanout_broker *broker,
     if (raw->format != HV_AGX_SCANOUT_FORMAT_BGRA8888 &&
         raw->format != HV_AGX_SCANOUT_FORMAT_RGBA8888)
         return HV_AGX_SCANOUT_RESULT_LAYER_FORMAT;
-    if (!raw->width || raw->width > HV_AGX_SCANOUT_J313_WIDTH || !raw->height ||
-        raw->height > HV_AGX_SCANOUT_J313_HEIGHT)
+    if (!raw->width || raw->width > HV_AGX_SCANOUT_BOUND_WIDTH(broker) || !raw->height ||
+        raw->height > HV_AGX_SCANOUT_BOUND_HEIGHT(broker))
         return HV_AGX_SCANOUT_RESULT_LAYER_GEOMETRY;
     if ((uint64_t)raw->stride < (uint64_t)raw->width * 4 || (raw->stride & 63))
         return HV_AGX_SCANOUT_RESULT_LAYER_STRIDE;
@@ -153,10 +153,10 @@ layer_validate(const struct hv_agx_scanout_broker *broker,
         return HV_AGX_SCANOUT_RESULT_LAYER_SOURCE_RECT;
     if (dst_w < HV_AGX_SCANOUT_V3_MIN_EXTENT ||
         dst_h < HV_AGX_SCANOUT_V3_MIN_EXTENT ||
-        dst_w > HV_AGX_SCANOUT_J313_WIDTH ||
-        dst_x > HV_AGX_SCANOUT_J313_WIDTH - dst_w ||
-        dst_h > HV_AGX_SCANOUT_J313_HEIGHT ||
-        dst_y > HV_AGX_SCANOUT_J313_HEIGHT - dst_h)
+        dst_w > HV_AGX_SCANOUT_BOUND_WIDTH(broker) ||
+        dst_x > HV_AGX_SCANOUT_BOUND_WIDTH(broker) - dst_w ||
+        dst_h > HV_AGX_SCANOUT_BOUND_HEIGHT(broker) ||
+        dst_y > HV_AGX_SCANOUT_BOUND_HEIGHT(broker) - dst_h)
         return HV_AGX_SCANOUT_RESULT_LAYER_DEST_RECT;
     if (!scale_ok(src_w, dst_w) || !scale_ok(src_h, dst_h))
         return HV_AGX_SCANOUT_RESULT_LAYER_SCALE;
@@ -208,7 +208,8 @@ commit_validate(const struct hv_agx_scanout_broker *broker,
 static void reset_destination(struct hv_agx_scanout_broker *broker)
 {
     broker->staging_dest_origin = 0;
-    broker->staging_dest_size = HV_AGX_SCANOUT_J313_DEST_SIZE;
+    broker->staging_dest_size = HV_AGX_SCANOUT_DEST_PACK(
+        HV_AGX_SCANOUT_BOUND_WIDTH(broker), HV_AGX_SCANOUT_BOUND_HEIGHT(broker));
 }
 
 static bool submit(struct hv_agx_scanout_broker *broker, uint32_t command)
@@ -313,8 +314,8 @@ static bool submit(struct hv_agx_scanout_broker *broker, uint32_t command)
     } else {
         broker->pending.DestX = 0;
         broker->pending.DestY = 0;
-        broker->pending.DestWidth = HV_AGX_SCANOUT_J313_WIDTH;
-        broker->pending.DestHeight = HV_AGX_SCANOUT_J313_HEIGHT;
+        broker->pending.DestWidth = HV_AGX_SCANOUT_BOUND_WIDTH(broker);
+        broker->pending.DestHeight = HV_AGX_SCANOUT_BOUND_HEIGHT(broker);
     }
     if (command == HV_AGX_SCANOUT_CMD_COMMIT_LAYERS) {
         /* The V1/V2 fields describe record 0 (bounds checks, receipts). */
@@ -359,6 +360,10 @@ void hv_agx_scanout_broker_init(struct hv_agx_scanout_broker *broker)
     broker->state_before_pending = HV_AGX_SCANOUT_UNREGISTERED;
     broker->result = HV_AGX_SCANOUT_RESULT_OK;
     broker->pool_size = HV_AGX_SCANOUT_J313_POOL_SIZE;
+#ifdef TBX_INSTANCE_PAGES
+    broker->bound_width = HV_AGX_SCANOUT_J313_WIDTH;
+    broker->bound_height = HV_AGX_SCANOUT_J313_HEIGHT;
+#endif
     reset_destination(broker);
 }
 
@@ -387,6 +392,21 @@ void hv_agx_scanout_broker_init_v2(struct hv_agx_scanout_broker *broker,
     if (latch_source_proven)
         broker->capabilities |= HV_AGX_SCANOUT_V2_LATCH_CAPABILITIES;
 }
+
+#ifdef TBX_INSTANCE_PAGES
+bool hv_agx_scanout_broker_set_bounds(struct hv_agx_scanout_broker *broker,
+                                      uint32_t width, uint32_t height)
+{
+    if (!broker || !scaled_source(broker) ||
+        broker->state != HV_AGX_SCANOUT_UNREGISTERED || !width || !height ||
+        width > UINT16_MAX || height > UINT16_MAX)
+        return false;
+    broker->bound_width = width;
+    broker->bound_height = height;
+    reset_destination(broker);
+    return true;
+}
+#endif
 
 bool hv_agx_scanout_broker_enable_two_layers(struct hv_agx_scanout_broker *broker)
 {

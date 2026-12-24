@@ -139,6 +139,7 @@ dptx_phy_test
 tbx_dpxbar_plan_test
 tbx_coldplug_plan_test
 tbx_mirror_plan_test
+tbx_instance_test
 tbx_power_levers_contract_test
 iodev_console_backpressure_test
 ringbuffer_test
@@ -716,6 +717,10 @@ for name in "$@"; do
         tbx_mirror_plan_test)
             definitions="-DTBX_MIRROR_HOST_TEST"
             sources="$sources src/tbx_mirror_plan.c"
+            ;;
+        tbx_instance_test)
+            definitions="-DTBX_INSTANCE_PAGES=1"
+            sources="$sources src/tbx_instance.c src/axd_extconn.c src/axd_coldplug.c src/hv_agx_scanout_broker.c src/hv_agx_scanout_service.c"
             ;;
         dptx_phy_test)
             definitions="-DDPTX_PHY_HOST_TEST -DTBX_DCPEXT=1 -Itests"

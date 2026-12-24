@@ -721,6 +721,20 @@ CFLAGS += -DTBX_MIRROR_NOSCALE=1
 endif
 endif
 
+# TBX-S1p-b: the cold-plugged external display as a broker instance page the
+# guest drives (src/tbx_instance.c).  Needs TBX_COLDPLUG; one owner per pipe,
+# so it excludes TBX_MIRROR.  Off by default: the default image is unchanged.
+ifeq ($(TBX_INSTANCE_PAGES),1)
+ifneq ($(TBX_COLDPLUG),1)
+$(error TBX_INSTANCE_PAGES=1 needs TBX_COLDPLUG=1)
+endif
+ifeq ($(TBX_MIRROR),1)
+$(error TBX_INSTANCE_PAGES=1 excludes TBX_MIRROR=1)
+endif
+CFLAGS += -DTBX_INSTANCE_PAGES=1
+OBJECTS += axd_extconn.o axd_coldplug.o tbx_instance.o tbx_instance_hw.o
+endif
+
 FP_OBJECTS := \
 	kboot_gpu.o \
 	math/expf.o \

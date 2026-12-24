@@ -92,13 +92,11 @@ bool hv_agx_scanout_fill_bgra_stripes(void *pixels, uint32_t width,
     return true;
 }
 
-static uint64_t chunk_size(uint64_t completed, uint64_t total)
+static uint64_t chunk_size(uint64_t completed, uint64_t total, uint64_t chunk)
 {
     uint64_t remaining = total - completed;
 
-    return remaining < HV_AGX_SCANOUT_SERVICE_CHUNK_SIZE
-               ? remaining
-               : HV_AGX_SCANOUT_SERVICE_CHUNK_SIZE;
+    return remaining < chunk ? remaining : chunk;
 }
 
 static void complete_register_error(struct hv_agx_scanout_service *service,
@@ -186,7 +184,8 @@ static void validate_pages(struct hv_agx_scanout_service *service)
         return;
     }
 
-    for (unsigned page = 0; page < HV_AGX_SCANOUT_SERVICE_PAGES_PER_STEP &&
+    for (unsigned page = 0; page < HV_AGX_SCANOUT_SERVICE_CHUNK(service) /
+                                   HV_AGX_SCANOUT_SERVICE_PAGE_SIZE &&
                             service->validated_bytes < service->request.PoolSize;
          page++) {
         uint64_t ipa = service->request.PoolIpa + service->validated_bytes;
@@ -252,7 +251,8 @@ static void map_chunk(struct hv_agx_scanout_service *service,
                       enum hv_agx_scanout_dart dart)
 {
     uint64_t completed = service->mapped_bytes[dart];
-    uint64_t size = chunk_size(completed, service->request.PoolSize);
+    uint64_t size = chunk_size(completed, service->request.PoolSize,
+                               HV_AGX_SCANOUT_SERVICE_CHUNK(service));
 
     if (!service->ops || !service->ops->map ||
         !service->ops->map(service->opaque, dart, service->pool_iova + completed,
@@ -280,9 +280,9 @@ static void rollback_chunk(struct hv_agx_scanout_service *service,
                              : HV_AGX_SCANOUT_SERVICE_COMPLETE_REGISTER_ERROR;
         return;
     }
-    size = remaining < HV_AGX_SCANOUT_SERVICE_CHUNK_SIZE
+    size = remaining < HV_AGX_SCANOUT_SERVICE_CHUNK(service)
                ? remaining
-               : HV_AGX_SCANOUT_SERVICE_CHUNK_SIZE;
+               : HV_AGX_SCANOUT_SERVICE_CHUNK(service);
     service->ops->unmap(service->opaque, dart,
                         service->pool_iova + remaining - size, size);
     service->unmapped_bytes[dart] += size;
@@ -449,9 +449,9 @@ static void unmap_release_chunk(struct hv_agx_scanout_service *service,
                              : HV_AGX_SCANOUT_SERVICE_COMPLETE_RELEASE;
         return;
     }
-    size = remaining < HV_AGX_SCANOUT_SERVICE_CHUNK_SIZE
+    size = remaining < HV_AGX_SCANOUT_SERVICE_CHUNK(service)
                ? remaining
-               : HV_AGX_SCANOUT_SERVICE_CHUNK_SIZE;
+               : HV_AGX_SCANOUT_SERVICE_CHUNK(service);
     service->ops->unmap(service->opaque, dart,
                         service->pool_iova + remaining - size, size);
     service->unmapped_bytes[dart] += size;

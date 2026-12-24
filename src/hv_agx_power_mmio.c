@@ -30,6 +30,10 @@
 #include "string.h"
 #include "utils.h"
 #include "xnuboot.h"
+#ifdef TBX_INSTANCE_PAGES
+#include "tbx_instance.h"
+#include "tbx_instance_hw.h"
+#endif
 #ifdef TBX_MIRROR
 #include "tbx_mirror.h"
 #endif
@@ -1151,6 +1155,50 @@ static bool handle_agx_power_broker(struct exc_info *ctx, u64 addr, u64 *value, 
     return handled;
 }
 
+#ifdef TBX_INSTANCE_PAGES
+/* TBX-S1p-b: the external display pages.  Same lock and class as the panel's
+ * scan-out registers; always handled, so a guest access never faults. */
+static bool handle_tbx_instance(struct exc_info *ctx, u64 addr, u64 *value, bool write, int width)
+{
+    struct broker_lock_ticket ticket;
+
+    (void)ctx;
+    broker_lock_enter(&ticket, BROKER_CLASS_SCANOUT);
+    tbx_instance_hw_mmio(addr - TBX_INSTANCE_BASE, value, write, width);
+    broker_lock_exit(&ticket);
+    return true;
+}
+
+/* Before the guest starts: trap the range, then advertise the count.  Any
+ * failure leaves both out, which is the build without the flag. */
+static void tbx_instance_pages_map(void)
+{
+    u32 count = tbx_instance_hw_init();
+
+    if (!count)
+        return;
+    if (hv_map_hook(TBX_INSTANCE_BASE, handle_tbx_instance, TBX_INSTANCE_SIZE) < 0) {
+        printf("TBX instance: page trap refused, not advertised\n");
+        return;
+    }
+    scanout_broker.capabilities |= (count << TBX_INSTANCE_CAP_SHIFT) & TBX_INSTANCE_CAP_MASK;
+}
+
+/* One interrupt line for every display: a second list register with the
+ * same INTID while one is pending or active is not allowed. */
+static bool scanout_line_in_lr(void)
+{
+    for (int lr = 0; lr < hv_vgic3_num_lrs(); lr++) {
+        u64 v = hv_vgic3_read_lr(lr);
+
+        if ((v & (ICH_LR_STATE_ACTIVE | ICH_LR_STATE_PENDING)) &&
+            ((v >> ICH_LR_VIRTUAL_SHIFT) & ICH_LR_VIRTUAL_MASK) == HV_AGX_SCANOUT_GUEST_VINTID)
+            return true;
+    }
+    return false;
+}
+#endif
+
 bool hv_agx_g2_resources_map(void)
 {
     int ret;
@@ -1220,6 +1268,9 @@ bool hv_agx_g2_resources_map(void)
         return false;
     }
 
+#ifdef TBX_INSTANCE_PAGES
+    tbx_instance_pages_map();
+#endif
     resources_mapped = true;
     printf("HV: AGX gpu-region mapped at 0x%lx..0x%lx\n",
            (u64)HV_AGX_G2_GPU_BASE,
@@ -1270,10 +1321,20 @@ void hv_agx_scanout_service_run_once(void)
         /* TBX-S1m: read-only on the service and broker; bounded per tick */
         tbx_mirror_step(&scanout_service, &scanout_broker);
 #endif
+#ifdef TBX_INSTANCE_PAGES
+        tbx_instance_hw_step(&scanout_service, &scanout_broker);
+        if (hv_vgic3_irq_enabled(HV_AGX_SCANOUT_GUEST_VINTID) &&
+            hv_vgic3_get_free_lr() >= 0 && !scanout_line_in_lr()) {
+            bool panel_edge = hv_agx_scanout_broker_take_irq_edge(&scanout_broker);
+
+            inject_scanout = tbx_instance_hw_take_irq_edge() || panel_edge;
+        }
+#else
         if (hv_vgic3_irq_enabled(HV_AGX_SCANOUT_GUEST_VINTID) &&
             hv_vgic3_get_free_lr() >= 0)
             inject_scanout =
                 hv_agx_scanout_broker_take_irq_edge(&scanout_broker);
+#endif
         broker_lock_exit(&ticket);
     }
     if (inject_scanout)

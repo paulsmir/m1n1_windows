@@ -189,7 +189,19 @@ struct hv_agx_scanout_service {
     uint64_t emergency_submit_us;
     uint32_t emergency_swap_id;
     struct hv_agx_scanout_emergency_surface emergency_surface;
+#ifdef TBX_INSTANCE_PAGES
+    /* TBX-S1p-b: bytes validated, mapped or unmapped per step, a multiple of
+     * the page size; 0 = HV_AGX_SCANOUT_SERVICE_CHUNK_SIZE (the panel). */
+    uint64_t chunk_bytes;
+#endif
 };
+
+#ifdef TBX_INSTANCE_PAGES
+#define HV_AGX_SCANOUT_SERVICE_CHUNK(service) \
+    ((service)->chunk_bytes ? (service)->chunk_bytes : HV_AGX_SCANOUT_SERVICE_CHUNK_SIZE)
+#else
+#define HV_AGX_SCANOUT_SERVICE_CHUNK(service) HV_AGX_SCANOUT_SERVICE_CHUNK_SIZE
+#endif
 
 void hv_agx_scanout_service_init(struct hv_agx_scanout_service *service,
                                  const struct hv_agx_scanout_platform_ops *ops,

@@ -326,7 +326,21 @@ struct hv_agx_scanout_broker {
     /* A1: HV_AGX_SCANOUT_EMERGENCY_*; written by the doorbell (IDLE ->
      * REQUESTED) and by the scanout service (REQUESTED -> terminal). */
     uint32_t emergency_status;
+#ifdef TBX_INSTANCE_PAGES
+    /* TBX-S1p-b: the size of the display this broker scans out; the panel's
+     * after init, an external instance's active mode after set_bounds. */
+    uint32_t bound_width;
+    uint32_t bound_height;
+#endif
 };
+
+#ifdef TBX_INSTANCE_PAGES
+#define HV_AGX_SCANOUT_BOUND_WIDTH(broker) ((broker)->bound_width)
+#define HV_AGX_SCANOUT_BOUND_HEIGHT(broker) ((broker)->bound_height)
+#else
+#define HV_AGX_SCANOUT_BOUND_WIDTH(broker) HV_AGX_SCANOUT_J313_WIDTH
+#define HV_AGX_SCANOUT_BOUND_HEIGHT(broker) HV_AGX_SCANOUT_J313_HEIGHT
+#endif
 
 void hv_agx_scanout_broker_init(struct hv_agx_scanout_broker *broker);
 /* Sets the pool size a guest must register (segment 2 of the local reserve):
@@ -336,6 +350,13 @@ bool hv_agx_scanout_broker_set_pool_size(struct hv_agx_scanout_broker *broker,
                                          uint64_t bytes);
 void hv_agx_scanout_broker_init_v2(struct hv_agx_scanout_broker *broker,
                                    bool latch_source_proven);
+#ifdef TBX_INSTANCE_PAGES
+/* TBX-S1p-b: surface and destination bounds of an external instance.  Only
+ * with CAP_SCALED_SOURCE (the native geometry is the J313 panel's) and
+ * before any pool is registered; resets the staged destination. */
+bool hv_agx_scanout_broker_set_bounds(struct hv_agx_scanout_broker *broker,
+                                      uint32_t width, uint32_t height);
+#endif
 /* V3: advertises CAP_TWO_LAYERS.  Only on a V2 broker with the latch
  * capabilities and before any pool is registered; false otherwise. */
 bool hv_agx_scanout_broker_enable_two_layers(struct hv_agx_scanout_broker *broker);
