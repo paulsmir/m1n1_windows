@@ -756,6 +756,20 @@ int dcp_iomfb_owner_present(dcp_dev_t *dcp, u64 surface_iova, u32 width,
     return dcp_iomfb_owner_submit_built(dcp, start_input);
 }
 
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+int dcp_iomfb_owner_blank(dcp_dev_t *dcp)
+{
+    u8 start_input[DCP_IOMFB_V13_5_SWAP_START_SIZE];
+
+    if (!dcp_iomfb_owner_active(dcp) || dcp->iomfb_expected_swap_id ||
+        !dcp_iomfb_present_build_start_v13_5(start_input,
+                                              sizeof(start_input)) ||
+        !dcp_iomfb_present_build_blank_v13_5(&dcp->iomfb_present_request))
+        return -1;
+    return dcp_iomfb_owner_submit_built(dcp, start_input);
+}
+#endif
+
 int dcp_iomfb_owner_present_layers(
     dcp_dev_t *dcp,
     const struct dcp_iomfb_present_layer layers[DCP_IOMFB_J313_LAYERS])

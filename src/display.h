@@ -85,6 +85,11 @@ bool display_scanout_present_layers_begin(
     const struct dcp_iomfb_present_layer layers[DCP_IOMFB_J313_LAYERS],
     u32 remove_mask, u64 *cookie);
 bool display_scanout_quiesce_slot1_begin(u64 *cookie);
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+/* Display power (IOMFB owner only): the DCP clear swap of DISPLAY_POWER(BLANK);
+ * completion via display_scanout_present_poll and display_scanout_latch_poll. */
+bool display_scanout_blank_begin(u64 *cookie);
+#endif
 /* A1 (broker CAP_EMERGENCY_SURFACE): the guest-release surface in slot 0
  * (slot 1 removed in the same swap when remove_slot1), after abandoning any
  * swap the owner still expects; completion via display_scanout_quiesce_poll.

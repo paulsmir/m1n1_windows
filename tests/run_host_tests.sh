@@ -100,6 +100,7 @@ hv_agx_scanout_service_test
 hv_agx_scanout_legacy_replay_test
 hv_agx_scanout_v3_test
 scanout_emergency_test
+hv_agx_scanout_display_power_test
 hv_sgi_pending_test
 hv_sgi_diag_test
 hv_vgic_diag_test
@@ -573,6 +574,10 @@ for name in "$@"; do
             ;;
         hv_agx_scanout_v3_test)
             definitions="-DDCP_IOMFB_PRESENT_HOST_TEST"
+            sources="$sources src/hv_agx_scanout_broker.c src/hv_agx_scanout_service.c src/dcp_iomfb_present.c"
+            ;;
+        hv_agx_scanout_display_power_test)
+            definitions="-DDCP_IOMFB_PRESENT_HOST_TEST -DAGX_SCANOUT_DISPLAY_POWER"
             sources="$sources src/hv_agx_scanout_broker.c src/hv_agx_scanout_service.c src/dcp_iomfb_present.c"
             ;;
         scanout_emergency_test)

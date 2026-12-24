@@ -109,6 +109,63 @@ static bool emergency_advertised(const struct hv_agx_scanout_broker *broker)
     return (broker->capabilities & HV_AGX_SCANOUT_CAP_EMERGENCY_SURFACE) != 0;
 }
 
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+static bool display_power_advertised(const struct hv_agx_scanout_broker *broker)
+{
+    return (broker->capabilities & HV_AGX_SCANOUT_CAP_DISPLAY_POWER) != 0;
+}
+
+static void display_power_stored(struct hv_agx_scanout_broker *broker,
+                                 uint64_t sequence)
+{
+    broker->display_power_beats++;
+    broker->highest_sequence = sequence;
+    broker->receipt_sequence = sequence;
+    broker->result = HV_AGX_SCANOUT_RESULT_OK;
+    broker->accepted_requests++;
+}
+
+/* True: handled here (receipt written).  False: queue the blank swap. */
+static bool display_power_command(struct hv_agx_scanout_broker *broker,
+                                  uint64_t sequence)
+{
+    uint32_t argument = broker->display_power_staging;
+
+    if (argument > HV_AGX_SCANOUT_DISPLAY_RENEW) {
+        reject_terminal(broker, HV_AGX_SCANOUT_RESULT_INVALID_COMMAND, sequence);
+        return true;
+    }
+    if (broker->state == HV_AGX_SCANOUT_UNREGISTERED ||
+        broker->state == HV_AGX_SCANOUT_FAILED) {
+        reject_terminal(broker, HV_AGX_SCANOUT_RESULT_INVALID_POOL, sequence);
+        return true;
+    }
+    if (argument == HV_AGX_SCANOUT_DISPLAY_RENEW) {
+        if (broker->display_power == HV_AGX_SCANOUT_DISPLAY_BLANK)
+            display_power_stored(broker, sequence);
+        else
+            reject_terminal(broker, HV_AGX_SCANOUT_RESULT_DISPLAY_LEASE_LOST,
+                            sequence);
+        return true;
+    }
+    if (argument == HV_AGX_SCANOUT_DISPLAY_ON || broker->panel_dark) {
+        broker->display_power = argument;
+        display_power_stored(broker, sequence);
+        return true;
+    }
+    /* Never darken a panel the service could not light again. */
+    if (broker->state != HV_AGX_SCANOUT_ACTIVE || !broker->lit_valid) {
+        reject_terminal(broker, HV_AGX_SCANOUT_RESULT_INVALID_SURFACE, sequence);
+        return true;
+    }
+    if (broker->latched_sequence != broker->applied_sequence) {
+        reject(broker, HV_AGX_SCANOUT_RESULT_BUSY);
+        return true;
+    }
+    return false;
+}
+#endif
+
 static bool scale_ok(uint32_t source, uint32_t destination)
 {
     return (uint64_t)destination <= (uint64_t)HV_AGX_SCANOUT_V3_MAX_SCALE * source &&
@@ -240,6 +297,32 @@ static bool submit(struct hv_agx_scanout_broker *broker, uint32_t command)
         broker->accepted_requests++;
         return true;
     }
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+    if (command == HV_AGX_SCANOUT_CMD_DISPLAY_POWER &&
+        display_power_advertised(broker)) {
+        if (display_power_command(broker, sequence))
+            return true;
+        memset(&broker->pending, 0, sizeof(broker->pending));
+        broker->pending.Command = command;
+        broker->pending.Sequence = sequence;
+        broker->pending.RemoveSlot1 = broker->slot1_latched;
+        broker->state_before_pending = broker->state;
+        broker->state = HV_AGX_SCANOUT_PENDING;
+        broker->highest_sequence = sequence;
+        broker->pending_taken = false;
+        broker->result = HV_AGX_SCANOUT_RESULT_OK;
+        broker->accepted_requests++;
+        broker->display_power_beats++;
+        return true;
+    }
+    if ((command == HV_AGX_SCANOUT_CMD_PRESENT ||
+         (command == HV_AGX_SCANOUT_CMD_COMMIT_LAYERS &&
+          two_layers_advertised(broker))) &&
+        broker->display_power == HV_AGX_SCANOUT_DISPLAY_BLANK) {
+        reject_terminal(broker, HV_AGX_SCANOUT_RESULT_DISPLAY_BLANK, sequence);
+        return true;
+    }
+#endif
     if (command == HV_AGX_SCANOUT_CMD_REGISTER_POOL) {
         if (broker->state != HV_AGX_SCANOUT_UNREGISTERED ||
             !aligned(broker->staging_pool_ipa) ||
@@ -407,6 +490,46 @@ bool hv_agx_scanout_broker_enable_emergency(struct hv_agx_scanout_broker *broker
     broker->capabilities |= HV_AGX_SCANOUT_CAP_EMERGENCY_SURFACE;
     return true;
 }
+
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+bool hv_agx_scanout_broker_enable_display_power(struct hv_agx_scanout_broker *broker)
+{
+    if (!broker || broker->abi_version != HV_AGX_SCANOUT_ABI_VERSION_V2 ||
+        (broker->capabilities & HV_AGX_SCANOUT_V2_LATCH_CAPABILITIES) !=
+            HV_AGX_SCANOUT_V2_LATCH_CAPABILITIES ||
+        broker->state != HV_AGX_SCANOUT_UNREGISTERED)
+        return false;
+    broker->capabilities |= HV_AGX_SCANOUT_CAP_DISPLAY_POWER;
+    return true;
+}
+
+void hv_agx_scanout_broker_relit(struct hv_agx_scanout_broker *broker)
+{
+    broker->display_power = HV_AGX_SCANOUT_DISPLAY_ON;
+    broker->panel_dark = false;
+    broker->active_offset = broker->lit_request.SurfaceOffset;
+}
+
+/* Only decoded while CAP_DISPLAY_POWER is advertised. */
+static bool display_power_mmio(struct hv_agx_scanout_broker *broker,
+                               uint64_t offset, uint64_t *value, bool write,
+                               unsigned width)
+{
+    if (!display_power_advertised(broker) || width != 2)
+        return false;
+    if (offset == HV_AGX_SCANOUT_REG_DISPLAY_POWER) {
+        if (write)
+            broker->display_power_staging = (uint32_t)*value;
+        else
+            *value = broker->display_power;
+        return true;
+    }
+    if (offset != HV_AGX_SCANOUT_REG_PANEL_DARK || write)
+        return false;
+    *value = broker->panel_dark ? 1u : 0u;
+    return true;
+}
+#endif
 
 /* A1 doorbell.  Taken in every broker state and without a sequence check, so
  * a guest whose client state is half-updated (a bugcheck) can still ring it.
@@ -650,6 +773,10 @@ bool hv_agx_scanout_broker_mmio(struct hv_agx_scanout_broker *broker, uint64_t o
 {
     if (!broker || !value)
         return false;
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+    if (offset >= HV_AGX_SCANOUT_DISPLAY_POWER_MMIO_OFFSET)
+        return display_power_mmio(broker, offset, value, write, width);
+#endif
     if (offset >= HV_AGX_SCANOUT_MMIO_SIZE)
         return v3_mmio(broker, offset, value, write, width);
     if (width == 2) {
@@ -780,6 +907,9 @@ bool hv_agx_scanout_broker_complete_present(struct hv_agx_scanout_broker *broker
                                             uint32_t swap_id)
 {
     if (!completion_matches(broker, sequence, HV_AGX_SCANOUT_CMD_PRESENT) &&
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+        !completion_matches(broker, sequence, HV_AGX_SCANOUT_CMD_DISPLAY_POWER) &&
+#endif
         !completion_matches(broker, sequence, HV_AGX_SCANOUT_CMD_COMMIT_LAYERS))
         return false;
     /* Slot-1 transition (c): a two-layer commit that reached the service
@@ -806,6 +936,19 @@ bool hv_agx_scanout_broker_complete_present(struct hv_agx_scanout_broker *broker
             else if (broker->pending.RemoveSlot1)
                 broker->slot1_removal_sequence = sequence;
         }
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+        if (broker->pending.Command == HV_AGX_SCANOUT_CMD_DISPLAY_POWER) {
+            broker->display_power = HV_AGX_SCANOUT_DISPLAY_BLANK;
+            broker->panel_dark = true;
+            if (broker->slot1_latched)
+                broker->slot1_removal_sequence = sequence;
+        } else {
+            broker->lit_request = broker->pending;
+            broker->lit_valid = true;
+            broker->latch_rollback_dark = broker->panel_dark;
+            broker->panel_dark = false;
+        }
+#endif
     } else {
         if (result == HV_AGX_SCANOUT_RESULT_OK)
             result = HV_AGX_SCANOUT_RESULT_PRESENT_FAILED;
@@ -855,6 +998,19 @@ bool hv_agx_scanout_broker_fail_latch(struct hv_agx_scanout_broker *broker,
     broker->active_offset_1 = broker->latch_rollback_active_offset_1;
     if (broker->slot1_removal_sequence == sequence)
         broker->slot1_removal_sequence = 0;
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+    /* A blank swap that never latched: whatever the panel shows, the state is
+     * ON, so the guest may present at once.  panel_dark (kept as it was for a
+     * lost present, set for a lost blank) keeps the service's ON_LIGHT_MS
+     * clock running until a picture is applied. */
+    if (broker->display_power == HV_AGX_SCANOUT_DISPLAY_BLANK) {
+        broker->display_power = HV_AGX_SCANOUT_DISPLAY_ON;
+        broker->panel_dark = true;
+        broker->display_power_beats++;
+    } else {
+        broker->panel_dark = broker->latch_rollback_dark;
+    }
+#endif
     if (broker->state == HV_AGX_SCANOUT_QUIESCING) {
         broker->state_before_pending = broker->latch_rollback_state;
     } else {
@@ -899,6 +1055,12 @@ bool hv_agx_scanout_broker_complete_release(struct hv_agx_scanout_broker *broker
         broker->slot1_removal_sequence = 0;
         broker->active_offset_1 = 0;
         broker->negotiated = 0;
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+        /* The quiesce swap showed the release surface lit. */
+        broker->display_power = HV_AGX_SCANOUT_DISPLAY_ON;
+        broker->panel_dark = false;
+        broker->lit_valid = false;
+#endif
     } else {
         broker->state = broker->state_before_pending;
         broker->irq_status |= HV_AGX_SCANOUT_IRQ_ERROR;

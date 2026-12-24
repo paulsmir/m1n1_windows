@@ -359,6 +359,15 @@ endif
 CFG += AGX_SCANOUT_TWO_LAYERS
 endif
 
+# Display power (panel dark and back) through the scanout broker.  Off by default: without
+# it no object file changes.
+ifeq ($(AGX_SCANOUT_DISPLAY_POWER),1)
+ifneq ($(IOMFB_FULL_OWNER),1)
+$(error AGX_SCANOUT_DISPLAY_POWER requires IOMFB_FULL_OWNER=1)
+endif
+CFG += AGX_SCANOUT_DISPLAY_POWER
+endif
+
 ifeq ($(AGX_LOCAL_RESERVE_V2),1)
 ifneq ($(IOMFB_FULL_OWNER),1)
 $(error AGX_LOCAL_RESERVE_V2 requires IOMFB_FULL_OWNER=1)

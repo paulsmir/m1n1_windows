@@ -165,6 +165,9 @@ take_request(struct hv_agx_scanout_service *service,
         break;
     case HV_AGX_SCANOUT_CMD_PRESENT:
     case HV_AGX_SCANOUT_CMD_COMMIT_LAYERS:
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+    case HV_AGX_SCANOUT_CMD_DISPLAY_POWER:
+#endif
         service->state = HV_AGX_SCANOUT_SERVICE_PRESENT_BEGIN;
         break;
     case HV_AGX_SCANOUT_CMD_RELEASE:
@@ -387,6 +390,9 @@ poll_present_latch(struct hv_agx_scanout_service *service,
         bool latched = hv_agx_scanout_broker_mark_latched(
             broker, service->request.Sequence);
         if (latched && service->ops->now_ms &&
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+            service->request.Command != HV_AGX_SCANOUT_CMD_DISPLAY_POWER &&
+#endif
             (service->ops->diagnostic_late_snapshot ||
              service->ops->diagnostic_window_snapshot)) {
             uint64_t now = service->ops->now_ms(service->opaque);
@@ -436,6 +442,131 @@ static bool layers_begin(struct hv_agx_scanout_service *service)
     return service->ops->present_layers_begin(service->opaque, service->pool_iova,
                                               request, &service->async_cookie);
 }
+
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+/* ---- display-power fail-safe ----
+ * Runs from the hypervisor tick, so also when the guest is hung.  A dark panel
+ * needs a DISPLAY_POWER command every HV_AGX_SCANOUT_BLANK_LEASE_MS, and after
+ * ON an applied present within HV_AGX_SCANOUT_ON_LIGHT_MS; otherwise the last
+ * lit picture is shown again.  Without a clock the panel is never darkened
+ * (see PRESENT_BEGIN). */
+static bool relight_due(struct hv_agx_scanout_service *service,
+                        const struct hv_agx_scanout_broker *broker)
+{
+    uint64_t now;
+
+    if (!broker->panel_dark || broker->state != HV_AGX_SCANOUT_ACTIVE ||
+        !broker->lit_valid || !service->ops || !service->ops->now_ms) {
+        if (!broker->panel_dark)
+            service->dark_clock_armed = false;
+        return false;
+    }
+    now = service->ops->now_ms(service->opaque);
+    if (!service->dark_clock_armed ||
+        service->dark_beats_seen != broker->display_power_beats ||
+        now < service->dark_clock_ms) {
+        service->dark_clock_armed = true;
+        service->dark_beats_seen = broker->display_power_beats;
+        service->dark_clock_ms = now;
+        return false;
+    }
+    return now - service->dark_clock_ms >=
+           (broker->display_power == HV_AGX_SCANOUT_DISPLAY_BLANK
+                ? HV_AGX_SCANOUT_BLANK_LEASE_MS
+                : HV_AGX_SCANOUT_ON_LIGHT_MS);
+}
+
+static void relight_finish(struct hv_agx_scanout_service *service, bool ok)
+{
+    uint64_t now = service->ops->now_ms(service->opaque);
+
+    if (service->ops->display_relight_report)
+        service->ops->display_relight_report(
+            service->opaque, ok, service->applied_swap_id,
+            now - service->dark_clock_ms);
+    if (ok) {
+        service->relights++;
+        service->dark_clock_armed = false;
+    } else {
+        service->relight_failures++;
+        service->dark_clock_ms = now; /* the next try is one period later */
+    }
+    service->latch_deadline_armed = false;
+    service->state = HV_AGX_SCANOUT_SERVICE_IDLE;
+}
+
+/* Slot 0 only: a RELEASE the guest queues meanwhile was admitted with slot 1
+ * empty and must stay right. */
+static void relight_begin(struct hv_agx_scanout_service *service,
+                          const struct hv_agx_scanout_broker *broker)
+{
+    struct hv_agx_scanout_request *request = &service->request;
+    bool started;
+
+    *request = broker->lit_request;
+    service->applied_swap_id = 0;
+    if (request->Command == HV_AGX_SCANOUT_CMD_COMMIT_LAYERS) {
+        request->LayerCount = 1;
+        request->RemoveSlot1 = true;
+        started = layers_begin(service);
+    } else {
+        started = service->owns_pool && service->ops->present_begin &&
+                  service->ops->present_poll &&
+                  request->SurfaceSize <= request->PoolSize &&
+                  request->SurfaceOffset <=
+                      request->PoolSize - request->SurfaceSize &&
+                  service->ops->present_begin(
+                      service->opaque,
+                      service->pool_iova + request->SurfaceOffset, request,
+                      &service->async_cookie);
+    }
+    if (!started) {
+        relight_finish(service, false);
+        return;
+    }
+    arm_latch_deadline(service);
+    service->state = HV_AGX_SCANOUT_SERVICE_RELIGHT_POLL;
+}
+
+static enum hv_agx_scanout_service_step_result
+relight_step(struct hv_agx_scanout_service *service,
+             struct hv_agx_scanout_broker *broker)
+{
+    enum hv_agx_scanout_latch_result latch;
+
+    if (service->state == HV_AGX_SCANOUT_SERVICE_RELIGHT_POLL) {
+        uint32_t swap_id = 0;
+        enum hv_agx_scanout_async_result result = service->ops->present_poll(
+            service->opaque, service->async_cookie, &swap_id);
+
+        if (result == HV_AGX_SCANOUT_ASYNC_PENDING)
+            return HV_AGX_SCANOUT_SERVICE_WAITING;
+        if (result != HV_AGX_SCANOUT_ASYNC_APPLIED || !swap_id) {
+            relight_finish(service, false);
+            return HV_AGX_SCANOUT_SERVICE_PROGRESSED;
+        }
+        service->applied_swap_id = swap_id;
+        service->state = HV_AGX_SCANOUT_SERVICE_RELIGHT_LATCH_POLL;
+        return HV_AGX_SCANOUT_SERVICE_PROGRESSED;
+    }
+    latch = service->ops->present_latch_poll
+                ? service->ops->present_latch_poll(service->opaque,
+                                                   service->applied_swap_id)
+                : HV_AGX_SCANOUT_LATCH_FAILED;
+    if (latch == HV_AGX_SCANOUT_LATCH_PENDING && !latch_deadline_expired(service))
+        return HV_AGX_SCANOUT_SERVICE_WAITING;
+    if (latch == HV_AGX_SCANOUT_LATCHED) {
+        hv_agx_scanout_broker_relit(broker);
+        relight_finish(service, true);
+        return HV_AGX_SCANOUT_SERVICE_PROGRESSED;
+    }
+    if (service->ops->present_latch_abandon)
+        service->ops->present_latch_abandon(service->opaque,
+                                            service->applied_swap_id);
+    relight_finish(service, false);
+    return HV_AGX_SCANOUT_SERVICE_PROGRESSED;
+}
+#endif
 
 static void unmap_release_chunk(struct hv_agx_scanout_service *service,
                                 enum hv_agx_scanout_dart dart)
@@ -669,7 +800,18 @@ hv_agx_scanout_service_step(struct hv_agx_scanout_service *service,
                 }
             }
         }
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+        if (relight_due(service, broker)) {
+            relight_begin(service, broker);
+            return HV_AGX_SCANOUT_SERVICE_PROGRESSED;
+        }
+#endif
         return take_request(service, broker);
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+    case HV_AGX_SCANOUT_SERVICE_RELIGHT_POLL:
+    case HV_AGX_SCANOUT_SERVICE_RELIGHT_LATCH_POLL:
+        return relight_step(service, broker);
+#endif
     case HV_AGX_SCANOUT_SERVICE_VALIDATE:
         validate_pages(service);
         break;
@@ -701,6 +843,21 @@ hv_agx_scanout_service_step(struct hv_agx_scanout_service *service,
             complete_register_error(service, broker);
         break;
     case HV_AGX_SCANOUT_SERVICE_PRESENT_BEGIN:
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+        if (service->request.Command == HV_AGX_SCANOUT_CMD_DISPLAY_POWER) {
+            /* No clock, no fail-safe: then the panel is not darkened. */
+            if (!service->owns_pool || !service->ops || !service->ops->now_ms ||
+                !service->ops->display_blank_begin || !service->ops->present_poll ||
+                !service->ops->display_blank_begin(service->opaque,
+                                                   &service->async_cookie)) {
+                fail_present(service, broker);
+                break;
+            }
+            arm_latch_deadline(service);
+            service->state = HV_AGX_SCANOUT_SERVICE_PRESENT_POLL;
+            break;
+        }
+#endif
         if (service->request.Command == HV_AGX_SCANOUT_CMD_COMMIT_LAYERS) {
             if (!layers_begin(service)) {
                 fail_present(service, broker);

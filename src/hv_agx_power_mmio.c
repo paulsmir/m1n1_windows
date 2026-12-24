@@ -887,6 +887,22 @@ static uint64_t scanout_now_us(void *opaque)
     return ticks_to_usecs(get_ticks());
 }
 
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+static bool scanout_display_blank_begin(void *opaque, uint64_t *cookie)
+{
+    (void)opaque;
+    return display_scanout_blank_begin(cookie);
+}
+
+static void scanout_display_relight_report(void *opaque, bool ok, uint32_t swap_id,
+                                           uint64_t dark_ms)
+{
+    (void)opaque;
+    printf("scanout: display-power fail-safe %s swap=%u after %lu ms without the guest\n",
+           ok ? "lit the panel" : "FAILED, retrying", swap_id, (unsigned long)dark_ms);
+}
+#endif
+
 static const struct hv_agx_scanout_platform_ops scanout_ops = {
     .translate = scanout_translate,
     .is_ram = scanout_is_ram,
@@ -918,6 +934,10 @@ static const struct hv_agx_scanout_platform_ops scanout_ops = {
     .emergency_begin = scanout_emergency_begin,
     .emergency_report = scanout_emergency_report,
     .now_us = scanout_now_us,
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+    .display_blank_begin = scanout_display_blank_begin,
+    .display_relight_report = scanout_display_relight_report,
+#endif
 };
 
 /* A1 diagnostic, print-only: digest of the registered guest surface (the GOP
@@ -1091,7 +1111,11 @@ static bool handle_agx_power_broker_locked(struct exc_info *ctx, u64 addr, u64 *
     /* The V3 window is decoded only while CAP_TWO_LAYERS is advertised; the
      * broker refuses 0xa8.. otherwise, as the power broker did before. */
     if (offset >= HV_AGX_SCANOUT_MMIO_OFFSET &&
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+        offset < HV_AGX_SCANOUT_MMIO_OFFSET + HV_AGX_SCANOUT_DISPLAY_POWER_MMIO_SIZE) {
+#else
         offset < HV_AGX_SCANOUT_MMIO_OFFSET + HV_AGX_SCANOUT_V3_MMIO_SIZE) {
+#endif
         broker_lock_enter(&ticket, BROKER_CLASS_SCANOUT);
         handled = hv_agx_scanout_broker_mmio(
             &scanout_broker, offset - HV_AGX_SCANOUT_MMIO_OFFSET, value, write,
@@ -1181,6 +1205,11 @@ bool hv_agx_g2_resources_map(void)
 #ifdef AGX_SCANOUT_TWO_LAYERS
         if (hv_agx_scanout_broker_enable_two_layers(&scanout_broker))
             printf("HV: AGX scanout CAP_TWO_LAYERS (ABI V3) advertised\n");
+#endif
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+        if (hv_agx_scanout_broker_enable_display_power(&scanout_broker))
+            printf("HV: AGX scanout CAP_DISPLAY_POWER advertised (lease %lu ms)\n",
+                   (unsigned long)HV_AGX_SCANOUT_BLANK_LEASE_MS);
 #endif
         (void)hv_agx_scanout_broker_enable_emergency(&scanout_broker);
     } else {
