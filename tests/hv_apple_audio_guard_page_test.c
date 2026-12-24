@@ -10,7 +10,7 @@
 
 static void test_release_refused(void)
 {
-    struct hv_sdzg_facts facts = hv_sdzg_launch_facts(true, 0, 0, true, 5000, 5000, 8);
+    struct hv_sdzg_facts facts = hv_sdzg_launch_facts(true, 0, 0, true, 5000, 5000, 100, 8);
     struct hv_sdzg_rt rt;
     struct fake f;
 
@@ -30,7 +30,7 @@ static void test_release_refused(void)
 
 static void test_receipts_without_grant(void)
 {
-    struct hv_sdzg_facts facts = hv_sdzg_launch_facts(true, 0, 0, true, 5000, 5000, 8);
+    struct hv_sdzg_facts facts = hv_sdzg_launch_facts(true, 0, 0, true, 5000, 5000, 100, 8);
     struct hv_sdzg_rt rt;
     struct fake f;
 
@@ -69,7 +69,7 @@ static void test_fuzz_never_high(void)
     unsigned run, step;
 
     for (run = 0; run < 16; run++) {
-        struct hv_sdzg_facts facts = run & 1 ? rt_facts_ok : hv_sdzg_launch_facts(true, 0, 0, true, 5000, 5000, 8);
+        struct hv_sdzg_facts facts = run & 1 ? rt_facts_ok : hv_sdzg_launch_facts(true, 0, 0, true, 5000, 5000, 100, 8);
         struct hv_sdzg_rt rt;
         struct fake f;
         bool held = false;

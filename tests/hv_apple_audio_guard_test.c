@@ -612,14 +612,17 @@ static void test_launch_facts(void)
 {
     struct hv_sdzg_facts f;
 
-    f = hv_sdzg_launch_facts(true, 0, 0, true, 5000, 5000, 8);
+    f = hv_sdzg_launch_facts(true, 0, 0, true, 5000, 5000, 100, 8);
     CHECK(f.release_built && f.platform_ok && f.guard_armed && f.cadence_ok);
-    CHECK(!hv_sdzg_launch_facts(false, 0, 0, true, 5000, 5000, 8).platform_ok);
-    CHECK(!hv_sdzg_launch_facts(true, 0x4, 0, true, 5000, 5000, 8).platform_ok);
-    CHECK(!hv_sdzg_launch_facts(true, 0, 9, true, 5000, 5000, 8).platform_ok);
-    CHECK(!hv_sdzg_launch_facts(true, 0, 0, false, 5000, 5000, 8).guard_armed);
-    CHECK(!hv_sdzg_launch_facts(true, 0, 0, true, 20, 5000, 8).cadence_ok);
-    CHECK(!hv_sdzg_launch_facts(true, 0, 0, true, 5000, 0, 8).cadence_ok);
+    CHECK(!hv_sdzg_launch_facts(false, 0, 0, true, 5000, 5000, 100, 8).platform_ok);
+    CHECK(!hv_sdzg_launch_facts(true, 0x4, 0, true, 5000, 5000, 100, 8).platform_ok);
+    CHECK(!hv_sdzg_launch_facts(true, 0, 9, true, 5000, 5000, 100, 8).platform_ok);
+    CHECK(!hv_sdzg_launch_facts(true, 0, 0, false, 5000, 5000, 100, 8).guard_armed);
+    CHECK(!hv_sdzg_launch_facts(true, 0, 0, true, 20, 5000, 100, 8).cadence_ok);
+    CHECK(!hv_sdzg_launch_facts(true, 0, 0, true, 5000, 0, 100, 8).cadence_ok);
+    CHECK(!hv_sdzg_launch_facts(true, 0, 0, true, 5000, 5000, 1, 8).cadence_ok); /* ECV secondaries */
+    CHECK(hv_sdzg_launch_facts(true, 0, 0, true, 5000, 5000, 25, 8).cadence_ok); /* 10 + 40 ms = the bound */
+    CHECK(!hv_sdzg_launch_facts(true, 0, 0, true, 5000, 5000, 24, 8).cadence_ok);
     CHECK(hv_sdzg_pin_word(0x23c100000ull) == 0x23c1002d4ull);
 }
 
@@ -1998,7 +2001,7 @@ static void test_round3_survivors(void)
     CHECK(rt_wr(&rt, 0, HV_SDZG_REG_CTRL, HV_SDZG_CTRL_RELEASE));
     CHECK(rt.g.reason == HV_SDZG_REASON_LOW_TIME);
     /* the CPU count is capped at HV_SDZG_MAX_CPUS */
-    CHECK(hv_sdzg_launch_facts(true, 0, 0, true, 5000, 5000, 24).cpu_count == HV_SDZG_MAX_CPUS);
+    CHECK(hv_sdzg_launch_facts(true, 0, 0, true, 5000, 5000, 100, 24).cpu_count == HV_SDZG_MAX_CPUS);
     /* while LOW with nothing due and no inhibit the tick does not even try the lock */
     rt_setup(&rt, &f, &rt_facts_ok);
     CHECK(hv_sdzg_rt_enter(&rt, 6));

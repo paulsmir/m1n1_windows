@@ -557,9 +557,11 @@ struct hv_sdzg {
 
 void hv_sdzg_init(struct hv_sdzg *g, const struct hv_sdzg_facts *facts, u64 counter_hz);
 /* Facts from the launch (finding 15: pure, so every input is tested).  platform_ok needs the
- * plan's own verdict, failed_mask 0 and refused 0; release_built is the build level. */
+ * plan's own verdict, failed_mask 0 and refused 0; release_built is the build level.  The cadence covers
+ * the secondaries too: with the tick CPU stuck, a sleeping secondary polls at its own HV tick. */
 struct hv_sdzg_facts hv_sdzg_launch_facts(bool plan_platform_ok, u32 failed_mask, u32 platform_refused,
-                                          bool sdz_armed, u32 boot_tick_hz, u32 runtime_tick_hz, u32 cpu_count);
+                                          bool sdz_armed, u32 boot_tick_hz, u32 runtime_tick_hz,
+                                          u32 secondary_tick_hz, u32 cpu_count);
 /* The SDZ pin word: AP GPIO block base + 4 * 181 (= + 0x2d4). */
 u64 hv_sdzg_pin_word(u64 ap_gpio_base);
 bool hv_sdzg_quiesce_latches(u32 reason);

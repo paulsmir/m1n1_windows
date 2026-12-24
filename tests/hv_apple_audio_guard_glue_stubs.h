@@ -49,6 +49,7 @@ int hv_map_hook(u64 from, hv_hook_t *hook, u64 size);
 
 u32 hv_boot_tick_rate(void);
 u32 hv_runtime_tick_rate(void);
+u32 hv_secondary_tick_rate(bool has_ecv);
 
 struct hv_apple_audio_release_facts {
     bool platform_ok;

@@ -84,7 +84,8 @@ bool hv_sdzg_cpus_ok(u32 online, u32 cpu_count)
 }
 
 struct hv_sdzg_facts hv_sdzg_launch_facts(bool plan_platform_ok, u32 failed_mask, u32 platform_refused,
-                                          bool sdz_armed, u32 boot_tick_hz, u32 runtime_tick_hz, u32 cpu_count)
+                                          bool sdz_armed, u32 boot_tick_hz, u32 runtime_tick_hz,
+                                          u32 secondary_tick_hz, u32 cpu_count)
 {
     struct hv_sdzg_facts f;
 
@@ -95,7 +96,8 @@ struct hv_sdzg_facts hv_sdzg_launch_facts(bool plan_platform_ok, u32 failed_mask
 #endif
     f.platform_ok = plan_platform_ok && failed_mask == 0 && platform_refused == 0;
     f.guard_armed = sdz_armed;
-    f.cadence_ok = hv_sdzg_cadence_ok(boot_tick_hz) && hv_sdzg_cadence_ok(runtime_tick_hz);
+    f.cadence_ok = hv_sdzg_cadence_ok(boot_tick_hz) && hv_sdzg_cadence_ok(runtime_tick_hz) &&
+                   hv_sdzg_cadence_ok(secondary_tick_hz);
     f.cpu_count = cpu_count > HV_SDZG_MAX_CPUS ? HV_SDZG_MAX_CPUS : cpu_count;
     return f;
 }
@@ -1394,7 +1396,9 @@ void hv_apple_audio_guard_prepare_runtime(void)
 
     hv_apple_audio_release_facts(&launch);
     facts = hv_sdzg_launch_facts(launch.platform_ok, launch.failed_mask, launch.platform_refused, launch.sdz_armed,
-                                 hv_boot_tick_rate(), hv_runtime_tick_rate(), machine_cpu_count());
+                                 hv_boot_tick_rate(), hv_runtime_tick_rate(),
+                                 /* hv_init's own ECV test (hv_has_ecv is set after this point) */
+                                 hv_secondary_tick_rate((mrs(ID_AA64MMFR0_EL1) >> 60) != 0), machine_cpu_count());
     /* Before the guest runs: no other CPU uses the guard yet. */
     sdz_word = launch.sdz_armed ? hv_sdzg_pin_word(launch.sdz_gpio_base) : 0;
     pin_ops.write = sdz_word ? sdz_pin_write : NULL;
