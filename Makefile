@@ -370,6 +370,15 @@ endif
 CFG += AGX_SCANOUT_BRIGHTNESS
 endif
 
+# Scanout broker CAP_COLOR_MATRIX (0x560.. and SET_COLOR_MATRIX, DCP A422).
+# Off by default; even with it no matrix reaches DCP until the guest sets one.
+ifeq ($(AGX_SCANOUT_COLOR_MATRIX),1)
+ifneq ($(IOMFB_FULL_OWNER),1)
+$(error AGX_SCANOUT_COLOR_MATRIX requires IOMFB_FULL_OWNER=1)
+endif
+CFG += AGX_SCANOUT_COLOR_MATRIX
+endif
+
 ifeq ($(AGX_LOCAL_RESERVE_V2),1)
 ifneq ($(IOMFB_FULL_OWNER),1)
 $(error AGX_LOCAL_RESERVE_V2 requires IOMFB_FULL_OWNER=1)

@@ -27,8 +27,8 @@ static inline bool hv_agx_scanout_request_to_dcp_layers(
 
     if (!request || !layers || !remove_mask || !pool_iova ||
         (request->Command != HV_AGX_SCANOUT_CMD_COMMIT_LAYERS &&
-         /* C1: a brightness-only replay of a COMMIT_LAYERS swap */
-         (request->Command != HV_AGX_SCANOUT_CMD_SET_BRIGHTNESS ||
+         /* C1: a brightness or colour replay of a COMMIT_LAYERS swap */
+         (!hv_agx_scanout_is_replay(request->Command) ||
           request->ReplayCommand != HV_AGX_SCANOUT_CMD_COMMIT_LAYERS)) ||
         request->LayerCount == 0 ||
         request->LayerCount > DCP_IOMFB_J313_LAYERS ||

@@ -166,6 +166,7 @@ take_request(struct hv_agx_scanout_service *service,
     case HV_AGX_SCANOUT_CMD_PRESENT:
     case HV_AGX_SCANOUT_CMD_COMMIT_LAYERS:
     case HV_AGX_SCANOUT_CMD_SET_BRIGHTNESS:
+    case HV_AGX_SCANOUT_CMD_SET_COLOR_MATRIX:
         service->state = HV_AGX_SCANOUT_SERVICE_PRESENT_BEGIN;
         break;
     case HV_AGX_SCANOUT_CMD_RELEASE:
@@ -438,10 +439,11 @@ static bool layers_begin(struct hv_agx_scanout_service *service)
                                               request, &service->async_cookie);
 }
 
-/* C1: the command whose swap a request sends (SET_BRIGHTNESS replays). */
+/* C1: the command whose swap a request sends (SET_BRIGHTNESS and
+ * SET_COLOR_MATRIX replay). */
 static uint32_t swap_command(const struct hv_agx_scanout_request *request)
 {
-    return request->Command == HV_AGX_SCANOUT_CMD_SET_BRIGHTNESS
+    return hv_agx_scanout_is_replay(request->Command)
                ? request->ReplayCommand
                : request->Command;
 }
@@ -722,14 +724,16 @@ hv_agx_scanout_service_step(struct hv_agx_scanout_service *service,
             complete_register_error(service, broker);
         break;
     case HV_AGX_SCANOUT_SERVICE_PRESENT_BEGIN:
-        if (service->request.Command == HV_AGX_SCANOUT_CMD_SET_BRIGHTNESS) {
+        if (hv_agx_scanout_is_replay(service->request.Command)) {
             uint64_t now;
             uint32_t replay = service->request.ReplayCommand;
 
             if (!service->ops || !service->ops->now_ms ||
                 (replay != HV_AGX_SCANOUT_CMD_PRESENT &&
                  replay != HV_AGX_SCANOUT_CMD_COMMIT_LAYERS) ||
-                service->request.BacklightDac == 0) {
+                (service->request.Command == HV_AGX_SCANOUT_CMD_SET_BRIGHTNESS
+                     ? service->request.BacklightDac == 0
+                     : !service->request.ColorValid)) {
                 fail_present(service, broker);
                 break;
             }
@@ -757,14 +761,14 @@ hv_agx_scanout_service_step(struct hv_agx_scanout_service *service,
             fail_present(service, broker);
             break;
         }
-        if (service->request.Command != HV_AGX_SCANOUT_CMD_SET_BRIGHTNESS &&
+        if (!hv_agx_scanout_is_replay(service->request.Command) &&
             service->ops->diagnostic_snapshot)
             service->ops->diagnostic_snapshot(
                 service->opaque,
                 service->pool_pa + service->request.SurfaceOffset,
                 service->pool_iova + service->request.SurfaceOffset,
                 &service->request);
-        if ((service->request.Command != HV_AGX_SCANOUT_CMD_SET_BRIGHTNESS &&
+        if ((!hv_agx_scanout_is_replay(service->request.Command) &&
              service->ops->diagnostic_fill &&
              !service->ops->diagnostic_fill(
                  service->opaque,

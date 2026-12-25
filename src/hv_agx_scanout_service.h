@@ -127,7 +127,8 @@ struct hv_agx_scanout_platform_ops {
      * A SET_BRIGHTNESS request (ReplayCommand PRESENT or COMMIT_LAYERS)
      * reaches present_begin / present_layers_begin as that command; it
      * needs now_ms (spacing HV_AGX_SCANOUT_BRIGHTNESS_MIN_INTERVAL_MS) and
-     * fails closed without it. */
+     * fails closed without it.  SET_COLOR_MATRIX likewise; the ops send
+     * request->ColorMatrix to DCP before the swap when ColorValid. */
 };
 
 enum hv_agx_scanout_service_state {

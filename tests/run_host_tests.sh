@@ -585,7 +585,7 @@ for name in "$@"; do
             sources="$sources src/dcp_backlight_dac.c src/hv_agx_scanout_broker.c src/hv_agx_scanout_service.c src/dcp_iomfb_present.c"
             ;;
         scanout_emergency_test)
-            sources="$sources src/hv_agx_scanout_broker.c src/hv_agx_scanout_service.c"
+            sources="$sources src/dcp_backlight_dac.c src/hv_agx_scanout_broker.c src/hv_agx_scanout_service.c"
             ;;
         hv_sgi_pending_test)
             definitions="-DHV_SGI_PENDING_HOST_TEST"

@@ -68,6 +68,11 @@ typedef struct dcp_dev {
     bool iomfb_surfaces_cleared;
     /* C1: bl_value of every owner swap; 0 = the builder default. */
     u32 iomfb_backlight_dac;
+    /* Colour matrix: what the next swap needs, and whether DCP was told. */
+    u64 iomfb_color_matrix[9];
+    bool iomfb_color_dirty;
+    u32 iomfb_color_status; /* 0 never sent, 1 taken, 2 refused */
+    u32 iomfb_color_return;
     bool iomfb_diag_verbose; /* R13: print D591/D592 while a diagnostic runs */
     u32 die;
     u32 dp2hdmi_pwr_gpio;
@@ -90,6 +95,8 @@ void dcp_iomfb_owner_abandon_swap(dcp_dev_t *dcp, u32 swap_id);
 /* C1: bl_value every later owner swap carries (0 = builder default,
  * otherwise at least DCP_IOMFB_BACKLIGHT_MIN_DAC).  Never changes bl_power. */
 bool dcp_iomfb_owner_set_backlight(dcp_dev_t *dcp, u32 dac);
+/* The matrix of every later owner swap, sent before the next one if changed. */
+void dcp_iomfb_owner_set_color(dcp_dev_t *dcp, const u64 matrix[9]);
 /* destination: panel rectangle the source is scaled into; NULL = identity. */
 int dcp_iomfb_owner_present(dcp_dev_t *dcp, u64 surface_iova, u32 width,
                             u32 height, u32 stride, u32 dcp_format,

@@ -581,9 +581,98 @@ static void test_release_carries_target_and_forgets_replay(void)
     assert(r32(HV_AGX_SCANOUT_REG_TARGET_MNITS) == 88000);
 }
 
+/* -------------------------------------------------------- colour matrix
+ * Catches: a matrix that darkens the panel or has a sign bit reaching DCP, a
+ * matrix sent although none was ever set, a tint left to the next owner, and
+ * the window decoding without the capability. */
+#define ONE HV_AGX_SCANOUT_COLOR_ONE
+static void stage_matrix(uint64_t r, uint64_t g, uint64_t b)
+{
+    const uint64_t m[9] = {r, 0, 0, 0, g, 0, 0, 0, b};
+    for (unsigned i = 0; i < 9; i++)
+        w64(HV_AGX_SCANOUT_REG_COLOR_MATRIX + i * 8, m[i]);
+}
+
+static void test_color_matrix(void)
+{
+    uint64_t value = 0;
+    uint8_t wire[DCP_IOMFB_V13_5_SET_MATRIX_SIZE];
+    const uint64_t m[9] = {ONE, 0, 0, 0, ONE / 2, 0, 0, 0, 0x0102030405060708};
+
+    boot(false, true);
+    assert(!mmio(HV_AGX_SCANOUT_REG_COLOR_MATRIX, &value, false, 3));
+    assert(!mmio(HV_AGX_SCANOUT_REG_COLOR_STATUS, &value, false, 2));
+    command(HV_AGX_SCANOUT_CMD_SET_COLOR_MATRIX);
+    assert(r32(HV_AGX_SCANOUT_REG_RESULT) == HV_AGX_SCANOUT_RESULT_INVALID_COMMAND);
+
+    boot(false, false);
+    assert(hv_agx_scanout_broker_enable_color_matrix(&broker));
+    assert(!mmio(HV_AGX_SCANOUT_REG_TARGET_MNITS, &value, false, 2));
+    assert(!mmio(0x150, &value, false, 2)); /* the display power lease's */
+    assert(!mmio(HV_AGX_SCANOUT_COLOR_MMIO_SIZE, &value, false, 2));
+    register_pool();
+    present(0);
+    drive();
+    assert(!fake.last.ColorValid);
+    /* Refused: above 1.0, negative, dark; the committed one stays identity. */
+    stage_matrix(ONE + 1, ONE, ONE);
+    command(HV_AGX_SCANOUT_CMD_SET_COLOR_MATRIX);
+    assert(r32(HV_AGX_SCANOUT_REG_RESULT) == HV_AGX_SCANOUT_RESULT_COLOR_MATRIX);
+    stage_matrix(ONE, UINT64_MAX, ONE);
+    command(HV_AGX_SCANOUT_CMD_SET_COLOR_MATRIX);
+    assert(r32(HV_AGX_SCANOUT_REG_RESULT) == HV_AGX_SCANOUT_RESULT_COLOR_MATRIX);
+    stage_matrix(ONE / 4 - 1, 0, ONE / 8);
+    command(HV_AGX_SCANOUT_CMD_SET_COLOR_MATRIX);
+    assert(r32(HV_AGX_SCANOUT_REG_RESULT) == HV_AGX_SCANOUT_RESULT_COLOR_MATRIX);
+    assert(r64(HV_AGX_SCANOUT_REG_COLOR_MATRIX) == ONE && fake.present_calls == 1);
+    /* Taken: one replay of the same surface, then every later swap. */
+    stage_matrix(ONE, ONE * 3 / 4, ONE / 2);
+    command(HV_AGX_SCANOUT_CMD_SET_COLOR_MATRIX);
+    drive();
+    assert(fake.present_calls == 2 && fake.last.ReplayCommand == HV_AGX_SCANOUT_CMD_PRESENT);
+    assert(fake.last.ColorValid && fake.last.ColorMatrix[8] == ONE / 2 &&
+           fake.last.ColorMatrix[4] == ONE * 3 / 4 && fake.last.BacklightDac == 0);
+    assert(r64(HV_AGX_SCANOUT_REG_LATCHED_SEQUENCE) == seq);
+    present(0);
+    drive();
+    assert(fake.last.ColorValid && fake.last.ColorMatrix[8] == ONE / 2);
+    command(HV_AGX_SCANOUT_CMD_RELEASE);
+    drive();
+    assert(service.request.ColorValid && service.request.ColorMatrix[8] == ONE);
+    assert(r64(HV_AGX_SCANOUT_REG_COLOR_MATRIX + 64) == ONE);
+
+    /* ipc.py set_matrix: u32 location, 9 x u64 little endian, not null. */
+    dcp_iomfb_set_matrix_build_v13_5(wire, m);
+    assert(wire[0] == 9 && !wire[1] && !wire[2] && !wire[3]);
+    assert(wire[4 + 4] == 1 && wire[4 + 32 + 3] == 0x80);
+    assert(wire[4 + 64] == 0x08 && wire[4 + 71] == 0x01);
+    assert(!wire[76] && !wire[77] && !wire[78] && !wire[79]);
+}
+
+/* A present given up at the latch deadline must not be what a later
+ * SET_BRIGHTNESS sends again. */
+static void test_abandoned_present_is_not_replayed(void)
+{
+    boot(false, true);
+    register_pool();
+    present(0);
+    drive();
+    fake.latch_result = HV_AGX_SCANOUT_LATCH_PENDING;
+    present(TOP_OFFSET);
+    drive();
+    assert(r32(HV_AGX_SCANOUT_REG_RESULT) == HV_AGX_SCANOUT_RESULT_PRESENT_FAILED);
+    fake.latch_result = HV_AGX_SCANOUT_LATCHED;
+    set_brightness(200000);
+    drive();
+    assert(fake.last.SurfaceOffset == 0 &&
+           fake.last.Command == HV_AGX_SCANOUT_CMD_SET_BRIGHTNESS);
+}
+
 int main(void)
 {
     test_capability_off_refuses_window_and_command();
+    test_color_matrix();
+    test_abandoned_present_is_not_replayed();
     test_enable_preconditions();
     test_default_swaps_are_unchanged();
     test_ready_stores_and_clamps();

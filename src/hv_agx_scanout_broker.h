@@ -73,6 +73,24 @@
  * carries the pre-C1 default (bl_value 0x58f058d0, 99 nits) byte for byte.
  */
 #define HV_AGX_SCANOUT_CAP_BRIGHTNESS (1u << 12)
+/*
+ * Colour matrix.  Optional capability, advertised only by a broker built with
+ * AGX_SCANOUT_COLOR_MATRIX on top of a V2 broker with the latch capabilities.
+ * The bit makes 0x160..0x1af and CMD_SET_COLOR_MATRIX decodable; without it
+ * both are refused as before.  Until the first SET_COLOR_MATRIX no matrix call
+ * reaches DCP.  Entries are unsigned S31.32 (1.0 = 1 << 32), row major: the
+ * output R, G, B from the input R, G, B.  Refused, with nothing changed: an
+ * entry above 1.0 (a negative one included: its encoding is not known), or a
+ * matrix whose largest row sum is below 0.25 (a dark panel).
+ */
+#define HV_AGX_SCANOUT_CAP_COLOR_MATRIX (1u << 13)
+#define HV_AGX_SCANOUT_COLOR_ENTRIES 9u
+#define HV_AGX_SCANOUT_COLOR_ONE (UINT64_C(1) << 32)
+#define HV_AGX_SCANOUT_COLOR_MIN_ROW_SUM (UINT64_C(1) << 30)
+/* REG_COLOR_STATUS */
+#define HV_AGX_SCANOUT_COLOR_NEVER 0u   /* no matrix was sent to DCP */
+#define HV_AGX_SCANOUT_COLOR_APPLIED 1u /* DCP took the last one */
+#define HV_AGX_SCANOUT_COLOR_REFUSED 2u /* the call failed or returned != 0 */
 
 #define HV_AGX_SCANOUT_J313_WIDTH 2560u
 #define HV_AGX_SCANOUT_J313_HEIGHT 1600u
@@ -90,6 +108,8 @@
 #define HV_AGX_SCANOUT_V3_MMIO_SIZE UINT64_C(0x140)
 /* C1 window: the V3 window plus the brightness registers (0x540..0x550). */
 #define HV_AGX_SCANOUT_BRIGHTNESS_MMIO_SIZE UINT64_C(0x150)
+/* The whole window: plus the colour matrix (0x560..0x5b0). */
+#define HV_AGX_SCANOUT_COLOR_MMIO_SIZE UINT64_C(0x1b0)
 /* REG_BRIGHTNESS_RANGE: whole nits, minimum | maximum << 16. */
 #define HV_AGX_SCANOUT_BRIGHTNESS_RANGE_PACK(min_nits, max_nits) \
     (((uint32_t)(min_nits) & 0xffffu) | ((uint32_t)(max_nits) << 16))
@@ -175,6 +195,13 @@ enum hv_agx_scanout_register {
     HV_AGX_SCANOUT_REG_BRIGHTNESS_RANGE = 0x148,
     /* ro: the level the firmware published at boot; 0 = never seen. */
     HV_AGX_SCANOUT_REG_BOOT_MNITS = 0x14c,
+    /* 0x150..0x15f: display power lease. */
+    /* ---- CAP_COLOR_MATRIX ----
+     * rw, 9 x u64: a write stages entry n, a read returns the committed one. */
+    HV_AGX_SCANOUT_REG_COLOR_MATRIX = 0x160,
+    /* u32 ro: HV_AGX_SCANOUT_COLOR_*, and what DCP's call returned. */
+    HV_AGX_SCANOUT_REG_COLOR_STATUS = 0x1a8,
+    HV_AGX_SCANOUT_REG_COLOR_RETURN = 0x1ac,
 };
 /* Field offsets inside a V3 layer record (little-endian). */
 enum hv_agx_scanout_layer_field {
@@ -219,6 +246,12 @@ enum hv_agx_scanout_command {
      * pending or the last swap has not latched.  Never sets backlight power
      * 0. */
     HV_AGX_SCANOUT_CMD_SET_BRIGHTNESS = 5,
+    /* 6: display power lease. */
+    /* CAP_COLOR_MATRIX only: commit the staged matrix; everything else as
+     * SET_BRIGHTNESS (stored, or one swap re-sending the last picture, whose
+     * latch tells the matrix is on the panel).  A matrix DCP refuses does not
+     * fail the swap: REG_COLOR_STATUS says so.  RELEASE restores identity. */
+    HV_AGX_SCANOUT_CMD_SET_COLOR_MATRIX = 7,
 };
 
 enum hv_agx_scanout_state {
@@ -260,6 +293,8 @@ enum hv_agx_scanout_result {
     /* A V2 PRESENT while slot 1 may be on screen: the one-slot swap would
      * leave it there.  Commit one layer (the removal) first. */
     HV_AGX_SCANOUT_RESULT_SLOT1_LATCHED = 24,
+    /* 25, 26: display power lease. */
+    HV_AGX_SCANOUT_RESULT_COLOR_MATRIX = 27, /* entry or row sum out of range */
 };
 
 /* One validated V3 layer record. */
@@ -309,14 +344,24 @@ struct hv_agx_scanout_request {
     uint32_t LayerCount;
     bool RemoveSlot1;
     struct hv_agx_scanout_layer Layers[HV_AGX_SCANOUT_V3_LAYERS];
-    /* C1.  SET_BRIGHTNESS: the replayed command (PRESENT or COMMIT_LAYERS);
+    /* C1.  SET_BRIGHTNESS, SET_COLOR_MATRIX: the replayed command (PRESENT or COMMIT_LAYERS);
      * all fields above are that request's.  0 for every other command. */
     uint32_t ReplayCommand;
     /* C1.  Backlight the swap carries: BacklightDac 0 = the builder's default
      * (no CAP_BRIGHTNESS); otherwise dcp_backlight_mnits_to_dac(Mnits). */
     uint32_t BacklightMnits;
     uint32_t BacklightDac;
+    /* The colour matrix the swap needs; ColorValid false: none was ever set. */
+    bool ColorValid;
+    uint64_t ColorMatrix[HV_AGX_SCANOUT_COLOR_ENTRIES];
 };
+
+/* The command that sends the last picture again with one setting changed. */
+static inline bool hv_agx_scanout_is_replay(uint32_t command)
+{
+    return command == HV_AGX_SCANOUT_CMD_SET_BRIGHTNESS ||
+           command == HV_AGX_SCANOUT_CMD_SET_COLOR_MATRIX;
+}
 
 struct hv_agx_scanout_broker {
     uint32_t abi_version;
@@ -386,6 +431,13 @@ struct hv_agx_scanout_broker {
     /* RQ-2 for the replay: what an abandoned present had replaced. */
     struct hv_agx_scanout_request latch_rollback_last_applied;
     bool latch_rollback_last_applied_valid;
+    /* CAP_COLOR_MATRIX.  color_status / color_return are written by the
+     * platform after each swap it starts. */
+    uint64_t color_staging[HV_AGX_SCANOUT_COLOR_ENTRIES];
+    uint64_t color_target[HV_AGX_SCANOUT_COLOR_ENTRIES];
+    bool color_set;
+    uint32_t color_status;
+    uint32_t color_return;
 };
 
 void hv_agx_scanout_broker_init(struct hv_agx_scanout_broker *broker);
@@ -404,6 +456,7 @@ bool hv_agx_scanout_broker_enable_two_layers(struct hv_agx_scanout_broker *broke
 bool hv_agx_scanout_broker_enable_emergency(struct hv_agx_scanout_broker *broker);
 /* C1: advertises CAP_BRIGHTNESS.  Same preconditions as two layers. */
 bool hv_agx_scanout_broker_enable_brightness(struct hv_agx_scanout_broker *broker);
+bool hv_agx_scanout_broker_enable_color_matrix(struct hv_agx_scanout_broker *broker);
 bool hv_agx_scanout_broker_mmio(struct hv_agx_scanout_broker *broker, uint64_t offset,
                                 uint64_t *value, bool write, unsigned width);
 bool hv_agx_scanout_broker_take_pending(struct hv_agx_scanout_broker *broker,
