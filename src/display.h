@@ -96,5 +96,8 @@ bool display_scanout_emergency_begin(bool remove_slot1, u64 *cookie,
 /* A1 diagnostic: the registered guest surface (physical base, geometry);
  * false when none is registered. */
 bool display_guest_surface_info(u64 *pa, u32 *width, u32 *height, u32 *stride);
+/* C1: bl_value the next owner swaps carry (0 = builder default).  false
+ * without an active IOMFB owner or for a value below the firmware minimum. */
+bool display_scanout_set_backlight(u32 dac);
 
 #endif

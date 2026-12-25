@@ -48,6 +48,7 @@ dcp_iomfb_rpc_test
 dcp_iomfb_v13_5_abi_test
 dcp_iomfb_bootstrap_test
 dcp_iomfb_properties_test
+dcp_backlight_dac_test
 dcp_iomfb_present_test
 dcp_iomfb_resources_test
 cpufreq_state_test
@@ -100,6 +101,7 @@ hv_agx_scanout_service_test
 hv_agx_scanout_legacy_replay_test
 hv_agx_scanout_v3_test
 scanout_emergency_test
+hv_agx_scanout_brightness_test
 hv_sgi_pending_test
 hv_sgi_diag_test
 hv_vgic_diag_test
@@ -402,6 +404,9 @@ for name in "$@"; do
             definitions="-DDCP_IOMFB_PROPERTIES_HOST_TEST"
             sources="$sources src/dcp_iomfb_properties.c"
             ;;
+        dcp_backlight_dac_test)
+            sources="$sources src/dcp_backlight_dac.c"
+            ;;
         dcp_iomfb_present_test)
             definitions="-DDCP_IOMFB_PRESENT_HOST_TEST"
             sources="$sources src/dcp_iomfb_present.c"
@@ -562,18 +567,22 @@ for name in "$@"; do
             ;;
         hv_agx_scanout_broker_test)
             definitions="-DHV_AGX_SCANOUT_BROKER_HOST_TEST"
-            sources="$sources src/hv_agx_scanout_broker.c"
+            sources="$sources src/dcp_backlight_dac.c src/hv_agx_scanout_broker.c"
             ;;
         hv_agx_scanout_service_test)
             definitions="-DHV_AGX_SCANOUT_SERVICE_HOST_TEST"
-            sources="$sources src/hv_agx_scanout_broker.c src/hv_agx_scanout_service.c"
+            sources="$sources src/dcp_backlight_dac.c src/hv_agx_scanout_broker.c src/hv_agx_scanout_service.c"
             ;;
         hv_agx_scanout_legacy_replay_test)
-            sources="$sources src/hv_agx_scanout_broker.c src/hv_agx_scanout_service.c"
+            sources="$sources src/dcp_backlight_dac.c src/hv_agx_scanout_broker.c src/hv_agx_scanout_service.c"
+            ;;
+        hv_agx_scanout_brightness_test)
+            definitions="-DDCP_IOMFB_PRESENT_HOST_TEST"
+            sources="$sources src/dcp_backlight_dac.c src/hv_agx_scanout_broker.c src/hv_agx_scanout_service.c src/dcp_iomfb_present.c"
             ;;
         hv_agx_scanout_v3_test)
             definitions="-DDCP_IOMFB_PRESENT_HOST_TEST"
-            sources="$sources src/hv_agx_scanout_broker.c src/hv_agx_scanout_service.c src/dcp_iomfb_present.c"
+            sources="$sources src/dcp_backlight_dac.c src/hv_agx_scanout_broker.c src/hv_agx_scanout_service.c src/dcp_iomfb_present.c"
             ;;
         scanout_emergency_test)
             sources="$sources src/hv_agx_scanout_broker.c src/hv_agx_scanout_service.c"

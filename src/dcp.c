@@ -738,6 +738,22 @@ static int dcp_iomfb_owner_submit_built(dcp_dev_t *dcp, const u8 *start_input)
     return (int)swap_id;
 }
 
+bool dcp_iomfb_owner_set_backlight(dcp_dev_t *dcp, u32 dac)
+{
+    if (!dcp || (dac && dac < DCP_IOMFB_BACKLIGHT_MIN_DAC))
+        return false;
+    dcp->iomfb_backlight_dac = dac;
+    return true;
+}
+
+/* C1: the built swap carries the owner's backlight (default untouched). */
+static bool dcp_iomfb_owner_apply_backlight(dcp_dev_t *dcp)
+{
+    return !dcp->iomfb_backlight_dac ||
+           dcp_iomfb_present_set_backlight_v13_5(&dcp->iomfb_present_request,
+                                                 dcp->iomfb_backlight_dac);
+}
+
 int dcp_iomfb_owner_present(dcp_dev_t *dcp, u64 surface_iova, u32 width,
                             u32 height, u32 stride, u32 dcp_format,
                             const struct dcp_iomfb_present_rect *destination)
@@ -751,7 +767,8 @@ int dcp_iomfb_owner_present(dcp_dev_t *dcp, u64 surface_iova, u32 width,
                                         surface_iova, width, height, stride,
                                         dcp_format,
                                         !dcp->iomfb_surfaces_cleared,
-                                        destination))
+                                        destination) ||
+        !dcp_iomfb_owner_apply_backlight(dcp))
         return -1;
     return dcp_iomfb_owner_submit_built(dcp, start_input);
 }
@@ -776,7 +793,8 @@ int dcp_iomfb_owner_present_slots(
         !dcp_iomfb_present_build_slots_v13_5(&dcp->iomfb_present_request,
                                               layers,
                                               !dcp->iomfb_surfaces_cleared,
-                                              remove_mask))
+                                              remove_mask) ||
+        !dcp_iomfb_owner_apply_backlight(dcp))
         return -1;
     return dcp_iomfb_owner_submit_built(dcp, start_input);
 }

@@ -359,6 +359,17 @@ endif
 CFG += AGX_SCANOUT_TWO_LAYERS
 endif
 
+# C1: scanout broker CAP_BRIGHTNESS (panel brightness registers and
+# SET_BRIGHTNESS).  Off by default: without it the broker refuses 0x540.. and
+# command 5 exactly as before.  Even with it, swaps keep bl_value 0x58f058d0
+# until the guest issues SET_BRIGHTNESS.
+ifeq ($(AGX_SCANOUT_BRIGHTNESS),1)
+ifneq ($(IOMFB_FULL_OWNER),1)
+$(error AGX_SCANOUT_BRIGHTNESS requires IOMFB_FULL_OWNER=1)
+endif
+CFG += AGX_SCANOUT_BRIGHTNESS
+endif
+
 ifeq ($(AGX_LOCAL_RESERVE_V2),1)
 ifneq ($(IOMFB_FULL_OWNER),1)
 $(error AGX_LOCAL_RESERVE_V2 requires IOMFB_FULL_OWNER=1)
@@ -614,6 +625,7 @@ OBJECTS := \
 	dcp_iomfb_bootstrap.o \
 	dcp_iomfb_properties.o \
 	dcp_iomfb_present.o \
+	dcp_backlight_dac.o \
 	dcp_iomfb_resources.o \
 	dcp_iomfb_transport.o \
 	devicetree.o \

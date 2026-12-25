@@ -61,6 +61,18 @@
 #define HV_AGX_SCANOUT_EMERGENCY_CAUSE_BEGIN 2u         /* no surface or swap refused */
 #define HV_AGX_SCANOUT_EMERGENCY_CAUSE_LATCH_FAILED 3u  /* latch poll error */
 #define HV_AGX_SCANOUT_EMERGENCY_CAUSE_LATCH_TIMEOUT 4u /* no latch within the deadline */
+/* Bit 11 (CAP_DISPLAY_POWER, 0x150..0x15f, command 6) belongs to the display
+ * power lease.
+ *
+ * C1 (panel brightness).  Optional capability, advertised only by a broker
+ * built with AGX_SCANOUT_BRIGHTNESS on top of a V2 broker with the latch
+ * capabilities (the 13.5 IOMFB owner).  No negotiation: the bit only makes
+ * REG_TARGET_MNITS..REG_BOOT_MNITS and CMD_SET_BRIGHTNESS decodable.  Without
+ * the bit 0x140.. refuses access and command 5 is INVALID_COMMAND, exactly
+ * as before.  With the bit and no SET_BRIGHTNESS ever issued, every swap
+ * carries the pre-C1 default (bl_value 0x58f058d0, 99 nits) byte for byte.
+ */
+#define HV_AGX_SCANOUT_CAP_BRIGHTNESS (1u << 12)
 
 #define HV_AGX_SCANOUT_J313_WIDTH 2560u
 #define HV_AGX_SCANOUT_J313_HEIGHT 1600u
@@ -76,6 +88,13 @@
 /* V3 window: the V1/V2 window plus the V3 registers (0x400..0x540 of the
  * AGX broker page; the next user of the page starts at 0x600). */
 #define HV_AGX_SCANOUT_V3_MMIO_SIZE UINT64_C(0x140)
+/* C1 window: the V3 window plus the brightness registers (0x540..0x550). */
+#define HV_AGX_SCANOUT_BRIGHTNESS_MMIO_SIZE UINT64_C(0x150)
+/* REG_BRIGHTNESS_RANGE: whole nits, minimum | maximum << 16. */
+#define HV_AGX_SCANOUT_BRIGHTNESS_RANGE_PACK(min_nits, max_nits) \
+    (((uint32_t)(min_nits) & 0xffffu) | ((uint32_t)(max_nits) << 16))
+/* Shortest spacing between two brightness-only swaps (the service waits). */
+#define HV_AGX_SCANOUT_BRIGHTNESS_MIN_INTERVAL_MS 16u
 #define HV_AGX_SCANOUT_V3_LAYERS 2u
 #define HV_AGX_SCANOUT_V3_LAYER_RECORD_SIZE 0x40u
 /* DCP limits the V3 broker enforces (dcp_iomfb_present.h, Asahi plane.c):
@@ -145,6 +164,17 @@ enum hv_agx_scanout_register {
     /* u64 ro: surface offset of slot 1 while ACTIVE_SLOT1 was set by an
      * applied two-layer commit; 0 otherwise. */
     HV_AGX_SCANOUT_REG_ACTIVE_OFFSET_1 = 0x138,
+    /* ---- C1 (CAP_BRIGHTNESS advertised; otherwise not decoded) ----
+     * All u32.  Millinits; the broker clamps to REG_BRIGHTNESS_RANGE. */
+    /* rw: a write stages the value the next SET_BRIGHTNESS takes; a read
+     * returns the committed (clamped) target every swap carries. */
+    HV_AGX_SCANOUT_REG_TARGET_MNITS = 0x140,
+    /* ro: the value carried by the last latched swap; 0 before one. */
+    HV_AGX_SCANOUT_REG_APPLIED_MNITS = 0x144,
+    /* ro: HV_AGX_SCANOUT_BRIGHTNESS_RANGE_PACK(min, max) in whole nits. */
+    HV_AGX_SCANOUT_REG_BRIGHTNESS_RANGE = 0x148,
+    /* ro: the level the firmware published at boot; 0 = never seen. */
+    HV_AGX_SCANOUT_REG_BOOT_MNITS = 0x14c,
 };
 /* Field offsets inside a V3 layer record (little-endian). */
 enum hv_agx_scanout_layer_field {
@@ -179,6 +209,16 @@ enum hv_agx_scanout_command {
      * SWAP_ID, IRQ_LATCHED) once for the whole commit; ACTIVE_OFFSET is
      * record 0's surface, ACTIVE_OFFSET_1 record 1's. */
     HV_AGX_SCANOUT_CMD_COMMIT_LAYERS = 4,
+    /* C1 (CAP_BRIGHTNESS only): commit the staged REG_TARGET_MNITS (clamped).
+     * UNREGISTERED/READY: stored, receipt at once.  ACTIVE: always one DCP
+     * swap (even for an unchanged value, so OK in ACTIVE always means a swap
+     * is pending until its latch),
+     * re-sending the last applied PRESENT/COMMIT_LAYERS with only bl_value
+     * changed; completion is the V2 receipt (RECEIPT/APPLIED/LATCHED, SWAP_ID,
+     * IRQ_LATCHED) and ACTIVE_OFFSET(_1) stay.  BUSY while a request is
+     * pending or the last swap has not latched.  Never sets backlight power
+     * 0. */
+    HV_AGX_SCANOUT_CMD_SET_BRIGHTNESS = 5,
 };
 
 enum hv_agx_scanout_state {
@@ -269,6 +309,13 @@ struct hv_agx_scanout_request {
     uint32_t LayerCount;
     bool RemoveSlot1;
     struct hv_agx_scanout_layer Layers[HV_AGX_SCANOUT_V3_LAYERS];
+    /* C1.  SET_BRIGHTNESS: the replayed command (PRESENT or COMMIT_LAYERS);
+     * all fields above are that request's.  0 for every other command. */
+    uint32_t ReplayCommand;
+    /* C1.  Backlight the swap carries: BacklightDac 0 = the builder's default
+     * (no CAP_BRIGHTNESS); otherwise dcp_backlight_mnits_to_dac(Mnits). */
+    uint32_t BacklightMnits;
+    uint32_t BacklightDac;
 };
 
 struct hv_agx_scanout_broker {
@@ -326,6 +373,19 @@ struct hv_agx_scanout_broker {
     /* A1: HV_AGX_SCANOUT_EMERGENCY_*; written by the doorbell (IDLE ->
      * REQUESTED) and by the scanout service (REQUESTED -> terminal). */
     uint32_t emergency_status;
+    /* C1 */
+    uint32_t brightness_staging_mnits;
+    uint32_t brightness_target_mnits;
+    uint32_t brightness_applied_mnits;
+    uint32_t brightness_boot_mnits;
+    /* Backlight of the swap applied but not yet latched. */
+    uint32_t brightness_inflight_mnits;
+    /* The last applied PRESENT/COMMIT_LAYERS (SET_BRIGHTNESS replays it). */
+    struct hv_agx_scanout_request last_applied;
+    bool last_applied_valid;
+    /* RQ-2 for the replay: what an abandoned present had replaced. */
+    struct hv_agx_scanout_request latch_rollback_last_applied;
+    bool latch_rollback_last_applied_valid;
 };
 
 void hv_agx_scanout_broker_init(struct hv_agx_scanout_broker *broker);
@@ -342,6 +402,8 @@ bool hv_agx_scanout_broker_enable_two_layers(struct hv_agx_scanout_broker *broke
 /* A1: advertises CAP_EMERGENCY_SURFACE.  Only before any pool is
  * registered; false otherwise. */
 bool hv_agx_scanout_broker_enable_emergency(struct hv_agx_scanout_broker *broker);
+/* C1: advertises CAP_BRIGHTNESS.  Same preconditions as two layers. */
+bool hv_agx_scanout_broker_enable_brightness(struct hv_agx_scanout_broker *broker);
 bool hv_agx_scanout_broker_mmio(struct hv_agx_scanout_broker *broker, uint64_t offset,
                                 uint64_t *value, bool write, unsigned width);
 bool hv_agx_scanout_broker_take_pending(struct hv_agx_scanout_broker *broker,

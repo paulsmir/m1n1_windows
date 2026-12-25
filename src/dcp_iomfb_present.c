@@ -283,6 +283,19 @@ bool dcp_iomfb_present_build_slots_v13_5(
     wire->swap.backlight_power = 0x40;
     return true;
 }
+bool dcp_iomfb_present_set_backlight_v13_5(
+    struct dcp_iomfb_present_request *request, uint32_t dac)
+{
+    struct iomfb_submit_v13_5 *wire;
+
+    if (!request || dac < DCP_IOMFB_BACKLIGHT_MIN_DAC)
+        return false;
+    wire = (struct iomfb_submit_v13_5 *)request->bytes;
+    if (wire->swap.backlight_unknown != 1 || wire->swap.backlight_power != 0x40)
+        return false;
+    wire->swap.backlight_value = dac;
+    return true;
+}
 bool dcp_iomfb_present_set_swap_id_v13_5(struct dcp_iomfb_present_request *request,
                                           uint32_t swap_id)
 {

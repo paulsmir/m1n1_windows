@@ -122,6 +122,12 @@ struct hv_agx_scanout_platform_ops {
                              const struct hv_agx_scanout_emergency_surface *surface,
                              uint32_t swap_id, uint32_t latch_us);
     uint64_t (*now_us)(void *opaque);
+    /* C1: request->BacklightDac (0 = builder default) reaches DCP with the
+     * swap present_begin, present_layers_begin and the quiesce ops start.
+     * A SET_BRIGHTNESS request (ReplayCommand PRESENT or COMMIT_LAYERS)
+     * reaches present_begin / present_layers_begin as that command; it
+     * needs now_ms (spacing HV_AGX_SCANOUT_BRIGHTNESS_MIN_INTERVAL_MS) and
+     * fails closed without it. */
 };
 
 enum hv_agx_scanout_service_state {
@@ -189,6 +195,9 @@ struct hv_agx_scanout_service {
     uint64_t emergency_submit_us;
     uint32_t emergency_swap_id;
     struct hv_agx_scanout_emergency_surface emergency_surface;
+    /* C1: start time of the last brightness-only swap (rate limit). */
+    bool brightness_swap_started;
+    uint64_t brightness_swap_ms;
 };
 
 void hv_agx_scanout_service_init(struct hv_agx_scanout_service *service,

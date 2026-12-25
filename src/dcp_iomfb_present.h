@@ -68,6 +68,14 @@ bool dcp_iomfb_present_build_slots_v13_5(
     struct dcp_iomfb_present_request *request,
     const struct dcp_iomfb_present_layer layers[DCP_IOMFB_J313_LAYERS],
     bool clear_boot_surfaces, uint32_t remove_mask);
+/* C1: replace the built swap's bl_value with dac.  bl_unk stays 1 and
+ * bl_power stays 0x40: this path never turns the backlight off (only the
+ * display-off swap may).  Refused for a dac below the firmware minimum
+ * (Asahi iomfb_template.h:72) or a request that carries no backlight
+ * update.  Without this call every swap keeps the builder's 0x58f058d0. */
+#define DCP_IOMFB_BACKLIGHT_MIN_DAC 0x10000000u
+bool dcp_iomfb_present_set_backlight_v13_5(
+    struct dcp_iomfb_present_request *request, uint32_t dac);
 bool dcp_iomfb_present_set_swap_id_v13_5(
     struct dcp_iomfb_present_request *request, uint32_t swap_id);
 bool dcp_iomfb_present_parse_start_v13_5(

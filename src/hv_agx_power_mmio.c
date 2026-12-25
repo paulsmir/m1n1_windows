@@ -618,7 +618,7 @@ static bool scanout_present_begin(void *opaque, uint64_t surface_iova,
     dcp_rect_t destination;
 
     (void)opaque;
-    if (!request)
+    if (!request || !display_scanout_set_backlight(request->BacklightDac))
         return false;
     /* rc106: the broker validated the rectangle against the J313 panel; the
      * display layer checks it against the live panel again. */
@@ -645,7 +645,8 @@ static bool scanout_present_layers_begin(void *opaque, uint64_t pool_iova,
     uint32_t remove_mask = 0;
 
     (void)opaque;
-    if (!hv_agx_scanout_request_to_dcp_layers(request, pool_iova, layers,
+    if (!request || !display_scanout_set_backlight(request->BacklightDac) ||
+        !hv_agx_scanout_request_to_dcp_layers(request, pool_iova, layers,
                                               &remove_mask))
         return false;
     return display_scanout_present_layers_begin(layers, remove_mask, cookie);
@@ -654,6 +655,9 @@ static bool scanout_present_layers_begin(void *opaque, uint64_t pool_iova,
 static bool scanout_quiesce_slot1_begin(void *opaque, uint64_t *cookie)
 {
     (void)opaque;
+    /* C1: the RELEASE request the service is running carries the target. */
+    if (!display_scanout_set_backlight(scanout_service.request.BacklightDac))
+        return false;
     return display_scanout_quiesce_slot1_begin(cookie);
 }
 
@@ -822,6 +826,9 @@ static void scanout_present_latch_abandon(void *opaque, uint32_t swap_id)
 static bool scanout_quiesce_begin(void *opaque, uint64_t *cookie)
 {
     (void)opaque;
+    /* C1: the RELEASE request the service is running carries the target. */
+    if (!display_scanout_set_backlight(scanout_service.request.BacklightDac))
+        return false;
     return display_scanout_quiesce_begin(cookie);
 }
 
@@ -1091,7 +1098,7 @@ static bool handle_agx_power_broker_locked(struct exc_info *ctx, u64 addr, u64 *
     /* The V3 window is decoded only while CAP_TWO_LAYERS is advertised; the
      * broker refuses 0xa8.. otherwise, as the power broker did before. */
     if (offset >= HV_AGX_SCANOUT_MMIO_OFFSET &&
-        offset < HV_AGX_SCANOUT_MMIO_OFFSET + HV_AGX_SCANOUT_V3_MMIO_SIZE) {
+        offset < HV_AGX_SCANOUT_MMIO_OFFSET + HV_AGX_SCANOUT_BRIGHTNESS_MMIO_SIZE) {
         broker_lock_enter(&ticket, BROKER_CLASS_SCANOUT);
         handled = hv_agx_scanout_broker_mmio(
             &scanout_broker, offset - HV_AGX_SCANOUT_MMIO_OFFSET, value, write,
@@ -1183,6 +1190,10 @@ bool hv_agx_g2_resources_map(void)
             printf("HV: AGX scanout CAP_TWO_LAYERS (ABI V3) advertised\n");
 #endif
         (void)hv_agx_scanout_broker_enable_emergency(&scanout_broker);
+#ifdef AGX_SCANOUT_BRIGHTNESS
+        if (hv_agx_scanout_broker_enable_brightness(&scanout_broker))
+            printf("HV: AGX scanout CAP_BRIGHTNESS advertised\n");
+#endif
     } else {
         hv_agx_scanout_broker_init(&scanout_broker);
         printf("HV: AGX scanout stays ABI v1 without a proven latch source\n");

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "hv_agx_scanout_broker.h"
+#include "dcp_backlight_dac.h"
 
 #include <string.h>
 
@@ -107,6 +108,71 @@ static bool two_layers_advertised(const struct hv_agx_scanout_broker *broker)
 static bool emergency_advertised(const struct hv_agx_scanout_broker *broker)
 {
     return (broker->capabilities & HV_AGX_SCANOUT_CAP_EMERGENCY_SURFACE) != 0;
+}
+
+static bool brightness_advertised(const struct hv_agx_scanout_broker *broker)
+{
+    return (broker->capabilities & HV_AGX_SCANOUT_CAP_BRIGHTNESS) != 0;
+}
+
+/* C1: every swap the broker queues carries the committed target.  Without
+ * the capability BacklightDac stays 0 and the builder default is used. */
+static void stamp_backlight(const struct hv_agx_scanout_broker *broker,
+                            struct hv_agx_scanout_request *request)
+{
+    if (!brightness_advertised(broker)) {
+        request->BacklightMnits = 0;
+        request->BacklightDac = 0;
+        return;
+    }
+    request->BacklightMnits = broker->brightness_target_mnits;
+    request->BacklightDac =
+        dcp_backlight_mnits_to_dac(broker->brightness_target_mnits);
+}
+
+static void accept_immediately(struct hv_agx_scanout_broker *broker,
+                               uint64_t sequence)
+{
+    broker->highest_sequence = sequence;
+    broker->receipt_sequence = sequence;
+    broker->result = HV_AGX_SCANOUT_RESULT_OK;
+    broker->accepted_requests++;
+}
+
+/* C1: SET_BRIGHTNESS.  Returns true when the request was fully handled
+ * here; false when a replay swap must be queued (broker->pending is set). */
+static bool set_brightness(struct hv_agx_scanout_broker *broker, uint64_t sequence)
+{
+    uint32_t target = dcp_backlight_clamp_mnits(broker->brightness_staging_mnits);
+
+    /* The outcome depends on the state alone (no value shortcut), so the
+     * guest, which owns every state change, knows before the command
+     * whether OK means "stored" or "swap queued". */
+    if (broker->state == HV_AGX_SCANOUT_UNREGISTERED ||
+        broker->state == HV_AGX_SCANOUT_READY) {
+        /* No surface on screen: the next swap carries it. */
+        broker->brightness_target_mnits = target;
+        accept_immediately(broker, sequence);
+        return true;
+    }
+    if (broker->state != HV_AGX_SCANOUT_ACTIVE || !broker->last_applied_valid) {
+        reject_terminal(broker, HV_AGX_SCANOUT_RESULT_INVALID_SURFACE, sequence);
+        return true;
+    }
+    /* One swap in flight: the previous swap must have latched. */
+    if (broker->latched_sequence != broker->applied_sequence) {
+        reject(broker, HV_AGX_SCANOUT_RESULT_BUSY);
+        return true;
+    }
+    broker->brightness_target_mnits = target;
+    broker->pending = broker->last_applied;
+    broker->pending.ReplayCommand = broker->last_applied.Command;
+    broker->pending.Command = HV_AGX_SCANOUT_CMD_SET_BRIGHTNESS;
+    broker->pending.Sequence = sequence;
+    /* The replay never changes which slots are on screen. */
+    broker->pending.RemoveSlot1 = false;
+    stamp_backlight(broker, &broker->pending);
+    return false;
 }
 
 static bool scale_ok(uint32_t source, uint32_t destination)
@@ -234,8 +300,17 @@ static bool submit(struct hv_agx_scanout_broker *broker, uint32_t command)
     }
 
     if (command == HV_AGX_SCANOUT_CMD_QUERY) {
+        accept_immediately(broker, sequence);
+        return true;
+    }
+    if (command == HV_AGX_SCANOUT_CMD_SET_BRIGHTNESS &&
+        brightness_advertised(broker)) {
+        if (set_brightness(broker, sequence))
+            return true;
+        broker->state_before_pending = broker->state;
+        broker->state = HV_AGX_SCANOUT_PENDING;
         broker->highest_sequence = sequence;
-        broker->receipt_sequence = sequence;
+        broker->pending_taken = false;
         broker->result = HV_AGX_SCANOUT_RESULT_OK;
         broker->accepted_requests++;
         return true;
@@ -338,6 +413,8 @@ static bool submit(struct hv_agx_scanout_broker *broker, uint32_t command)
         /* Slot-1 transition (b): RELEASE quiesces both slots. */
         broker->pending.RemoveSlot1 = broker->slot1_latched;
     }
+    if (command != HV_AGX_SCANOUT_CMD_REGISTER_POOL)
+        stamp_backlight(broker, &broker->pending);
     broker->state_before_pending = broker->state;
     broker->state = command == HV_AGX_SCANOUT_CMD_RELEASE ? HV_AGX_SCANOUT_QUIESCING
                                                           : HV_AGX_SCANOUT_PENDING;
@@ -360,6 +437,8 @@ void hv_agx_scanout_broker_init(struct hv_agx_scanout_broker *broker)
     broker->result = HV_AGX_SCANOUT_RESULT_OK;
     broker->pool_size = HV_AGX_SCANOUT_J313_POOL_SIZE;
     reset_destination(broker);
+    broker->brightness_staging_mnits = DCP_BACKLIGHT_DEFAULT_MNITS;
+    broker->brightness_target_mnits = DCP_BACKLIGHT_DEFAULT_MNITS;
 }
 
 bool hv_agx_scanout_broker_set_pool_size(struct hv_agx_scanout_broker *broker,
@@ -426,6 +505,53 @@ static bool emergency_mmio(struct hv_agx_scanout_broker *broker, uint64_t *value
         broker->emergency_status == HV_AGX_SCANOUT_EMERGENCY_IDLE)
         broker->emergency_status = HV_AGX_SCANOUT_EMERGENCY_REQUESTED;
     return true;
+}
+
+bool hv_agx_scanout_broker_enable_brightness(struct hv_agx_scanout_broker *broker)
+{
+    if (!broker || broker->abi_version != HV_AGX_SCANOUT_ABI_VERSION_V2 ||
+        (broker->capabilities & HV_AGX_SCANOUT_V2_LATCH_CAPABILITIES) !=
+            HV_AGX_SCANOUT_V2_LATCH_CAPABILITIES ||
+        broker->state != HV_AGX_SCANOUT_UNREGISTERED)
+        return false;
+    broker->capabilities |= HV_AGX_SCANOUT_CAP_BRIGHTNESS;
+    return true;
+}
+
+/* C1 registers; only decoded while CAP_BRIGHTNESS is advertised. */
+static bool brightness_mmio(struct hv_agx_scanout_broker *broker, uint64_t offset,
+                            uint64_t *value, bool write, unsigned width)
+{
+    if (!brightness_advertised(broker) ||
+        offset >= HV_AGX_SCANOUT_BRIGHTNESS_MMIO_SIZE || width != 2 ||
+        (offset & 3))
+        return false;
+    switch (offset) {
+    case HV_AGX_SCANOUT_REG_TARGET_MNITS:
+        if (write)
+            broker->brightness_staging_mnits = (uint32_t)*value;
+        else
+            *value = broker->brightness_target_mnits;
+        return true;
+    case HV_AGX_SCANOUT_REG_APPLIED_MNITS:
+        if (write)
+            return false;
+        *value = broker->brightness_applied_mnits;
+        return true;
+    case HV_AGX_SCANOUT_REG_BRIGHTNESS_RANGE:
+        if (write)
+            return false;
+        *value = HV_AGX_SCANOUT_BRIGHTNESS_RANGE_PACK(
+            DCP_BACKLIGHT_MIN_MNITS / 1000u, DCP_BACKLIGHT_MAX_MNITS / 1000u);
+        return true;
+    case HV_AGX_SCANOUT_REG_BOOT_MNITS:
+        if (write)
+            return false;
+        *value = broker->brightness_boot_mnits;
+        return true;
+    default:
+        return false;
+    }
 }
 
 /* V3 registers; only decoded while CAP_TWO_LAYERS is advertised. */
@@ -650,6 +776,8 @@ bool hv_agx_scanout_broker_mmio(struct hv_agx_scanout_broker *broker, uint64_t o
 {
     if (!broker || !value)
         return false;
+    if (offset >= HV_AGX_SCANOUT_V3_MMIO_SIZE)
+        return brightness_mmio(broker, offset, value, write, width);
     if (offset >= HV_AGX_SCANOUT_MMIO_SIZE)
         return v3_mmio(broker, offset, value, write, width);
     if (width == 2) {
@@ -780,7 +908,8 @@ bool hv_agx_scanout_broker_complete_present(struct hv_agx_scanout_broker *broker
                                             uint32_t swap_id)
 {
     if (!completion_matches(broker, sequence, HV_AGX_SCANOUT_CMD_PRESENT) &&
-        !completion_matches(broker, sequence, HV_AGX_SCANOUT_CMD_COMMIT_LAYERS))
+        !completion_matches(broker, sequence, HV_AGX_SCANOUT_CMD_COMMIT_LAYERS) &&
+        !completion_matches(broker, sequence, HV_AGX_SCANOUT_CMD_SET_BRIGHTNESS))
         return false;
     /* Slot-1 transition (c): a two-layer commit that reached the service
      * may have put slot 1 on screen, even when its swap then failed, so the
@@ -796,6 +925,8 @@ bool hv_agx_scanout_broker_complete_present(struct hv_agx_scanout_broker *broker
         broker->latch_rollback_applied_sequence = broker->applied_sequence;
         broker->latch_rollback_active_offset = broker->active_offset;
         broker->latch_rollback_active_offset_1 = broker->active_offset_1;
+        broker->latch_rollback_last_applied = broker->last_applied;
+        broker->latch_rollback_last_applied_valid = broker->last_applied_valid;
         broker->active_offset = broker->pending.SurfaceOffset;
         broker->swap_id = swap_id;
         broker->applied_sequence = sequence;
@@ -806,6 +937,14 @@ bool hv_agx_scanout_broker_complete_present(struct hv_agx_scanout_broker *broker
             else if (broker->pending.RemoveSlot1)
                 broker->slot1_removal_sequence = sequence;
         }
+        /* C1: the request a later SET_BRIGHTNESS replays, and the backlight
+         * this swap carries until its latch. */
+        if (broker->pending.Command != HV_AGX_SCANOUT_CMD_SET_BRIGHTNESS) {
+            broker->last_applied = broker->pending;
+            broker->last_applied.RemoveSlot1 = false;
+            broker->last_applied_valid = true;
+        }
+        broker->brightness_inflight_mnits = broker->pending.BacklightMnits;
     } else {
         if (result == HV_AGX_SCANOUT_RESULT_OK)
             result = HV_AGX_SCANOUT_RESULT_PRESENT_FAILED;
@@ -830,6 +969,7 @@ bool hv_agx_scanout_broker_mark_latched(struct hv_agx_scanout_broker *broker,
         return false;
     broker->latched_sequence = sequence;
     broker->irq_status |= HV_AGX_SCANOUT_IRQ_LATCHED;
+    broker->brightness_applied_mnits = broker->brightness_inflight_mnits;
     /* Slot-1 transition (d): the D589 of the removal swap. */
     if (broker->slot1_removal_sequence == sequence) {
         broker->slot1_latched = false;
@@ -853,6 +993,8 @@ bool hv_agx_scanout_broker_fail_latch(struct hv_agx_scanout_broker *broker,
     broker->swap_id = broker->latch_rollback_swap_id;
     broker->active_offset = broker->latch_rollback_active_offset;
     broker->active_offset_1 = broker->latch_rollback_active_offset_1;
+    broker->last_applied = broker->latch_rollback_last_applied;
+    broker->last_applied_valid = broker->latch_rollback_last_applied_valid;
     if (broker->slot1_removal_sequence == sequence)
         broker->slot1_removal_sequence = 0;
     if (broker->state == HV_AGX_SCANOUT_QUIESCING) {
@@ -899,6 +1041,10 @@ bool hv_agx_scanout_broker_complete_release(struct hv_agx_scanout_broker *broker
         broker->slot1_removal_sequence = 0;
         broker->active_offset_1 = 0;
         broker->negotiated = 0;
+        /* C1: the proven quiesce swap carried the target; nothing is left
+         * to replay. */
+        broker->brightness_applied_mnits = broker->pending.BacklightMnits;
+        broker->last_applied_valid = false;
     } else {
         broker->state = broker->state_before_pending;
         broker->irq_status |= HV_AGX_SCANOUT_IRQ_ERROR;

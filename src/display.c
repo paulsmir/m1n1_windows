@@ -1104,6 +1104,15 @@ static bool display_scanout_owner_slots_begin(
     return true;
 }
 
+bool display_scanout_set_backlight(u32 dac)
+{
+    if (!dac)
+        return !dcp || dcp_iomfb_owner_set_backlight(dcp, 0);
+    if (!dcp || !dcp_iomfb_owner_active(dcp))
+        return false;
+    return dcp_iomfb_owner_set_backlight(dcp, dac);
+}
+
 bool display_scanout_present_layers_begin(
     const struct dcp_iomfb_present_layer layers[DCP_IOMFB_J313_LAYERS],
     u32 remove_mask, u64 *cookie)

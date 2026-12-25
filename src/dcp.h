@@ -66,6 +66,8 @@ typedef struct dcp_dev {
     u32 iomfb_injected_refusals;
     u32 iomfb_dropped_latches;
     bool iomfb_surfaces_cleared;
+    /* C1: bl_value of every owner swap; 0 = the builder default. */
+    u32 iomfb_backlight_dac;
     bool iomfb_diag_verbose; /* R13: print D591/D592 while a diagnostic runs */
     u32 die;
     u32 dp2hdmi_pwr_gpio;
@@ -85,6 +87,9 @@ int dcp_iomfb_owner_poll_latch(dcp_dev_t *dcp, u32 expected_swap_id);
 /* RQ-2: stop expecting the D589 of swap_id; its late D589 is ignored by id
  * and counted in iomfb_late_latches_ignored. */
 void dcp_iomfb_owner_abandon_swap(dcp_dev_t *dcp, u32 swap_id);
+/* C1: bl_value every later owner swap carries (0 = builder default,
+ * otherwise at least DCP_IOMFB_BACKLIGHT_MIN_DAC).  Never changes bl_power. */
+bool dcp_iomfb_owner_set_backlight(dcp_dev_t *dcp, u32 dac);
 /* destination: panel rectangle the source is scaled into; NULL = identity. */
 int dcp_iomfb_owner_present(dcp_dev_t *dcp, u64 surface_iova, u32 width,
                             u32 height, u32 stride, u32 dcp_format,
