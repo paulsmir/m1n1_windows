@@ -337,7 +337,7 @@ static void test_default_swaps_are_unchanged(void)
     boot(false, true);
     assert(r32(HV_AGX_SCANOUT_REG_TARGET_MNITS) == DCP_BACKLIGHT_DEFAULT_MNITS);
     assert(r32(HV_AGX_SCANOUT_REG_APPLIED_MNITS) == 0);
-    assert(r32(HV_AGX_SCANOUT_REG_BOOT_MNITS) == 0);
+    assert(r32(HV_AGX_SCANOUT_REG_BOOT_MNITS) == DCP_BACKLIGHT_DEFAULT_MNITS);
     assert(r32(HV_AGX_SCANOUT_REG_BRIGHTNESS_RANGE) == (4u | (420u << 16)));
     register_pool();
     present(0);

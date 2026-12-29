@@ -806,7 +806,7 @@ static bool brightness_mmio(struct hv_agx_scanout_broker *broker, uint64_t offse
     case HV_AGX_SCANOUT_REG_BOOT_MNITS:
         if (write)
             return false;
-        *value = broker->brightness_boot_mnits;
+        *value = DCP_BACKLIGHT_DEFAULT_MNITS;
         return true;
     default:
         return false;

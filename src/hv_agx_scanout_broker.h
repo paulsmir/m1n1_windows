@@ -213,7 +213,9 @@ enum hv_agx_scanout_register {
     HV_AGX_SCANOUT_REG_APPLIED_MNITS = 0x144,
     /* ro: HV_AGX_SCANOUT_BRIGHTNESS_RANGE_PACK(min, max) in whole nits. */
     HV_AGX_SCANOUT_REG_BRIGHTNESS_RANGE = 0x148,
-    /* ro: the level the firmware published at boot; 0 = never seen. */
+    /* ro: the level of every swap until the first SET_BRIGHTNESS, 99000.  The
+     * level iBoot left on the panel is not known here.  The driver's bind
+     * reads this register and fails if it is refused, so it stays. */
     HV_AGX_SCANOUT_REG_BOOT_MNITS = 0x14c,
     /* ---- CAP_DISPLAY_POWER only ---- */
     /* u32 rw: a write stages the argument of the next CMD_DISPLAY_POWER
@@ -501,7 +503,6 @@ struct hv_agx_scanout_broker {
     uint32_t brightness_staging_mnits;
     uint32_t brightness_target_mnits;
     uint32_t brightness_applied_mnits;
-    uint32_t brightness_boot_mnits;
     /* Backlight of the swap applied but not yet latched. */
     uint32_t brightness_inflight_mnits;
     /* The last applied PRESENT/COMMIT_LAYERS (SET_BRIGHTNESS replays it). */
