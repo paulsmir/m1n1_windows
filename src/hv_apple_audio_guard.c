@@ -105,6 +105,15 @@ struct hv_sdzg_facts hv_sdzg_launch_facts(bool plan_platform_ok, u32 failed_mask
     return f;
 }
 
+u32 hv_sdzg_mark(const struct hv_sdzg_facts *f, bool page_hooked, bool latched, bool filter_deny,
+                 bool amp_refused)
+{
+    return f->release_built && f->platform_ok && f->guard_armed && f->cadence_ok &&
+                   f->cpu_count >= HV_SDZG_MIN_GUEST_CPUS && page_hooked && !latched && filter_deny && !amp_refused
+               ? HV_SDZG_MARK
+               : 0;
+}
+
 u64 hv_sdzg_pin_word(u64 ap_gpio_base)
 {
     return ap_gpio_base + 4ull * HV_SDZG_SDZ_PIN;
@@ -1426,6 +1435,25 @@ void hv_apple_audio_guard_clear_max(void)
 {
     if (rt.ops) /* not prepared: nothing to clear */
         hv_sdzg_clear_max(&rt.g);
+}
+
+u32 hv_apple_audio_guard_mark(void)
+{
+    static u32 told = 0xffffffffu; /* the last answer; under the big lock */
+    u32 mark = 0;
+
+#ifdef HV_APGPIO_FILTER
+    /* The filter getter first: it is false without the big lock, which the stage-2 walk needs.  Without
+     * the filter module no RELEASE is ever granted, and the answer stays 0. */
+    if (rt.ops && env_filter(NULL))
+        mark = hv_sdzg_mark(&rt.g.facts, hv_stage2_range_is_hook(HV_SDZG_IPA, HV_SDZG_SIZE, guard_mmio),
+                            __atomic_load_n(&rt.latched, __ATOMIC_ACQUIRE) != 0, true, env_amp_refused(NULL));
+#endif
+    if (mark != told) {
+        told = mark;
+        printf("HV: audio SDZ guard mark for the guest: 0x%08x\n", mark);
+    }
+    return mark;
 }
 
 /* One register value as the page would read it now (no side effect; receipts only). */

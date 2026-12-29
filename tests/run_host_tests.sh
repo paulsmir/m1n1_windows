@@ -402,7 +402,7 @@ for name in "$@"; do
             sources="$sources src/hv_apple_audio_guard.c"
             ;;
         hv_apple_audio_guard_glue_test)
-            definitions="-DHV_APPLE_AUDIO_GUARD_GLUE_TEST -DHV_APPLE_AUDIO_HOST_TEST -DHV_APPLE_AUDIO_SDZ_RAISE=1 -Itests"
+            definitions="-DHV_APPLE_AUDIO_GUARD_GLUE_TEST -DHV_APPLE_AUDIO_HOST_TEST -DHV_APPLE_AUDIO_SDZ_RAISE=1 -DHV_APGPIO_FILTER=1 -Itests"
             sources="$sources src/hv_apple_audio_guard.c src/hv_apple_audio.c"
             ;;
         hv_apple_audio_guard_stress_test)

@@ -7,6 +7,9 @@
 #include "uart.h"
 #include "uart_regs.h"
 #include "usb.h"
+#ifdef HV_APPLE_AUDIO_SDZ_RELEASE
+#include "hv_apple_audio_guard.h"
+#endif
 
 bool active = false;
 
@@ -80,6 +83,14 @@ static bool handle_vuart(struct exc_info *ctx, u64 addr, u64 *val, bool write, i
 {
     UNUSED(ctx);
     UNUSED(width);
+
+#ifdef HV_APPLE_AUDIO_SDZ_RELEASE
+    /* The guard's mark: read-only, 32-bit reads only, and no UART side effect. */
+    if (!write && (addr & 0x1fff) == HV_SDZG_MARK_UART_OFFSET) {
+        *val = width == 2 ? hv_apple_audio_guard_mark() : 0;
+        return true;
+    }
+#endif
 
     // Second page of the UART block is the emulated PL011 for the Windows kernel
     // debugger (see hv_pl011.c). It shares this proven hook so it is actually mapped.

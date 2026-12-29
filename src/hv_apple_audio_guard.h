@@ -231,6 +231,17 @@ typedef uint64_t u64;
  */
 #define HV_APPLE_AUDIO_GUARD_STAGE2_HOOKS 1u
 
+/*
+ * Mark for the guest's firmware tables: a word of the emulated UART page (hv_vuart.c, UART base +
+ * 0xf00) that no register of the UART uses, so every m1n1 without a guard answers 0 there.  The guard
+ * page itself cannot be asked: without its hook the read has no stage-2 entry and stops the guest.
+ * It is computed at every read and stored nowhere, so it cannot be stale: 'SDZ' and the page layout
+ * while a RELEASE could be granted at all (hv_sdzg_mark), else 0.  Passing conditions of a RELEASE
+ * (inhibit, liveness, low time, online CPUs) are not in it.
+ */
+#define HV_SDZG_MARK_UART_OFFSET 0xf00u
+#define HV_SDZG_MARK (0x53445a00u | HV_SDZG_LAYOUT_VERSION)
+
 #define HV_SDZG_ID_VALUE 0x475a4453u /* 'S' 'D' 'Z' 'G' as little-endian bytes */
 #define HV_SDZG_LAYOUT_VERSION 5u
 #define HV_SDZG_DROPPED_READ 0xffffffffu
@@ -564,6 +575,9 @@ void hv_sdzg_init(struct hv_sdzg *g, const struct hv_sdzg_facts *facts, u64 coun
 struct hv_sdzg_facts hv_sdzg_launch_facts(bool plan_platform_ok, u32 failed_mask, u32 platform_refused,
                                           bool sdz_armed, u32 boot_tick_hz, u32 runtime_tick_hz,
                                           u32 secondary_tick_hz, u32 cpu_count);
+/* The mark for these facts: HV_SDZG_MARK only when every lasting condition of a RELEASE holds. */
+u32 hv_sdzg_mark(const struct hv_sdzg_facts *f, bool page_hooked, bool latched, bool filter_deny,
+                 bool amp_refused);
 /* The SDZ pin word: AP GPIO block base + 4 * 181 (= + 0x2d4). */
 u64 hv_sdzg_pin_word(u64 ap_gpio_base);
 bool hv_sdzg_quiesce_latches(u32 reason);
@@ -735,6 +749,8 @@ void hv_sdzg_test_point(struct hv_sdzg_rt *rt, enum hv_sdzg_test_point where);
  *                                              at a RELEASE request inside the page access (big lock held):
  *                                              it walks the AP GPIO stage-2 entries and answers false
  *                                              without the big lock.  RENEW keeps the RELEASE-time value.
+ *                                              The one other caller is hv_apple_audio_guard_mark(),
+ *                                              under the same lock.
  *   bool hv_apple_audio_amp_bus_refused(void); weak, platform plan (P1): an amp bus was refused (D6);
  *                                              absent = refused (every RELEASE DENIED(AMP_BUS)).  Like the
  *                                              filter getter, called only at a RELEASE request (B5).
@@ -744,6 +760,10 @@ void hv_sdzg_test_point(struct hv_sdzg_rt *rt, enum hv_sdzg_test_point where);
 /* hv_init, after hv_apple_audio_prepare_runtime(): facts, state, the page hook; prints the page,
  * the facts, the SDZ pin-word address and the SERDES address. */
 void hv_apple_audio_guard_prepare_runtime(void);
+/* hv_vuart.c, a guest read of the mark word (big lock held: the filter fact and the page's stage-2
+ * entries are judged as they are now; without the lock the answer is 0).  Prints when the answer differs
+ * from the last one given. */
+u32 hv_apple_audio_guard_mark(void);
 /* First statement of hv_tick (interruptible CPU, big lock held).  Never prints.  Its section
  * runs at least every 10 ms (always while GRANTED or inhibited): clears the D1 inhibit, stamps D2
  * liveness, enforces lease and link while GRANTED, checks the pin while not GRANTED. */

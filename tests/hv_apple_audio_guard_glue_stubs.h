@@ -46,6 +46,7 @@ extern volatile int exc_count;
 struct exc_info;
 typedef bool(hv_hook_t)(struct exc_info *ctx, u64 addr, u64 *val, bool write, int width);
 int hv_map_hook(u64 from, hv_hook_t *hook, u64 size);
+bool hv_stage2_range_is_hook(u64 ipa, u64 size, hv_hook_t *hook);
 
 u32 hv_boot_tick_rate(void);
 u32 hv_runtime_tick_rate(void);

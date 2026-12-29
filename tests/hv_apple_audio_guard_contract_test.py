@@ -218,7 +218,8 @@ for name in ("hv_launch_contract.h", "hv_launch_contract.c", "hv_stage2_state.c"
 
 # (g) finding 12: printing only in the report and the prepare line.
 allowed = [body(guard, "void hv_apple_audio_guard_report(void)"),
-           body(guard, "void hv_apple_audio_guard_prepare_runtime(void)")]
+           body(guard, "void hv_apple_audio_guard_prepare_runtime(void)"),
+           body(guard, "u32 hv_apple_audio_guard_mark(void)")]  # once per changed answer
 spans = [(guard.index(a), guard.index(a) + len(a)) for a in allowed]
 for m in re.finditer(r"\b(printf|dprintf|debug_printf|puts|iodev_console_flush)\(", guard):
     assert any(lo < m.start() < hi for lo, hi in spans), guard[m.start() - 80:m.start() + 40]
@@ -246,5 +247,24 @@ assert "return hv_apple_audio_amp_bus_refused ? hv_apple_audio_amp_bus_refused()
 audio_h = (ROOT / "src/hv_apple_audio.h").read_text()
 for tok in ("struct hv_apple_audio_release_facts {", "void hv_apple_audio_release_facts("):
     assert ifdef_region(audio_h, audio_h.index(tok), "HV_APPLE_AUDIO_SDZ_RELEASE"), tok
+
+# The mark for the firmware tables (hv_vuart.c): in guard builds only, before the UART model (no side effect),
+# 32-bit reads only, on a word the UART does not use; at level GUARD the answer is always 0.
+vuart = (ROOT / "src/hv_vuart.c").read_text()
+hookfn = body(vuart, "static bool handle_vuart(struct exc_info *ctx, u64 addr, u64 *val, bool write, int width)")
+at = hookfn.index("if (!write && (addr & 0x1fff) == HV_SDZG_MARK_UART_OFFSET) {\n"
+                  "        *val = width == 2 ? hv_apple_audio_guard_mark() : 0;\n        return true;\n")
+assert ifdef_region(hookfn, at, "HV_APPLE_AUDIO_SDZ_RELEASE")
+assert at < hookfn.index("pl011_reg(") and at < hookfn.index("update_irq();")
+inc_at = vuart.index('#include "hv_apple_audio_guard.h"')
+assert ifdef_region(vuart, inc_at, "HV_APPLE_AUDIO_SDZ_RELEASE")
+assert vuart.count("hv_apple_audio_guard") == 2 and "hv_map_hook(base, handle_vuart, 0x2000)" in vuart
+used = {int(x, 16) for x in re.findall(r"#define U[A-Z]+\s+(0x[0-9a-f]+)\b", (ROOT / "src/uart_regs.h").read_text())}
+assert 0x10 in used and define(header, "HV_SDZG_MARK_UART_OFFSET") == 0xf00 and 0xf00 not in used
+assert "#define HV_SDZG_MARK (0x53445a00u | HV_SDZG_LAYOUT_VERSION)" in header
+markfn = body(guard, "u32 hv_apple_audio_guard_mark(void)")
+assert markfn.index("env_filter(NULL)") < markfn.index("hv_stage2_range_is_hook(")  # the walk needs the big lock
+for name, level in (("guard", "release_built = 0"), ("release", "release_built = 1")):
+    assert level in pre[name], name
 
 print("hv_apple_audio_guard_contract_test: PASS")

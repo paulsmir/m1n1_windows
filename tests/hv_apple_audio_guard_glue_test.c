@@ -35,6 +35,8 @@ static bool filter_deny = true, amp_refused;
 static unsigned filter_calls, amp_calls;
 static hv_hook_t *hook;
 static u64 hook_base, hook_size;
+static hv_hook_t *stage2_hook; /* what stage 2 holds at the page now */
+static int map_ret;
 static char out[4096];
 static size_t out_n;
 static struct hv_apple_audio_release_facts launch = {true, true, AP_GPIO, 0, 0};
@@ -110,7 +112,14 @@ int hv_map_hook(u64 from, hv_hook_t *h, u64 size)
     hook = h;
     hook_base = from;
     hook_size = size;
-    return 0;
+    if (map_ret == 0)
+        stage2_hook = h;
+    return map_ret;
+}
+bool hv_stage2_range_is_hook(u64 ipa, u64 size, hv_hook_t *h)
+{
+    CHECK(ipa == HV_SDZG_IPA && size == HV_SDZG_SIZE && filter_deny); /* walked only after the filter fact (big lock) */
+    return stage2_hook == h;
 }
 u32 hv_boot_tick_rate(void) { return 5000; }
 u32 hv_runtime_tick_rate(void) { return 5000; }
@@ -377,6 +386,53 @@ int main(void)
     hv_apple_audio_guard_clear_max();
     r = release(100, 1);
     CHECK(HV_SDZG_RESULT_REASON(r) == HV_SDZG_REASON_LATCHED);
+
+    /* The mark: the exact word while a RELEASE could be granted, 0 for each lasting refusal, from the
+     * state at the read (nothing stored).  Layout 5 is what the firmware table compares with. */
+    CHECK(hv_apple_audio_guard_mark() == 0); /* still latched by the PSCI quiesce above */
+    prepare();
+    CHECK(hv_apple_audio_guard_mark() == 0x53445a05u);
+    CHECK(strstr(out, "HV: audio SDZ guard mark for the guest: 0x53445a05") != NULL);
+    out_n = 0;
+    out[0] = 0;
+    CHECK(hv_apple_audio_guard_mark() == 0x53445a05u && out_n == 0); /* the same answer prints once */
+    hv_apple_audio_guard_quiesce(HV_SDZG_QUIESCE_PROXY, 0); /* a host session is no lasting refusal */
+    CHECK(hv_apple_audio_guard_mark() == HV_SDZG_MARK);
+    filter_deny = false;
+    CHECK(hv_apple_audio_guard_mark() == 0 && strstr(out, "guest: 0x00000000") != NULL);
+    filter_deny = true;
+    amp_refused = true;
+    CHECK(hv_apple_audio_guard_mark() == 0);
+    amp_refused = false;
+    stage2_hook = NULL; /* the page's stage-2 entry was replaced */
+    CHECK(hv_apple_audio_guard_mark() == 0);
+    prepare();
+    CHECK(hv_apple_audio_guard_mark() == HV_SDZG_MARK);
+    launch.platform_ok = false;
+    prepare();
+    CHECK(hv_apple_audio_guard_mark() == 0);
+    launch.platform_ok = true;
+    launch.failed_mask = 1;
+    prepare();
+    CHECK(hv_apple_audio_guard_mark() == 0);
+    launch.failed_mask = 0;
+    launch.sdz_armed = false;
+    prepare();
+    CHECK(hv_apple_audio_guard_mark() == 0);
+    launch.sdz_armed = true;
+    mmfr0 = 1ull << 60; /* the secondaries tick too slowly */
+    prepare();
+    CHECK(hv_apple_audio_guard_mark() == 0);
+    mmfr0 = 0;
+    stage2_hook = NULL;
+    map_ret = -1; /* the page could not be mapped */
+    prepare();
+    CHECK(hv_apple_audio_guard_mark() == 0);
+    map_ret = 0;
+    prepare();
+    CHECK(hv_apple_audio_guard_mark() == HV_SDZG_MARK);
+    hv_apple_audio_guard_psci_latch(); /* terminal: 0 until the next hv_init */
+    CHECK(hv_apple_audio_guard_mark() == 0);
 
     if (failures) {
         printf("hv_apple_audio_guard_glue_test: %d failures\n", failures);
