@@ -269,6 +269,17 @@ void hv_agx_scanout_broker_stamp_settings(const struct hv_agx_scanout_broker *br
     stamp_color(broker, request);
 }
 
+bool hv_agx_scanout_broker_settings_shown(const struct hv_agx_scanout_broker *broker,
+                                          const struct hv_agx_scanout_request *shown)
+{
+    struct hv_agx_scanout_request now = *shown;
+
+    hv_agx_scanout_broker_stamp_settings(broker, &now);
+    return now.BacklightDac == shown->BacklightDac &&
+           now.ColorValid == shown->ColorValid &&
+           !memcmp(now.ColorMatrix, shown->ColorMatrix, sizeof(now.ColorMatrix));
+}
+
 void hv_agx_scanout_broker_stamp_emergency(const struct hv_agx_scanout_broker *broker,
                                            struct hv_agx_scanout_request *request)
 {

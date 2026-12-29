@@ -220,6 +220,12 @@ struct hv_agx_scanout_service {
     /* C1: start time of the last brightness-only swap (rate limit). */
     bool brightness_swap_started;
     uint64_t brightness_swap_ms;
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+    /* The fail-safe swap latched without a setting stored meanwhile: show it
+     * once more; settings_swap = that second swap is under way. */
+    bool settings_owed;
+    bool settings_swap;
+#endif
 #endif
 };
 

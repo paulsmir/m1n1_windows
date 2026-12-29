@@ -509,6 +509,16 @@ static void relight_finish(struct hv_agx_scanout_service *service, bool ok)
 {
     uint64_t now = service->ops->now_ms(service->opaque);
 
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+    /* Not a way out of the dark, the panel was lit: no count and no report.
+     * If it failed, the next present carries the setting. */
+    if (service->settings_swap) {
+        service->settings_swap = false;
+        service->latch_deadline_armed = false;
+        service->state = HV_AGX_SCANOUT_SERVICE_IDLE;
+        return;
+    }
+#endif
     if (service->ops->display_relight_report)
         service->ops->display_relight_report(
             service->opaque, ok, service->applied_swap_id,
@@ -561,6 +571,35 @@ static void relight_begin(struct hv_agx_scanout_service *service,
     service->state = HV_AGX_SCANOUT_SERVICE_RELIGHT_POLL;
 }
 
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+/* The panel was dark for the broker until the fail-safe swap latched, so a
+ * setting that came during that swap was answered as stored.  Not BUSY: the
+ * driver sends a refused level again only from a later interrupt, the colour
+ * matrix never, and here the guest may be silent.  True: the step is used. */
+static bool settings_step(struct hv_agx_scanout_service *service,
+                          const struct hv_agx_scanout_broker *broker)
+{
+    uint64_t now;
+
+    if (!service->settings_owed)
+        return false;
+    /* A request queued meanwhile was stamped after the setting was stored. */
+    if (broker->state != HV_AGX_SCANOUT_ACTIVE || broker->panel_dark ||
+        !broker->lit_valid) {
+        service->settings_owed = false;
+        return false;
+    }
+    if (!brightness_spacing_elapsed(service, &now))
+        return false;
+    service->settings_owed = false;
+    service->settings_swap = true;
+    service->brightness_swap_started = true;
+    service->brightness_swap_ms = now;
+    relight_begin(service, broker);
+    return true;
+}
+#endif
+
 static enum hv_agx_scanout_service_step_result
 relight_step(struct hv_agx_scanout_service *service,
              struct hv_agx_scanout_broker *broker)
@@ -592,6 +631,8 @@ relight_step(struct hv_agx_scanout_service *service,
         hv_agx_scanout_broker_relit(broker);
 #ifdef AGX_SCANOUT_PANEL_SETTINGS
         hv_agx_scanout_broker_relit_settings(broker, &service->request);
+        service->settings_owed =
+            !hv_agx_scanout_broker_settings_shown(broker, &service->request);
 #endif
         relight_finish(service, true);
         return HV_AGX_SCANOUT_SERVICE_PROGRESSED;
@@ -845,6 +886,10 @@ hv_agx_scanout_service_step(struct hv_agx_scanout_service *service,
             relight_begin(service, broker);
             return HV_AGX_SCANOUT_SERVICE_PROGRESSED;
         }
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+        if (settings_step(service, broker))
+            return HV_AGX_SCANOUT_SERVICE_PROGRESSED;
+#endif
 #endif
         return take_request(service, broker);
 #ifdef AGX_SCANOUT_DISPLAY_POWER

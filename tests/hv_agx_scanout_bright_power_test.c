@@ -266,6 +266,45 @@ static void test_on_before_a_lost_blank_latch(void)
     f.latch = HV_AGX_SCANOUT_LATCHED; settle(); f.now += HV_AGX_SCANOUT_ON_LIGHT_MS; settle();
     assert(f.relit == 1 && !b.panel_dark && f.last_iova == POOL_IOVA + 0x20000);
 }
+/* A setting stored while the fail-safe swap is on its way is on no swap: it is
+ * shown right after the latch, without the guest. */
+static void start_relight(void)
+{
+    boot_all(); lit(0x20000); go_dark(); settle();
+    f.latch = HV_AGX_SCANOUT_LATCH_PENDING;
+    f.now += HV_AGX_SCANOUT_BLANK_LEASE_MS; steps(3);
+    assert(s.state == HV_AGX_SCANOUT_SERVICE_RELIGHT_LATCH_POLL && b.panel_dark);
+}
+static void test_setting_during_a_relight(void)
+{
+    uint32_t before;
+
+    start_relight();
+    assert(level(300000) == 0 && stored());
+    f.latch = HV_AGX_SCANOUT_LATCHED; steps(20); f.now += HV_AGX_SCANOUT_BRIGHTNESS_MIN_INTERVAL_MS; settle();
+    assert(panel_at(300000) && f.last_iova == POOL_IOVA + 0x20000 && !b.panel_dark);
+    assert(r32(HV_AGX_SCANOUT_REG_APPLIED_MNITS) == 300000);
+    assert(f.relit == 1 && s.relights == 1); /* one way out of the dark */
+    before = swaps; f.now += 1000; settle(); assert(swaps == before);
+    start_relight();
+    assert(matrix(HV_AGX_SCANOUT_COLOR_ONE / 2) == 0 && stored());
+    f.latch = HV_AGX_SCANOUT_LATCHED; steps(20); f.now += HV_AGX_SCANOUT_BRIGHTNESS_MIN_INTERVAL_MS; settle();
+    assert(shown.ColorValid && shown.ColorMatrix[0] == HV_AGX_SCANOUT_COLOR_ONE / 2 && f.relit == 1);
+    /* Nothing set: no second swap. */
+    start_relight(); before = swaps;
+    f.latch = HV_AGX_SCANOUT_LATCHED; steps(20); f.now += 1000; settle(); assert(swaps == before);
+    /* A present queued meanwhile carries the setting; the old picture is not
+     * shown once more on top of it. */
+    start_relight(); assert(level(300000) == 0 && power(HV_AGX_SCANOUT_DISPLAY_ON) == 0);
+    before = swaps; assert(present(0x10000) == 0);
+    f.latch = HV_AGX_SCANOUT_LATCHED; steps(20); f.now += 1000; settle();
+    assert(swaps == before + 1 && panel_at(300000) && f.last_iova == POOL_IOVA + 0x10000);
+    /* The second swap fails: the panel is lit, the guest goes on. */
+    start_relight(); assert(level(300000) == 0);
+    f.latch = HV_AGX_SCANOUT_LATCHED; steps(1); f.latch = HV_AGX_SCANOUT_LATCH_FAILED;
+    f.now += 1000; settle(); assert(!b.panel_dark && s.relight_failures == 0);
+    f.latch = HV_AGX_SCANOUT_LATCHED; lit(0); assert(panel_at(300000));
+}
 /* No level, dark or not, makes a lit swap darker than the floor. */
 static void test_floor(void)
 {
@@ -308,7 +347,7 @@ int main(void)
     test_register_blocks(); test_dark_only_stores(); test_stored_before_the_blank_latched();
     test_relight_carries_the_level(); test_blank_and_replay_are_no_pictures();
     test_level_after_relight_keeps_slot1_empty(); test_lost_replay_is_not_dark(); test_other_ways_back(); test_floor();
-    test_on_before_a_lost_blank_latch();
+    test_on_before_a_lost_blank_latch(); test_setting_during_a_relight();
     puts("hv_agx_scanout_bright_power_test: OK");
     return 0;
 }

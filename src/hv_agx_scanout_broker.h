@@ -548,6 +548,9 @@ bool hv_agx_scanout_broker_enable_color_matrix(struct hv_agx_scanout_broker *bro
 /* The committed level and matrix into a request whose swap starts now. */
 void hv_agx_scanout_broker_stamp_settings(const struct hv_agx_scanout_broker *broker,
                                           struct hv_agx_scanout_request *request);
+/* Whether the settings committed now are those the shown request carried. */
+bool hv_agx_scanout_broker_settings_shown(const struct hv_agx_scanout_broker *broker,
+                                          const struct hv_agx_scanout_request *shown);
 /* The level of the bugcheck picture, at least 99 nits, and no matrix. */
 void hv_agx_scanout_broker_stamp_emergency(const struct hv_agx_scanout_broker *broker,
                                            struct hv_agx_scanout_request *request);
