@@ -144,6 +144,8 @@ usb_dwc3_bulk_state_test
 hv_psci_off_hold_contract_test
 hv_smc_irq_test
 hv_smc_irq_route_test
+hv_ext_display_test
+hv_ext_display_contract_test
 hv_camera_isp_test
 hv_irq_routes_camera_test
 hv_apple_audio_test
@@ -239,6 +241,11 @@ for name in "$@"; do
     if [ "$name" = hv_launch_budget_contract_test ]; then
         echo "  PYTEST  $name"
         python3 tests/hv_launch_budget_contract_test.py
+        continue
+    fi
+    if [ "$name" = hv_ext_display_contract_test ]; then
+        echo "  PYTEST  $name"
+        python3 tests/hv_ext_display_contract_test.py
         continue
     fi
     if [ "$name" = apcie_bar_fault_contract_test ]; then
@@ -379,6 +386,10 @@ for name in "$@"; do
         hv_smc_irq_route_test)
             definitions="-DHV_IRQ_ROUTES_HOST_TEST -DHV_SMC_IRQ_HOST_TEST -DHV_SMC_IRQ_ROUTE=1"
             sources="$sources src/hv_irq_routes.c src/hv_smc_irq.c"
+            ;;
+        hv_ext_display_test)
+            definitions="-DHV_IRQ_ROUTES_HOST_TEST -DHV_EXT_DISPLAY_HOST_TEST -DHV_EXT_PIPES=1 -DHV_EXT_PORTS=2"
+            sources="$sources src/hv_irq_routes.c src/hv_ext_display.c"
             ;;
         hv_irq_routes_camera_test)
             definitions="-DHV_IRQ_ROUTES_HOST_TEST -DHV_CAMERA_ISP=1"

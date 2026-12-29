@@ -69,6 +69,7 @@ assert regs == {
     "src/hv_smc_irq.c": define(routes_h, "HV_IRQ_ROUTE_OWNER_SMC_MAX"),
     "src/hv_camera_isp.c": define(routes_h, "HV_IRQ_ROUTE_OWNER_CAMERA_MAX"),
     "src/hv_apple_audio.c": 1,
+    "src/hv_ext_display.c": 1,  # one call for all lines of its table (hv_ext_display_test)
 }, regs
 
 # The budget header is compiled into every build (its asserts run with every flag set).

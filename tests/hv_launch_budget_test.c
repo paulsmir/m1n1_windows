@@ -19,7 +19,8 @@
 #define N(a) (sizeof(a) / sizeof((a)[0]))
 
 /* optional owners: one bit each */
-enum { O_WLAN = 1, O_SMC = 2, O_CAMERA = 4, O_AUDIO = 8, O_GUARD = 16, O_APGPIO = 32, O_ALL = 63 };
+enum { O_WLAN = 1, O_SMC = 2, O_CAMERA = 4, O_AUDIO = 8, O_GUARD = 16, O_APGPIO = 32, O_EXT = 64,
+       O_ALL = 127 };
 
 static unsigned routes_of(unsigned o)
 {
@@ -27,7 +28,8 @@ static unsigned routes_of(unsigned o)
            HV_IRQ_ROUTE_OWNER_ANS + (o & O_WLAN ? HV_IRQ_ROUTE_OWNER_APCIE_INTX_MAX : 0) +
            (o & O_SMC ? HV_IRQ_ROUTE_OWNER_SMC_MAX : 0) +
            (o & O_CAMERA ? HV_IRQ_ROUTE_OWNER_CAMERA_MAX : 0) +
-           (o & O_AUDIO ? HV_IRQ_ROUTE_OWNER_AUDIO_MAX : 0);
+           (o & O_AUDIO ? HV_IRQ_ROUTE_OWNER_AUDIO_MAX : 0) +
+           (o & O_EXT ? HV_IRQ_ROUTE_OWNER_EXT_PIPES_MAX + HV_IRQ_ROUTE_OWNER_EXT_PORTS_MAX : 0);
 }
 
 static unsigned maps_of(unsigned o)
@@ -70,7 +72,7 @@ int main(void)
     assert(maps_of(O_ALL) == 64);                     /* + SDZ guard page (1) + AP GPIO filter (2) */
     assert(fits(O_WLAN | O_AUDIO | O_GUARD | O_APGPIO, 64, 16));
     assert(routes_of(O_WLAN | O_AUDIO | O_CAMERA) == 17); /* audio + camera > 16 */
-    assert(routes_of(O_ALL) == 18);
+    assert(routes_of(O_ALL) == 22);
     assert(!fits(O_WLAN | O_CAMERA | O_AUDIO, 1000, 16));
 
     /* measured launches stay inside the declared budgets (and match them exactly today) */

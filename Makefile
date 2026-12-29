@@ -417,6 +417,41 @@ CFLAGS += -DHV_PSCI_OFF_HOLD=1
 OBJECTS_PSCI_OFF_HOLD := hv_psci_off_hold.o
 endif
 
+# EXT_DISPLAY_PIPES / TYPEC_WINDOWS_PORTS: bit masks of the external display pipes (dispext<n>) and
+# USB-C ports that the guest owns (src/hv_ext_display.c).  Default none: the image is unchanged.
+ifneq ($(filter-out 1,$(EXT_DISPLAY_PIPES)),)
+$(error EXT_DISPLAY_PIPES=$(EXT_DISPLAY_PIPES): only pipe 0 (1) is known)
+endif
+ifneq ($(filter-out 2,$(TYPEC_WINDOWS_PORTS)),)
+$(error TYPEC_WINDOWS_PORTS=$(TYPEC_WINDOWS_PORTS): only port 1 (2) is known; port 0 carries the proxy)
+endif
+ifneq ($(strip $(EXT_DISPLAY_PIPES)$(TYPEC_WINDOWS_PORTS)),)
+# These switch off or auto-gate DISPEXT and ATC domains that the guest now uses.
+ifneq ($(filter-out 0,$(HV_PMGR_PS_UNUSED)),)
+$(error HV_PMGR_PS_UNUSED gates domains of the guest-owned display pipes and ports)
+endif
+ifneq ($(filter-out 0,$(HV_LEVER_PS_AUTO_ALL)),)
+$(error HV_LEVER_PS_AUTO_ALL changes domains of the guest-owned display pipes and ports)
+endif
+# A second user of the port controllers' bus.
+ifneq ($(filter-out 0,$(USB_TYPEC_OBSERVE)),)
+$(error USB_TYPEC_OBSERVE reads the port controllers' bus, which the guest owns)
+endif
+ifneq ($(filter-out 0,$(USB_TYPEC_PORT)),)
+$(error USB_TYPEC_PORT drives a port from EL2; the guest owns it)
+endif
+HV_EXT_DISPLAY_OBJECTS := hv_ext_display.o
+CFLAGS += -DHV_EXT_DISPLAY=1 -DHV_EXT_PIPES=$(or $(EXT_DISPLAY_PIPES),0)u \
+	-DHV_EXT_PORTS=$(or $(TYPEC_WINDOWS_PORTS),0)u
+CFG += HV_EXT_BUILD_$(or $(EXT_DISPLAY_PIPES),0)_$(or $(TYPEC_WINDOWS_PORTS),0)
+endif
+ifneq ($(strip $(TYPEC_WINDOWS_PORTS)),)
+# The filter leaves the guest one pin, and the port controllers' interrupt pin is another.
+ifneq ($(filter-out 0,$(APGPIO_FILTER_DENY)),)
+$(error APGPIO_FILTER_DENY hides the pin of the port controllers from the guest)
+endif
+endif
+
 # HV_SMC_IRQ_ROUTE: route the SMC mailbox recv-not-empty AIC line to guest vINTID 962
 # (src/hv_smc_irq.c; Mu SMC0 _CRS Interrupt + AppleSmc 0.1.0.5).  Off by default: without
 # it the object is not linked and the image is unchanged.
@@ -700,7 +735,7 @@ OBJECTS := \
 	firmware.o \
 	gxf.o gxf_asm.o \
 	heapblock.o \
-	hv.o hv_vm.o hv_exc.o hv_ans_platform.o hv_ans_service.o hv_ans_broker.o hv_ans_prp.o hv_ans_memory.o hv_ans_pins.o hv_guest_ipa_pa.o hv_fiq_fast_path.o hv_vuart.o hv_pl011.o hv_pci.o hv_nvme.o hv_nvme_fast_path.o hv_nvme_queue.o hv_fb_stream.o hv_diag.o hv_irq_routes.o $(HV_SMC_IRQ_OBJECTS) hv_apple_input.o hv_agx_g2_policy.o hv_agx_local_reserve.o hv_agx_pool_window.o hv_agx_config_snapshot.o hv_agx_firmware_prefix.o hv_agx_retained_root.o hv_agx_retained_tables.o hv_agx_retained_mmio.o hv_agx_gpuva_v5.o hv_agx_gpuva_v5_mmio.o hv_agx_retained_platform.o hv_agx_retained_backing.o hv_agx_power_broker.o hv_agx_scanout_broker.o hv_agx_scanout_service.o hv_agx_power_platform.o hv_agx_power_mmio.o hv_cppc.o hv_sgi_diag.o hv_sgi_pending.o hv_ntos_identity.o hv_xhci_handoff.o hv_bootstrap.o hv_bootstrap_manifest.o hv_autonomous_manifest.o hv_autonomous_memory.o hv_autonomous.o hv_autonomous_runtime.o hv_autonomous_boot.o hv_autonomous_boot_runtime.o hv_wdt.o hv_asm.o hv_aic.o hv_virtio.o hv_psci.o hv_vgic.o hv_vgic_diag.o hv_vgic_redist.o $(HV_EL2_LEVER_OBJECTS) \
+	hv.o hv_vm.o hv_exc.o hv_ans_platform.o hv_ans_service.o hv_ans_broker.o hv_ans_prp.o hv_ans_memory.o hv_ans_pins.o hv_guest_ipa_pa.o hv_fiq_fast_path.o hv_vuart.o hv_pl011.o hv_pci.o hv_nvme.o hv_nvme_fast_path.o hv_nvme_queue.o hv_fb_stream.o hv_diag.o hv_irq_routes.o $(HV_SMC_IRQ_OBJECTS) $(HV_EXT_DISPLAY_OBJECTS) hv_apple_input.o hv_agx_g2_policy.o hv_agx_local_reserve.o hv_agx_pool_window.o hv_agx_config_snapshot.o hv_agx_firmware_prefix.o hv_agx_retained_root.o hv_agx_retained_tables.o hv_agx_retained_mmio.o hv_agx_gpuva_v5.o hv_agx_gpuva_v5_mmio.o hv_agx_retained_platform.o hv_agx_retained_backing.o hv_agx_power_broker.o hv_agx_scanout_broker.o hv_agx_scanout_service.o hv_agx_power_platform.o hv_agx_power_mmio.o hv_cppc.o hv_sgi_diag.o hv_sgi_pending.o hv_ntos_identity.o hv_xhci_handoff.o hv_bootstrap.o hv_bootstrap_manifest.o hv_autonomous_manifest.o hv_autonomous_memory.o hv_autonomous.o hv_autonomous_runtime.o hv_autonomous_boot.o hv_autonomous_boot_runtime.o hv_wdt.o hv_asm.o hv_aic.o hv_virtio.o hv_psci.o hv_vgic.o hv_vgic_diag.o hv_vgic_redist.o $(HV_EL2_LEVER_OBJECTS) \
 	hv_tick_policy.o \
 	hv_autonomous_profile.o hv_assisted_layout.o hv_launch_golden_j313.o \
 	i2c.o \

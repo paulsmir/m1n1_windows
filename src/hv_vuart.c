@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "hv.h"
+#include "hv_ext_display.h"
 #include "hv_runtime_diag.h"
 #include "aic.h"
 #include "iodev.h"
@@ -135,6 +136,11 @@ static bool handle_vuart(struct exc_info *ctx, u64 addr, u64 *val, bool write, i
             case UERSTAT:
                 *val = 0;
                 break;
+#ifdef HV_EXT_DISPLAY
+            case HV_EXT_MARK_OFFSET:
+                *val = hv_ext_display_mark();
+                break;
+#endif
             default:
                 *val = 0;
                 break;

@@ -28,6 +28,7 @@ void hv_agx_scanout_service_run_once(void);
 #include "hv_fb_stream.h"
 #include "hv_guest_cpu_state.h"
 #include "hv_apple_input.h"
+#include "hv_ext_display.h"
 #include "hv_irq_routes.h"
 #ifdef HV_SMC_IRQ_ROUTE
 #include "hv_smc_irq.h"
@@ -257,6 +258,10 @@ bool hv_init(void)
         printf("HV: AGX G2 interrupt route registration failed\n");
         return false;
     }
+#ifdef HV_EXT_DISPLAY
+    /* USB-C ports and display pipes that the guest owns; a failure leaves them as they are today. */
+    hv_ext_display_prepare();
+#endif
 #ifdef HV_CAMERA_ISP
     /* Built-in camera: route the ISP and ISP-DART lines (contract
      * config/<machine>-isp.json); a missing or mismatching ADT node only

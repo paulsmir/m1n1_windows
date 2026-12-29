@@ -22,6 +22,7 @@
 #include "hv_runtime_diag.h"
 #include "hv_diag.h"
 #include "hv_irq_routes.h"
+#include "hv_ext_display.h"
 #include "hv_xhci_handoff.h"
 #include "hv_vgic.h"
 #include "hv_vgic_diag.h"
@@ -45,6 +46,7 @@
 #include "uartproxy.h"
 
 #define J313_XHCI1_BASE 0x502280000ULL
+#define J313_XHCI1_PORT 1
 #define J313_XHCI_LOW_DMA_END 0x40000000ULL
 #define J313_XHCI_DART_IOVA_END 0x100000000ULL
 #define J313_DART_USB1_0_BASE 0x502f00000ULL
@@ -142,8 +144,10 @@ static bool handle_j313_xhci_mmio(struct exc_info *ctx, u64 addr, u64 *val, bool
         reg = hv_xhci_dma_trace_write(&j313_xhci_dma_trace, j313_xhci_caps.caplen,
                                       j313_xhci_caps.rtsoff, offset, *val, width);
 
-    /* Install the guest IPA -> PA DART view before the first DMA pointer reaches xHCI. */
-    if (write && reg != HV_XHCI_DMA_REG_NONE && !hv_prepare_j313_xhci_darts())
+    /* Install the guest IPA -> PA DART view before the first DMA pointer reaches xHCI, unless the
+     * guest owns the port and with it the DARTs. */
+    if (write && reg != HV_XHCI_DMA_REG_NONE && !hv_ext_port_is_guests(J313_XHCI1_PORT) &&
+        !hv_prepare_j313_xhci_darts())
         return false;
 
     if (!hv_pa_rw(ctx, addr, val, write, width))
@@ -657,7 +661,10 @@ static bool handle_vgic_dist_access(struct exc_info *ctx, u64 addr, u64 *val, bo
 
                     const struct hv_irq_route *route = hv_irq_route_from_vintid(irq_num);
                     if (route) {
-                        if (route->hw_irq == 857) {
+                        if (hv_ext_port_control_line(route->hw_irq)) {
+                            hv_mark_guest_runtime_ready();
+                        } else if (route->hw_irq == 857 &&
+                                   !hv_ext_port_is_guests(J313_XHCI1_PORT)) {
                             hv_prepare_j313_xhci_handoff();
                             hv_prepare_j313_xhci_darts();
                             j313_xhci_tick_trace_budget = 24;
@@ -670,7 +677,7 @@ static bool handle_vgic_dist_access(struct exc_info *ctx, u64 addr, u64 *val, bo
                             printf("HV: IRQ route enabled vINTID=%u AIC=%u count=%u\n",
                                    route->vintid, route->hw_irq, transition);
                         hv_vgic3_trace_intid(route->vintid, 48);
-                        if (route->hw_irq == 857)
+                        if (route->hw_irq == 857 && !hv_ext_port_is_guests(J313_XHCI1_PORT))
                             hv_trace_j313_xhci("route-enable");
                     }
                 }
