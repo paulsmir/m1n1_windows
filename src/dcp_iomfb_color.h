@@ -25,7 +25,7 @@ typedef u64 dcp_iomfb_color_u64;
 #endif
 
 /* The guard logs a gap above 40 ms.  With the call after an unanswered one
- * (DCP_IOMFB_RPC_AFTER_GIVEN_UP_US) this stays at half of it. */
+ * (DCP_IOMFB_RPC_AFTER_GIVEN_UP_US, _AFTER_DROP_US) it is 25 ms at most. */
 #define DCP_IOMFB_COLOR_LIMIT_US 5000u
 
 /* status; the numbers of HV_AGX_SCANOUT_REG_COLOR_STATUS */

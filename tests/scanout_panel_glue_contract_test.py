@@ -59,5 +59,8 @@ assert (SRC / "dcp.c").read_text().count('"A422"') == 1
 limit = re.search(r"#define DCP_IOMFB_COLOR_LIMIT_US (\d+)u", (SRC / "dcp_iomfb_color.h").read_text())
 after = re.search(r"#define DCP_IOMFB_RPC_AFTER_GIVEN_UP_US (\d+)u", (SRC / "dcp_iomfb_rpc.h").read_text())
 gap = re.search(r"#define HV_SDZG_TICK_GAP_LONG_MS (\d+)u", (SRC / "hv_apple_audio_guard.h").read_text())
-assert (int(limit[1]) + int(after[1])) * 2 <= int(gap[1]) * 1000, "half the gap the guard logs"
+again = re.search(r"#define DCP_IOMFB_RPC_AFTER_DROP_US (\d+)u", (SRC / "dcp_iomfb_rpc.h").read_text())
+assert again, "no limit after a dropped answer"
+total = int(limit[1]) + int(after[1]) + int(again[1])
+assert total <= 25000 < int(gap[1]) * 1000, "the gap the guard logs"
 print("scanout_panel_glue_contract_test: OK")

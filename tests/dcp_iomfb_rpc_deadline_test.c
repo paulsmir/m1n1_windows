@@ -87,6 +87,22 @@ int main(void)
     assert(dcp_iomfb_rpc_receive(&rpc, dcp_iomfb_rpc_message(DCP_IOMFB_RPC_CONTEXT_CMD, 0, 0, true)) ==
            DCP_IOMFB_RPC_RX_INVALID);
 
+    /* The late answer comes just inside the limit and the call's own just after
+     * it: the call must still get its own, or every later one is off by one. */
+    start(); answer_at[0] = 1000 + 19900; answer_at[1] = 1000 + 20100;
+    assert(!limited(&r)); assert(plain(&r) && r == 0x101 && now <= 1000 + 20101);
+    for (unsigned i = 2; i < 5; i++) { answer_at[i] = 1; assert(plain(&r) && r == 0x100 + i); }
+    /* The late one, then nothing: 25 ms in all. */
+    start(); answer_at[0] = 1000 + 19900;
+    assert(!limited(&r)); assert(!plain(&r) && now >= 1000 + 24800 && now <= 1000 + 25002);
+    /* An early late one does not shorten the wait. */
+    start(); answer_at[0] = 1000 + 5100; answer_at[1] = 1000 + 19000;
+    assert(!limited(&r)); assert(plain(&r) && r == 0x101);
+    /* Several late ones in a row do not add up. */
+    start(); assert(!limited(&r)); assert(!plain(&r)); assert(!plain(&r));
+    { uint64_t t = now; answer_at[0] = t + 14000; answer_at[1] = t + 18000; answer_at[2] = t + 19900;
+      assert(!plain(&r)); assert(now - t <= 20001); }
+
     /* DCP never answers that one call but lives: the next call loses its own
      * answer to it, once and bounded, and the one after works. */
     start(); assert(!limited(&r));

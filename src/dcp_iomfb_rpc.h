@@ -79,12 +79,15 @@ struct dcp_iomfb_rpc {
 #ifdef AGX_SCANOUT_PANEL_SETTINGS
 /* Limit of a call made while the answer of a given-up one is outstanding. */
 #define DCP_IOMFB_RPC_AFTER_GIVEN_UP_US 15000u
+/* The call's own answer comes behind the dropped one: it has at least this long
+ * from there, and never more than the sum of the two from its start. */
+#define DCP_IOMFB_RPC_AFTER_DROP_US 5000u
 /* dcp_iomfb_rpc_call() that also gives up limit_us after the send, by now_us.
  * Only with no other call open.  Hypothesis, no source for it: DCP answers the
  * calls of one channel in their order.  So the first answer after a given-up
  * call is that call's and is dropped, and the next packet lies behind its
  * packet.  Should DCP never answer the given-up call, the next call loses its
- * own answer instead, once, and fails within the limit above. */
+ * own answer instead, once, and fails within the limits above. */
 bool dcp_iomfb_rpc_call_within(struct dcp_iomfb_rpc *rpc, const char tag[4],
                                const void *input, dcp_iomfb_rpc_u32 input_size,
                                void *output, dcp_iomfb_rpc_u32 output_size,

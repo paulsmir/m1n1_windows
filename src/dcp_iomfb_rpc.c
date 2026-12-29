@@ -87,6 +87,7 @@ bool dcp_iomfb_rpc_call(struct dcp_iomfb_rpc *rpc, const char tag[4],
     unsigned int pumps = 0;
 #ifdef AGX_SCANOUT_PANEL_SETTINGS
     unsigned int given_up_before;
+    unsigned int given_up_seen;
     dcp_iomfb_rpc_u64 start = 0;
 #endif
 
@@ -102,6 +103,7 @@ bool dcp_iomfb_rpc_call(struct dcp_iomfb_rpc *rpc, const char tag[4],
     offset = depth ? rpc->tx[depth - 1].end : 0;
 #ifdef AGX_SCANOUT_PANEL_SETTINGS
     given_up_before = rpc->given_up;
+    given_up_seen = given_up_before;
     if (depth)
         limit_us = 0;
     else if (given_up_before) {
@@ -140,7 +142,21 @@ bool dcp_iomfb_rpc_call(struct dcp_iomfb_rpc *rpc, const char tag[4],
 
     while (!frame->complete) {
 #ifdef AGX_SCANOUT_PANEL_SETTINGS
-        if (++pumps > rpc->max_pumps || rpc->pump(rpc->opaque) < 0 ||
+        int pumped = ++pumps > rpc->max_pumps ? -1 : rpc->pump(rpc->opaque);
+
+        if (limit_us && rpc->given_up != given_up_seen) {
+            /* A late answer was dropped: our own is the next one. */
+            const dcp_iomfb_rpc_u32 most =
+                DCP_IOMFB_RPC_AFTER_GIVEN_UP_US + DCP_IOMFB_RPC_AFTER_DROP_US;
+            dcp_iomfb_rpc_u64 until = rpc->now_us() - start + DCP_IOMFB_RPC_AFTER_DROP_US;
+
+            given_up_seen = rpc->given_up;
+            if (until > most)
+                until = most;
+            if (until > limit_us)
+                limit_us = (dcp_iomfb_rpc_u32)until;
+        }
+        if (pumped < 0 ||
             (limit_us && !frame->complete && rpc->now_us() - start >= limit_us)) {
             /* The answer may still come, unless one was dropped during this
              * call: then that was its own. */
