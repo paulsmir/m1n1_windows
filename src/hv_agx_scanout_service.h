@@ -122,6 +122,14 @@ struct hv_agx_scanout_platform_ops {
                              const struct hv_agx_scanout_emergency_surface *surface,
                              uint32_t swap_id, uint32_t latch_us);
     uint64_t (*now_us)(void *opaque);
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+    /* Starts the DCP clear swap of DISPLAY_POWER(BLANK); completion uses
+     * present_poll and present_latch_poll.  Absent: the command fails. */
+    bool (*display_blank_begin)(void *opaque, uint64_t *cookie);
+    /* The fail-safe lit the panel (ok) or could not (retried). */
+    void (*display_relight_report)(void *opaque, bool ok, uint32_t swap_id,
+                                   uint64_t dark_ms);
+#endif
 };
 
 enum hv_agx_scanout_service_state {
@@ -145,6 +153,10 @@ enum hv_agx_scanout_service_state {
     /* A1: the emergency swap is submitted / terminal (nothing runs again). */
     HV_AGX_SCANOUT_SERVICE_EMERGENCY_POLL,
     HV_AGX_SCANOUT_SERVICE_EMERGENCY,
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+    HV_AGX_SCANOUT_SERVICE_RELIGHT_POLL,
+    HV_AGX_SCANOUT_SERVICE_RELIGHT_LATCH_POLL,
+#endif
 };
 
 enum hv_agx_scanout_service_step_result {
@@ -189,6 +201,14 @@ struct hv_agx_scanout_service {
     uint64_t emergency_submit_us;
     uint32_t emergency_swap_id;
     struct hv_agx_scanout_emergency_surface emergency_surface;
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+    /* Display-power fail-safe: runs while the broker's panel is dark. */
+    bool dark_clock_armed;
+    uint32_t dark_beats_seen;
+    uint64_t dark_clock_ms;
+    uint64_t relights;
+    uint64_t relight_failures;
+#endif
 };
 
 void hv_agx_scanout_service_init(struct hv_agx_scanout_service *service,

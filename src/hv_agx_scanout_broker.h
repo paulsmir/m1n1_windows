@@ -62,6 +62,16 @@
 #define HV_AGX_SCANOUT_EMERGENCY_CAUSE_LATCH_FAILED 3u  /* latch poll error */
 #define HV_AGX_SCANOUT_EMERGENCY_CAUSE_LATCH_TIMEOUT 4u /* no latch within the deadline */
 
+/*
+ * Display power (panel dark and back).  Advertised only by a broker built with
+ * AGX_SCANOUT_DISPLAY_POWER on top of a V2 broker with the latch capabilities.
+ * Bit, registers, command and result 25 are the numbers allocated in November
+ * (gpu/b1-display-power 442f3bb2); bit 10 there meant brightness and is the
+ * emergency surface today, so brightness needs another bit when it is ported.
+ * Without the bit 0x150.. refuses access and command 6 is INVALID_COMMAND.
+ */
+#define HV_AGX_SCANOUT_CAP_DISPLAY_POWER (1u << 11)
+
 #define HV_AGX_SCANOUT_J313_WIDTH 2560u
 #define HV_AGX_SCANOUT_J313_HEIGHT 1600u
 #define HV_AGX_SCANOUT_J313_STRIDE 10240u
@@ -76,6 +86,10 @@
 /* V3 window: the V1/V2 window plus the V3 registers (0x400..0x540 of the
  * AGX broker page; the next user of the page starts at 0x600). */
 #define HV_AGX_SCANOUT_V3_MMIO_SIZE UINT64_C(0x140)
+/* Window with the display-power registers; 0x140..0x14f (brightness) and
+ * 0x158..0x15f refuse access. */
+#define HV_AGX_SCANOUT_DISPLAY_POWER_MMIO_OFFSET UINT64_C(0x150)
+#define HV_AGX_SCANOUT_DISPLAY_POWER_MMIO_SIZE UINT64_C(0x160)
 #define HV_AGX_SCANOUT_V3_LAYERS 2u
 #define HV_AGX_SCANOUT_V3_LAYER_RECORD_SIZE 0x40u
 /* DCP limits the V3 broker enforces (dcp_iomfb_present.h, Asahi plane.c):
@@ -145,6 +159,20 @@ enum hv_agx_scanout_register {
     /* u64 ro: surface offset of slot 1 while ACTIVE_SLOT1 was set by an
      * applied two-layer commit; 0 otherwise. */
     HV_AGX_SCANOUT_REG_ACTIVE_OFFSET_1 = 0x138,
+    /* ---- CAP_DISPLAY_POWER only ---- */
+    /* u32 rw: a write stages the argument of the next CMD_DISPLAY_POWER
+     * (enum hv_agx_scanout_display_power); a read returns the committed state
+     * (ON or BLANK). */
+    HV_AGX_SCANOUT_REG_DISPLAY_POWER = 0x150,
+    /* u32 ro: 1 while no lit picture was applied since the blank swap (also
+     * after ON), 0 otherwise. */
+    HV_AGX_SCANOUT_REG_PANEL_DARK = 0x154,
+};
+enum hv_agx_scanout_display_power {
+    HV_AGX_SCANOUT_DISPLAY_ON = 0,
+    HV_AGX_SCANOUT_DISPLAY_BLANK = 1,
+    /* Argument only: the guest is alive and still wants the panel dark. */
+    HV_AGX_SCANOUT_DISPLAY_RENEW = 2,
 };
 /* Field offsets inside a V3 layer record (little-endian). */
 enum hv_agx_scanout_layer_field {
@@ -179,7 +207,30 @@ enum hv_agx_scanout_command {
      * SWAP_ID, IRQ_LATCHED) once for the whole commit; ACTIVE_OFFSET is
      * record 0's surface, ACTIVE_OFFSET_1 record 1's. */
     HV_AGX_SCANOUT_CMD_COMMIT_LAYERS = 4,
+    /*
+     * CAP_DISPLAY_POWER: REG_DISPLAY_POWER argument.  (5 = SET_BRIGHTNESS on
+     * the brightness branch, not implemented here.)
+     * BLANK in ACTIVE: one DCP clear swap (every surface null, backlight value
+     *   0 and power 0) completed by the V2 receipt and latch; ACTIVE_OFFSET 0,
+     *   slot 1 counts as removed at the latch.  Then PRESENT/COMMIT_LAYERS are
+     *   refused (RESULT_DISPLAY_BLANK).  BLANK while dark: receipt at once.
+     * ON: receipt at once, no swap; the next present lights the panel (every
+     *   present carries the fixed backlight).
+     * RENEW: receipt at once while BLANK; RESULT_DISPLAY_LEASE_LOST otherwise.
+     * Fail-safe, run by the scanout service without the guest: a dark panel
+     * needs a DISPLAY_POWER command at least every
+     * HV_AGX_SCANOUT_BLANK_LEASE_MS; after ON a present must be applied within
+     * HV_AGX_SCANOUT_ON_LIGHT_MS.  Otherwise the service shows the last lit
+     * picture again and the state becomes ON.
+     * Refused: READY or no picture yet (INVALID_SURFACE), UNREGISTERED
+     * (INVALID_POOL), other arguments (INVALID_COMMAND): terminal; a request
+     * pending or the last swap not latched: BUSY.
+     */
+    HV_AGX_SCANOUT_CMD_DISPLAY_POWER = 6,
 };
+/* Longest dark time without a sign of life from the guest driver. */
+#define HV_AGX_SCANOUT_BLANK_LEASE_MS UINT64_C(20000)
+#define HV_AGX_SCANOUT_ON_LIGHT_MS UINT64_C(2000)
 
 enum hv_agx_scanout_state {
     HV_AGX_SCANOUT_UNREGISTERED = 0,
@@ -220,6 +271,10 @@ enum hv_agx_scanout_result {
     /* A V2 PRESENT while slot 1 may be on screen: the one-slot swap would
      * leave it there.  Commit one layer (the removal) first. */
     HV_AGX_SCANOUT_RESULT_SLOT1_LATCHED = 24,
+    /* PRESENT or COMMIT_LAYERS while DISPLAY_POWER reads BLANK (terminal). */
+    HV_AGX_SCANOUT_RESULT_DISPLAY_BLANK = 25,
+    /* RENEW when the panel is not blank: the fail-safe lit it (terminal). */
+    HV_AGX_SCANOUT_RESULT_DISPLAY_LEASE_LOST = 26,
 };
 
 /* One validated V3 layer record. */
@@ -326,6 +381,18 @@ struct hv_agx_scanout_broker {
     /* A1: HV_AGX_SCANOUT_EMERGENCY_*; written by the doorbell (IDLE ->
      * REQUESTED) and by the scanout service (REQUESTED -> terminal). */
     uint32_t emergency_status;
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+    uint32_t display_power_staging;
+    uint32_t display_power; /* committed: ON or BLANK */
+    bool panel_dark;
+    /* Every accepted DISPLAY_POWER command; the service's lease clock
+     * restarts when it changes. */
+    uint32_t display_power_beats;
+    /* The last applied PRESENT/COMMIT_LAYERS: what the fail-safe shows. */
+    struct hv_agx_scanout_request lit_request;
+    bool lit_valid;
+    bool latch_rollback_dark;
+#endif
 };
 
 void hv_agx_scanout_broker_init(struct hv_agx_scanout_broker *broker);
@@ -342,6 +409,12 @@ bool hv_agx_scanout_broker_enable_two_layers(struct hv_agx_scanout_broker *broke
 /* A1: advertises CAP_EMERGENCY_SURFACE.  Only before any pool is
  * registered; false otherwise. */
 bool hv_agx_scanout_broker_enable_emergency(struct hv_agx_scanout_broker *broker);
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+/* Advertises CAP_DISPLAY_POWER.  Same preconditions as two layers. */
+bool hv_agx_scanout_broker_enable_display_power(struct hv_agx_scanout_broker *broker);
+/* Service: the fail-safe swap showed lit_request; the panel is lit and ON. */
+void hv_agx_scanout_broker_relit(struct hv_agx_scanout_broker *broker);
+#endif
 bool hv_agx_scanout_broker_mmio(struct hv_agx_scanout_broker *broker, uint64_t offset,
                                 uint64_t *value, bool write, unsigned width);
 bool hv_agx_scanout_broker_take_pending(struct hv_agx_scanout_broker *broker,

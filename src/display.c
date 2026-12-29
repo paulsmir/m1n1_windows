@@ -1658,3 +1658,27 @@ bool display_shutdown_complete(void)
 {
     return !dcp && !iboot;
 }
+
+/* Last in the file: assert() above compiles its line number in, and a build
+ * without the flag stays byte-identical. */
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+bool display_scanout_blank_begin(u64 *cookie)
+{
+    int owner_swap_id;
+
+    if (!cookie || scanout_swap_active || !display_scanout_ready() ||
+        !dcp_iomfb_owner_active(dcp))
+        return false;
+    owner_swap_id = dcp_iomfb_owner_blank(dcp);
+    if (owner_swap_id <= 0)
+        return false;
+    scanout_owner_swap_id = (u32)owner_swap_id;
+    scanout_owner_surface_iova = 0;
+    scanout_swap_active = true;
+    scanout_quiescing = false;
+    if (++scanout_cookie == 0)
+        ++scanout_cookie;
+    *cookie = scanout_cookie;
+    return true;
+}
+#endif

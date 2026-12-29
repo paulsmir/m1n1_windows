@@ -283,6 +283,29 @@ bool dcp_iomfb_present_build_slots_v13_5(
     wire->swap.backlight_power = 0x40;
     return true;
 }
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+bool dcp_iomfb_present_build_blank_v13_5(struct dcp_iomfb_present_request *request)
+{
+    struct iomfb_submit_v13_5 *wire;
+
+    if (!request)
+        return false;
+    memset(request, 0, sizeof(*request));
+    wire = (struct iomfb_submit_v13_5 *)request->bytes;
+    wire->swap.flags_1 = 0x861202;
+    wire->swap.flags_2 = 0x04;
+    wire->swap.swap_enabled = SET_BACKGROUND | 0x7u;
+    wire->swap.swap_completed = wire->swap.swap_enabled;
+    wire->swap.background_color = 0;
+    wire->swap.backlight_unknown = 1;
+    wire->swap.backlight_value = 0;
+    wire->swap.backlight_power = 0;
+    for (unsigned i = 0; i < SURFACES; i++) wire->surface_null[i] = 1;
+    for (unsigned i = 0; i < SECONDARY_SURFACES; i++) wire->secondary_null[i] = 1;
+    wire->unknown_u32_pointer_null = wire->unknown_u32_out_null = 1;
+    return true;
+}
+#endif
 bool dcp_iomfb_present_set_swap_id_v13_5(struct dcp_iomfb_present_request *request,
                                           uint32_t swap_id)
 {

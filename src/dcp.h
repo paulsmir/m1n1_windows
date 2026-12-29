@@ -85,6 +85,11 @@ int dcp_iomfb_owner_poll_latch(dcp_dev_t *dcp, u32 expected_swap_id);
 /* RQ-2: stop expecting the D589 of swap_id; its late D589 is ignored by id
  * and counted in iomfb_late_latches_ignored. */
 void dcp_iomfb_owner_abandon_swap(dcp_dev_t *dcp, u32 swap_id);
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+/* Display power: one clear swap (dcp_iomfb_present_build_blank_v13_5); swap id
+ * or -1, latch as a present. */
+int dcp_iomfb_owner_blank(dcp_dev_t *dcp);
+#endif
 /* destination: panel rectangle the source is scaled into; NULL = identity. */
 int dcp_iomfb_owner_present(dcp_dev_t *dcp, u64 surface_iova, u32 width,
                             u32 height, u32 stride, u32 dcp_format,

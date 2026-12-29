@@ -68,6 +68,15 @@ bool dcp_iomfb_present_build_slots_v13_5(
     struct dcp_iomfb_present_request *request,
     const struct dcp_iomfb_present_layer layers[DCP_IOMFB_J313_LAYERS],
     bool clear_boot_surfaces, uint32_t remove_mask);
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+/* Panel dark: the clear swap Asahi sends first in iomfb_poweroff
+ * (iomfb_template.c:888-935): layers 0-2 enabled with every surface null,
+ * black background, bl_unk 1, backlight value 0 and backlight power 0.  The
+ * other swap-global words are those of the one-slot builder above.  It is
+ * the only builder with backlight power 0.  DCP and the pipe stay on: the
+ * A467/A457/A472 power-off that follows in Asahi is not done here. */
+bool dcp_iomfb_present_build_blank_v13_5(struct dcp_iomfb_present_request *request);
+#endif
 bool dcp_iomfb_present_set_swap_id_v13_5(
     struct dcp_iomfb_present_request *request, uint32_t swap_id);
 bool dcp_iomfb_present_parse_start_v13_5(
