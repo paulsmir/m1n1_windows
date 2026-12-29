@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "hv_agx_scanout_broker.h"
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+#include "dcp_backlight_dac.h"
+#endif
 
 #include <string.h>
 
@@ -166,6 +169,155 @@ static bool display_power_command(struct hv_agx_scanout_broker *broker,
 }
 #endif
 
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+static bool brightness_advertised(const struct hv_agx_scanout_broker *broker)
+{
+    return (broker->capabilities & HV_AGX_SCANOUT_CAP_BRIGHTNESS) != 0;
+}
+
+/* C1: every swap the broker queues carries the committed target.  Without
+ * the capability BacklightDac stays 0 and the builder default is used. */
+static void stamp_backlight(const struct hv_agx_scanout_broker *broker,
+                            struct hv_agx_scanout_request *request)
+{
+    if (!brightness_advertised(broker)) {
+        request->BacklightMnits = 0;
+        request->BacklightDac = 0;
+        return;
+    }
+    request->BacklightMnits = broker->brightness_target_mnits;
+    request->BacklightDac =
+        dcp_backlight_mnits_to_dac(broker->brightness_target_mnits);
+}
+
+static bool color_advertised(const struct hv_agx_scanout_broker *broker)
+{
+    return (broker->capabilities & HV_AGX_SCANOUT_CAP_COLOR_MATRIX) != 0;
+}
+
+static void color_identity(uint64_t matrix[HV_AGX_SCANOUT_COLOR_ENTRIES])
+{
+    for (unsigned i = 0; i < HV_AGX_SCANOUT_COLOR_ENTRIES; i++)
+        matrix[i] = i % 4 == 0 ? HV_AGX_SCANOUT_COLOR_ONE : 0;
+}
+
+static bool color_valid(const uint64_t matrix[HV_AGX_SCANOUT_COLOR_ENTRIES])
+{
+    uint64_t largest = 0;
+
+    for (unsigned row = 0; row < 3; row++) {
+        uint64_t sum = 0;
+
+        for (unsigned column = 0; column < 3; column++) {
+            uint64_t entry = matrix[row * 3 + column];
+
+            if (entry > HV_AGX_SCANOUT_COLOR_ONE)
+                return false;
+            sum += entry;
+        }
+        if (sum > largest)
+            largest = sum;
+    }
+    return largest >= HV_AGX_SCANOUT_COLOR_MIN_ROW_SUM;
+}
+
+/* Every swap carries the matrix once one was set; a RELEASE carries identity,
+ * so the next owner of the panel is not left tinted. */
+static void stamp_color(const struct hv_agx_scanout_broker *broker,
+                        struct hv_agx_scanout_request *request)
+{
+    request->ColorValid = color_advertised(broker) && broker->color_set;
+    if (!request->ColorValid)
+        memset(request->ColorMatrix, 0, sizeof(request->ColorMatrix));
+    else if (request->Command == HV_AGX_SCANOUT_CMD_RELEASE)
+        color_identity(request->ColorMatrix);
+    else
+        memcpy(request->ColorMatrix, broker->color_target,
+               sizeof(request->ColorMatrix));
+}
+
+static void accept_immediately(struct hv_agx_scanout_broker *broker,
+                               uint64_t sequence)
+{
+    broker->highest_sequence = sequence;
+    broker->receipt_sequence = sequence;
+    broker->result = HV_AGX_SCANOUT_RESULT_OK;
+    broker->accepted_requests++;
+}
+
+void hv_agx_scanout_broker_stamp_settings(const struct hv_agx_scanout_broker *broker,
+                                          struct hv_agx_scanout_request *request)
+{
+    stamp_backlight(broker, request);
+    stamp_color(broker, request);
+}
+
+/* Dark from the applied blank swap until a picture is applied, so also after
+ * ON: a replay would light the panel with an old picture. */
+static bool panel_is_dark(const struct hv_agx_scanout_broker *broker)
+{
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+    return broker->panel_dark ||
+           broker->display_power == HV_AGX_SCANOUT_DISPLAY_BLANK;
+#else
+    (void)broker;
+    return false;
+#endif
+}
+
+/* C1: SET_BRIGHTNESS and SET_COLOR_MATRIX.  Returns true when the request was
+ * fully handled here; false when a replay swap must be queued (broker->pending
+ * is set).  The outcome depends on the state and on a dark panel alone (no value
+ * shortcut): READY, UNREGISTERED or dark stores, ACTIVE and lit swaps. */
+static bool set_and_replay(struct hv_agx_scanout_broker *broker, uint32_t command,
+                           uint64_t sequence)
+{
+    const bool color = command == HV_AGX_SCANOUT_CMD_SET_COLOR_MATRIX;
+    const bool active = broker->state == HV_AGX_SCANOUT_ACTIVE;
+    const bool replay = active && !panel_is_dark(broker);
+
+    if (color && !color_valid(broker->color_staging)) {
+        reject_terminal(broker, HV_AGX_SCANOUT_RESULT_COLOR_MATRIX, sequence);
+        return true;
+    }
+    if (!active && broker->state != HV_AGX_SCANOUT_UNREGISTERED &&
+        broker->state != HV_AGX_SCANOUT_READY) {
+        reject_terminal(broker, HV_AGX_SCANOUT_RESULT_INVALID_SURFACE, sequence);
+        return true;
+    }
+    if (replay && !broker->last_applied_valid) {
+        reject_terminal(broker, HV_AGX_SCANOUT_RESULT_INVALID_SURFACE, sequence);
+        return true;
+    }
+    /* One swap in flight: the previous swap must have latched. */
+    if (replay && broker->latched_sequence != broker->applied_sequence) {
+        reject(broker, HV_AGX_SCANOUT_RESULT_BUSY);
+        return true;
+    }
+    if (color) {
+        memcpy(broker->color_target, broker->color_staging,
+               sizeof(broker->color_target));
+        broker->color_set = true;
+    } else {
+        broker->brightness_target_mnits =
+            dcp_backlight_clamp_mnits(broker->brightness_staging_mnits);
+    }
+    if (!replay) {
+        /* No picture on the panel: the next one carries it. */
+        accept_immediately(broker, sequence);
+        return true;
+    }
+    broker->pending = broker->last_applied;
+    broker->pending.ReplayCommand = broker->last_applied.Command;
+    broker->pending.Command = command;
+    broker->pending.Sequence = sequence;
+    /* The replay never changes which slots are on screen. */
+    broker->pending.RemoveSlot1 = false;
+    hv_agx_scanout_broker_stamp_settings(broker, &broker->pending);
+    return false;
+}
+#endif
+
 static bool scale_ok(uint32_t source, uint32_t destination)
 {
     return (uint64_t)destination <= (uint64_t)HV_AGX_SCANOUT_V3_MAX_SCALE * source &&
@@ -297,6 +449,22 @@ static bool submit(struct hv_agx_scanout_broker *broker, uint32_t command)
         broker->accepted_requests++;
         return true;
     }
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+    if ((command == HV_AGX_SCANOUT_CMD_SET_BRIGHTNESS &&
+         brightness_advertised(broker)) ||
+        (command == HV_AGX_SCANOUT_CMD_SET_COLOR_MATRIX &&
+         color_advertised(broker))) {
+        if (set_and_replay(broker, command, sequence))
+            return true;
+        broker->state_before_pending = broker->state;
+        broker->state = HV_AGX_SCANOUT_PENDING;
+        broker->highest_sequence = sequence;
+        broker->pending_taken = false;
+        broker->result = HV_AGX_SCANOUT_RESULT_OK;
+        broker->accepted_requests++;
+        return true;
+    }
+#endif
 #ifdef AGX_SCANOUT_DISPLAY_POWER
     if (command == HV_AGX_SCANOUT_CMD_DISPLAY_POWER &&
         display_power_advertised(broker)) {
@@ -421,6 +589,10 @@ static bool submit(struct hv_agx_scanout_broker *broker, uint32_t command)
         /* Slot-1 transition (b): RELEASE quiesces both slots. */
         broker->pending.RemoveSlot1 = broker->slot1_latched;
     }
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+    if (command != HV_AGX_SCANOUT_CMD_REGISTER_POOL)
+        hv_agx_scanout_broker_stamp_settings(broker, &broker->pending);
+#endif
     broker->state_before_pending = broker->state;
     broker->state = command == HV_AGX_SCANOUT_CMD_RELEASE ? HV_AGX_SCANOUT_QUIESCING
                                                           : HV_AGX_SCANOUT_PENDING;
@@ -443,6 +615,12 @@ void hv_agx_scanout_broker_init(struct hv_agx_scanout_broker *broker)
     broker->result = HV_AGX_SCANOUT_RESULT_OK;
     broker->pool_size = HV_AGX_SCANOUT_J313_POOL_SIZE;
     reset_destination(broker);
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+    broker->brightness_staging_mnits = DCP_BACKLIGHT_DEFAULT_MNITS;
+    broker->brightness_target_mnits = DCP_BACKLIGHT_DEFAULT_MNITS;
+    color_identity(broker->color_staging);
+    color_identity(broker->color_target);
+#endif
 }
 
 bool hv_agx_scanout_broker_set_pool_size(struct hv_agx_scanout_broker *broker,
@@ -550,6 +728,103 @@ static bool emergency_mmio(struct hv_agx_scanout_broker *broker, uint64_t *value
         broker->emergency_status = HV_AGX_SCANOUT_EMERGENCY_REQUESTED;
     return true;
 }
+
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+bool hv_agx_scanout_broker_enable_brightness(struct hv_agx_scanout_broker *broker)
+{
+    if (!broker || broker->abi_version != HV_AGX_SCANOUT_ABI_VERSION_V2 ||
+        (broker->capabilities & HV_AGX_SCANOUT_V2_LATCH_CAPABILITIES) !=
+            HV_AGX_SCANOUT_V2_LATCH_CAPABILITIES ||
+        broker->state != HV_AGX_SCANOUT_UNREGISTERED)
+        return false;
+    broker->capabilities |= HV_AGX_SCANOUT_CAP_BRIGHTNESS;
+    return true;
+}
+
+bool hv_agx_scanout_broker_enable_color_matrix(struct hv_agx_scanout_broker *broker)
+{
+    if (!broker || broker->abi_version != HV_AGX_SCANOUT_ABI_VERSION_V2 ||
+        (broker->capabilities & HV_AGX_SCANOUT_V2_LATCH_CAPABILITIES) !=
+            HV_AGX_SCANOUT_V2_LATCH_CAPABILITIES ||
+        broker->state != HV_AGX_SCANOUT_UNREGISTERED)
+        return false;
+    broker->capabilities |= HV_AGX_SCANOUT_CAP_COLOR_MATRIX;
+    return true;
+}
+
+/* Only decoded while CAP_COLOR_MATRIX is advertised. */
+static bool color_mmio(struct hv_agx_scanout_broker *broker, uint64_t offset,
+                       uint64_t *value, bool write, unsigned width)
+{
+    if (!color_advertised(broker) || offset < HV_AGX_SCANOUT_REG_COLOR_MATRIX ||
+        offset >= HV_AGX_SCANOUT_COLOR_MMIO_SIZE)
+        return false;
+    if (offset < HV_AGX_SCANOUT_REG_COLOR_STATUS) {
+        unsigned index = (unsigned)((offset - HV_AGX_SCANOUT_REG_COLOR_MATRIX) / 8);
+
+        if (width != 3 || (offset & 7))
+            return false;
+        if (write)
+            broker->color_staging[index] = *value;
+        else
+            *value = broker->color_target[index];
+        return true;
+    }
+    if (width != 2 || write || (offset & 3))
+        return false;
+    *value = offset == HV_AGX_SCANOUT_REG_COLOR_STATUS ? broker->color_status
+                                                       : broker->color_return;
+    return true;
+}
+
+/* C1 registers; only decoded while CAP_BRIGHTNESS is advertised. */
+static bool brightness_mmio(struct hv_agx_scanout_broker *broker, uint64_t offset,
+                            uint64_t *value, bool write, unsigned width)
+{
+    if (!brightness_advertised(broker) ||
+        offset >= HV_AGX_SCANOUT_BRIGHTNESS_MMIO_SIZE || width != 2 ||
+        (offset & 3))
+        return false;
+    switch (offset) {
+    case HV_AGX_SCANOUT_REG_TARGET_MNITS:
+        if (write)
+            broker->brightness_staging_mnits = (uint32_t)*value;
+        else
+            *value = broker->brightness_target_mnits;
+        return true;
+    case HV_AGX_SCANOUT_REG_APPLIED_MNITS:
+        if (write)
+            return false;
+        *value = broker->brightness_applied_mnits;
+        return true;
+    case HV_AGX_SCANOUT_REG_BRIGHTNESS_RANGE:
+        if (write)
+            return false;
+        *value = HV_AGX_SCANOUT_BRIGHTNESS_RANGE_PACK(
+            DCP_BACKLIGHT_MIN_MNITS / 1000u, DCP_BACKLIGHT_MAX_MNITS / 1000u);
+        return true;
+    case HV_AGX_SCANOUT_REG_BOOT_MNITS:
+        if (write)
+            return false;
+        *value = broker->brightness_boot_mnits;
+        return true;
+    default:
+        return false;
+    }
+}
+
+#ifdef AGX_SCANOUT_DISPLAY_POWER
+void hv_agx_scanout_broker_relit_settings(struct hv_agx_scanout_broker *broker,
+                                          const struct hv_agx_scanout_request *shown)
+{
+    /* Slot 1 is empty now: sending last_applied again could light it. */
+    broker->last_applied = *shown;
+    broker->last_applied.RemoveSlot1 = false;
+    broker->last_applied_valid = true;
+    broker->brightness_applied_mnits = shown->BacklightMnits;
+}
+#endif
+#endif
 
 /* V3 registers; only decoded while CAP_TWO_LAYERS is advertised. */
 static bool v3_layer_field(uint64_t offset, unsigned *index, uint64_t *field)
@@ -773,9 +1048,17 @@ bool hv_agx_scanout_broker_mmio(struct hv_agx_scanout_broker *broker, uint64_t o
 {
     if (!broker || !value)
         return false;
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+    if (offset >= HV_AGX_SCANOUT_REG_COLOR_MATRIX)
+        return color_mmio(broker, offset, value, write, width);
+#endif
 #ifdef AGX_SCANOUT_DISPLAY_POWER
     if (offset >= HV_AGX_SCANOUT_DISPLAY_POWER_MMIO_OFFSET)
         return display_power_mmio(broker, offset, value, write, width);
+#endif
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+    if (offset >= HV_AGX_SCANOUT_V3_MMIO_SIZE)
+        return brightness_mmio(broker, offset, value, write, width);
 #endif
     if (offset >= HV_AGX_SCANOUT_MMIO_SIZE)
         return v3_mmio(broker, offset, value, write, width);
@@ -910,6 +1193,10 @@ bool hv_agx_scanout_broker_complete_present(struct hv_agx_scanout_broker *broker
 #ifdef AGX_SCANOUT_DISPLAY_POWER
         !completion_matches(broker, sequence, HV_AGX_SCANOUT_CMD_DISPLAY_POWER) &&
 #endif
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+        !completion_matches(broker, sequence, HV_AGX_SCANOUT_CMD_SET_BRIGHTNESS) &&
+        !completion_matches(broker, sequence, HV_AGX_SCANOUT_CMD_SET_COLOR_MATRIX) &&
+#endif
         !completion_matches(broker, sequence, HV_AGX_SCANOUT_CMD_COMMIT_LAYERS))
         return false;
     /* Slot-1 transition (c): a two-layer commit that reached the service
@@ -926,6 +1213,10 @@ bool hv_agx_scanout_broker_complete_present(struct hv_agx_scanout_broker *broker
         broker->latch_rollback_applied_sequence = broker->applied_sequence;
         broker->latch_rollback_active_offset = broker->active_offset;
         broker->latch_rollback_active_offset_1 = broker->active_offset_1;
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+        broker->latch_rollback_last_applied = broker->last_applied;
+        broker->latch_rollback_last_applied_valid = broker->last_applied_valid;
+#endif
         broker->active_offset = broker->pending.SurfaceOffset;
         broker->swap_id = swap_id;
         broker->applied_sequence = sequence;
@@ -943,11 +1234,28 @@ bool hv_agx_scanout_broker_complete_present(struct hv_agx_scanout_broker *broker
             if (broker->slot1_latched)
                 broker->slot1_removal_sequence = sequence;
         } else {
-            broker->lit_request = broker->pending;
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+            /* A replay is no picture of its own: the fail-safe keeps the
+             * present behind it. */
+            if (!hv_agx_scanout_is_replay(broker->pending.Command))
+#endif
+                broker->lit_request = broker->pending;
             broker->lit_valid = true;
             broker->latch_rollback_dark = broker->panel_dark;
             broker->panel_dark = false;
         }
+#endif
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+        /* C1: the request a later SET_BRIGHTNESS sends again (a replay or a
+         * BLANK is none), and the backlight this swap carries until its latch
+         * (0 for a BLANK). */
+        if (broker->pending.Command == HV_AGX_SCANOUT_CMD_PRESENT ||
+            broker->pending.Command == HV_AGX_SCANOUT_CMD_COMMIT_LAYERS) {
+            broker->last_applied = broker->pending;
+            broker->last_applied.RemoveSlot1 = false;
+            broker->last_applied_valid = true;
+        }
+        broker->brightness_inflight_mnits = broker->pending.BacklightMnits;
 #endif
     } else {
         if (result == HV_AGX_SCANOUT_RESULT_OK)
@@ -973,6 +1281,9 @@ bool hv_agx_scanout_broker_mark_latched(struct hv_agx_scanout_broker *broker,
         return false;
     broker->latched_sequence = sequence;
     broker->irq_status |= HV_AGX_SCANOUT_IRQ_LATCHED;
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+    broker->brightness_applied_mnits = broker->brightness_inflight_mnits;
+#endif
     /* Slot-1 transition (d): the D589 of the removal swap. */
     if (broker->slot1_removal_sequence == sequence) {
         broker->slot1_latched = false;
@@ -996,6 +1307,10 @@ bool hv_agx_scanout_broker_fail_latch(struct hv_agx_scanout_broker *broker,
     broker->swap_id = broker->latch_rollback_swap_id;
     broker->active_offset = broker->latch_rollback_active_offset;
     broker->active_offset_1 = broker->latch_rollback_active_offset_1;
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+    broker->last_applied = broker->latch_rollback_last_applied;
+    broker->last_applied_valid = broker->latch_rollback_last_applied_valid;
+#endif
     if (broker->slot1_removal_sequence == sequence)
         broker->slot1_removal_sequence = 0;
 #ifdef AGX_SCANOUT_DISPLAY_POWER
@@ -1060,6 +1375,13 @@ bool hv_agx_scanout_broker_complete_release(struct hv_agx_scanout_broker *broker
         broker->display_power = HV_AGX_SCANOUT_DISPLAY_ON;
         broker->panel_dark = false;
         broker->lit_valid = false;
+#endif
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+        /* C1: the proven quiesce swap carried the target; nothing is left
+         * to replay. */
+        broker->brightness_applied_mnits = broker->pending.BacklightMnits;
+        broker->last_applied_valid = false;
+        color_identity(broker->color_target);
 #endif
     } else {
         broker->state = broker->state_before_pending;

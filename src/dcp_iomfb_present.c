@@ -306,6 +306,30 @@ bool dcp_iomfb_present_build_blank_v13_5(struct dcp_iomfb_present_request *reque
     return true;
 }
 #endif
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+bool dcp_iomfb_present_set_backlight_v13_5(
+    struct dcp_iomfb_present_request *request, uint32_t dac)
+{
+    struct iomfb_submit_v13_5 *wire;
+
+    if (!request || dac < DCP_IOMFB_BACKLIGHT_MIN_DAC)
+        return false;
+    wire = (struct iomfb_submit_v13_5 *)request->bytes;
+    if (wire->swap.backlight_unknown != 1 || wire->swap.backlight_power != 0x40)
+        return false;
+    wire->swap.backlight_value = dac;
+    return true;
+}
+void dcp_iomfb_set_matrix_build_v13_5(
+    uint8_t input[DCP_IOMFB_V13_5_SET_MATRIX_SIZE], const uint64_t matrix[9])
+{
+    memset(input, 0, DCP_IOMFB_V13_5_SET_MATRIX_SIZE);
+    input[0] = DCP_IOMFB_COLOR_MATRIX_LOCATION;
+    for (unsigned i = 0; i < 9; i++)
+        for (unsigned byte = 0; byte < 8; byte++)
+            input[4 + i * 8 + byte] = (uint8_t)(matrix[i] >> (byte * 8));
+}
+#endif
 bool dcp_iomfb_present_set_swap_id_v13_5(struct dcp_iomfb_present_request *request,
                                           uint32_t swap_id)
 {

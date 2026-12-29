@@ -611,6 +611,27 @@ static void scanout_unmap(void *opaque, enum hv_agx_scanout_dart dart,
     display_scanout_unmap((unsigned)dart, iova, size);
 }
 
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+/* Backlight and colour matrix of a request, before its swap is built. */
+static bool scanout_apply_settings(const struct hv_agx_scanout_request *request)
+{
+    if (request->ColorValid)
+        display_scanout_set_color(request->ColorMatrix);
+    return display_scanout_set_backlight(request->BacklightDac);
+}
+
+/* After a swap was started (or refused): what DCP said to the matrix. */
+static bool scanout_note_color(bool started)
+{
+    scanout_broker.color_status =
+        display_scanout_color_status(&scanout_broker.color_return);
+    return started;
+}
+#else
+#define scanout_apply_settings(request) true
+#define scanout_note_color(started) (started)
+#endif
+
 static bool scanout_present_begin(void *opaque, uint64_t surface_iova,
                                   const struct hv_agx_scanout_request *request,
                                   uint64_t *cookie)
@@ -618,7 +639,7 @@ static bool scanout_present_begin(void *opaque, uint64_t surface_iova,
     dcp_rect_t destination;
 
     (void)opaque;
-    if (!request)
+    if (!request || !scanout_apply_settings(request))
         return false;
     /* rc106: the broker validated the rectangle against the J313 panel; the
      * display layer checks it against the live panel again. */
@@ -628,10 +649,10 @@ static bool scanout_present_begin(void *opaque, uint64_t surface_iova,
         .x = request->DestX,
         .y = request->DestY,
     };
-    return display_scanout_present_begin(
+    return scanout_note_color(display_scanout_present_begin(
         surface_iova, request->Width, request->Height, request->Stride,
         request->Format == HV_AGX_SCANOUT_FORMAT_RGBA8888, &destination,
-        cookie);
+        cookie));
 }
 
 /* S2 (broker ABI V3): the broker validated every record against the pool,
@@ -645,16 +666,21 @@ static bool scanout_present_layers_begin(void *opaque, uint64_t pool_iova,
     uint32_t remove_mask = 0;
 
     (void)opaque;
-    if (!hv_agx_scanout_request_to_dcp_layers(request, pool_iova, layers,
+    if (!request || !scanout_apply_settings(request) ||
+        !hv_agx_scanout_request_to_dcp_layers(request, pool_iova, layers,
                                               &remove_mask))
         return false;
-    return display_scanout_present_layers_begin(layers, remove_mask, cookie);
+    return scanout_note_color(
+        display_scanout_present_layers_begin(layers, remove_mask, cookie));
 }
 
 static bool scanout_quiesce_slot1_begin(void *opaque, uint64_t *cookie)
 {
     (void)opaque;
-    return display_scanout_quiesce_slot1_begin(cookie);
+    /* C1: the RELEASE request the service is running carries the target. */
+    if (!scanout_apply_settings(&scanout_service.request))
+        return false;
+    return scanout_note_color(display_scanout_quiesce_slot1_begin(cookie));
 }
 
 #ifdef EXP806_SCANOUT_PATTERN
@@ -822,7 +848,10 @@ static void scanout_present_latch_abandon(void *opaque, uint32_t swap_id)
 static bool scanout_quiesce_begin(void *opaque, uint64_t *cookie)
 {
     (void)opaque;
-    return display_scanout_quiesce_begin(cookie);
+    /* C1: the RELEASE request the service is running carries the target. */
+    if (!scanout_apply_settings(&scanout_service.request))
+        return false;
+    return scanout_note_color(display_scanout_quiesce_begin(cookie));
 }
 
 static enum hv_agx_scanout_async_result scanout_quiesce_poll(void *opaque,
@@ -850,6 +879,11 @@ static bool scanout_emergency_begin(void *opaque, bool remove_slot1,
 
     (void)opaque;
     memset(&chosen, 0, sizeof(chosen));
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+    /* The service stamped its request.  A level stored while the panel was dark
+     * never reached DCP; the picture is shown whatever DCP says to it. */
+    (void)display_scanout_set_backlight(scanout_service.request.BacklightDac);
+#endif
     ok = display_scanout_emergency_begin(remove_slot1, cookie, &chosen, &kind, &id);
     surface->kind = kind == DISPLAY_RELEASE_SURFACE_GUEST
                         ? HV_AGX_SCANOUT_EMERGENCY_SURFACE_GUEST
@@ -1111,11 +1145,7 @@ static bool handle_agx_power_broker_locked(struct exc_info *ctx, u64 addr, u64 *
     /* The V3 window is decoded only while CAP_TWO_LAYERS is advertised; the
      * broker refuses 0xa8.. otherwise, as the power broker did before. */
     if (offset >= HV_AGX_SCANOUT_MMIO_OFFSET &&
-#ifdef AGX_SCANOUT_DISPLAY_POWER
-        offset < HV_AGX_SCANOUT_MMIO_OFFSET + HV_AGX_SCANOUT_DISPLAY_POWER_MMIO_SIZE) {
-#else
-        offset < HV_AGX_SCANOUT_MMIO_OFFSET + HV_AGX_SCANOUT_V3_MMIO_SIZE) {
-#endif
+        offset < HV_AGX_SCANOUT_MMIO_OFFSET + HV_AGX_SCANOUT_WINDOW_SIZE) {
         broker_lock_enter(&ticket, BROKER_CLASS_SCANOUT);
         handled = hv_agx_scanout_broker_mmio(
             &scanout_broker, offset - HV_AGX_SCANOUT_MMIO_OFFSET, value, write,
@@ -1212,6 +1242,14 @@ bool hv_agx_g2_resources_map(void)
                    (unsigned long)HV_AGX_SCANOUT_BLANK_LEASE_MS);
 #endif
         (void)hv_agx_scanout_broker_enable_emergency(&scanout_broker);
+#ifdef AGX_SCANOUT_BRIGHTNESS
+        if (hv_agx_scanout_broker_enable_brightness(&scanout_broker))
+            printf("HV: AGX scanout CAP_BRIGHTNESS advertised\n");
+#endif
+#ifdef AGX_SCANOUT_COLOR_MATRIX
+        if (hv_agx_scanout_broker_enable_color_matrix(&scanout_broker))
+            printf("HV: AGX scanout CAP_COLOR_MATRIX advertised\n");
+#endif
     } else {
         hv_agx_scanout_broker_init(&scanout_broker);
         printf("HV: AGX scanout stays ABI v1 without a proven latch source\n");

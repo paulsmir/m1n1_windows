@@ -130,6 +130,13 @@ struct hv_agx_scanout_platform_ops {
     void (*display_relight_report)(void *opaque, bool ok, uint32_t swap_id,
                                    uint64_t dark_ms);
 #endif
+    /* C1: request->BacklightDac (0 = builder default) reaches DCP with the
+     * swap present_begin, present_layers_begin and the quiesce ops start.
+     * A SET_BRIGHTNESS request (ReplayCommand PRESENT or COMMIT_LAYERS)
+     * reaches present_begin / present_layers_begin as that command; it
+     * needs now_ms (spacing HV_AGX_SCANOUT_BRIGHTNESS_MIN_INTERVAL_MS) and
+     * fails closed without it.  SET_COLOR_MATRIX likewise; the ops send
+     * request->ColorMatrix to DCP before the swap when ColorValid. */
 };
 
 enum hv_agx_scanout_service_state {
@@ -208,6 +215,11 @@ struct hv_agx_scanout_service {
     uint64_t dark_clock_ms;
     uint64_t relights;
     uint64_t relight_failures;
+#endif
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+    /* C1: start time of the last brightness-only swap (rate limit). */
+    bool brightness_swap_started;
+    uint64_t brightness_swap_ms;
 #endif
 };
 

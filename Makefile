@@ -445,6 +445,34 @@ CFG += AGX_SCANOUT_DISPLAY_POWER
 CFLAGS += -DAGX_SCANOUT_DISPLAY_POWER=
 endif
 
+# C1: scanout broker CAP_BRIGHTNESS (panel brightness registers and
+# SET_BRIGHTNESS).  Off by default: without it the broker refuses 0x540.. and
+# command 5 exactly as before.  Even with it, swaps keep bl_value 0x58f058d0
+# until the guest issues SET_BRIGHTNESS.
+ifeq ($(AGX_SCANOUT_BRIGHTNESS),1)
+ifneq ($(IOMFB_FULL_OWNER),1)
+$(error AGX_SCANOUT_BRIGHTNESS requires IOMFB_FULL_OWNER=1)
+endif
+CFG += AGX_SCANOUT_BRIGHTNESS
+AGX_SCANOUT_PANEL_SETTINGS := 1
+endif
+
+# Scanout broker CAP_COLOR_MATRIX (0x560.. and SET_COLOR_MATRIX, DCP A422).
+# Off by default; even with it no matrix reaches DCP until the guest sets one.
+ifeq ($(AGX_SCANOUT_COLOR_MATRIX),1)
+ifneq ($(IOMFB_FULL_OWNER),1)
+$(error AGX_SCANOUT_COLOR_MATRIX requires IOMFB_FULL_OWNER=1)
+endif
+CFG += AGX_SCANOUT_COLOR_MATRIX
+AGX_SCANOUT_PANEL_SETTINGS := 1
+endif
+
+# The code both share (backlight and matrix of a swap, the replay of the last
+# picture).  Derived, never set by hand; without it no object file changes.
+ifeq ($(AGX_SCANOUT_PANEL_SETTINGS),1)
+CFLAGS += -DAGX_SCANOUT_PANEL_SETTINGS=
+endif
+
 ifeq ($(AGX_LOCAL_RESERVE_V2),1)
 ifneq ($(IOMFB_FULL_OWNER),1)
 $(error AGX_LOCAL_RESERVE_V2 requires IOMFB_FULL_OWNER=1)
@@ -757,6 +785,10 @@ OBJECTS := \
 	hv_launch_snapshot.o hv_launch_preflight.o hv_watchdog_snapshot.o \
 	$(DCP_OBJECTS) $(OBJECTS_PSCI_OFF_HOLD) $(OBJECTS_CAMERA_ISP) $(OBJECTS_APPLE_AUDIO) $(OBJECTS_IRQ_STAT) $(OBJECTS_IRQ_PACE) $(OBJECTS_APGPIO) \
 	$(MINILZLIB_OBJECTS) $(TINF_OBJECTS) $(DLMALLOC_OBJECTS) $(LIBFDT_OBJECTS) $(RUST_LIB)
+
+ifeq ($(AGX_SCANOUT_PANEL_SETTINGS),1)
+OBJECTS += dcp_backlight_dac.o
+endif
 
 FP_OBJECTS := \
 	kboot_gpu.o \

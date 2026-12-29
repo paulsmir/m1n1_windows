@@ -689,6 +689,40 @@ void dcp_iomfb_owner_abandon_swap(dcp_dev_t *dcp, u32 swap_id)
            swap_id);
 }
 
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+void dcp_iomfb_owner_set_color(dcp_dev_t *dcp, const u64 matrix[9])
+{
+    if (!dcp || !matrix)
+        return;
+    if (dcp->iomfb_color_status &&
+        !memcmp(dcp->iomfb_color_matrix, matrix, sizeof(dcp->iomfb_color_matrix)))
+        return;
+    memcpy(dcp->iomfb_color_matrix, matrix, sizeof(dcp->iomfb_color_matrix));
+    dcp->iomfb_color_dirty = true;
+}
+
+/* A422 set_matrix right before the swap that shows it, as Asahi does.  One try
+ * per value; a refusal is reported and the swap goes on in the old colours. */
+static void dcp_iomfb_owner_send_color(dcp_dev_t *dcp)
+{
+    u8 input[DCP_IOMFB_V13_5_SET_MATRIX_SIZE];
+    u32 result = ~0u;
+    bool sent;
+
+    if (!dcp->iomfb_color_dirty)
+        return;
+    dcp->iomfb_color_dirty = false;
+    dcp_iomfb_set_matrix_build_v13_5(input, dcp->iomfb_color_matrix);
+    sent = dcp_iomfb_owner_call(dcp, "A422", input, sizeof(input), &result,
+                                sizeof(result));
+    dcp->iomfb_color_return = result;
+    dcp->iomfb_color_status = sent && result == 0 ? 1 : 2;
+    printf("dcp-iomfb: A422 set_matrix sent=%u ret=0x%x diag=%lx,%lx,%lx\n", sent,
+           result, dcp->iomfb_color_matrix[0], dcp->iomfb_color_matrix[4],
+           dcp->iomfb_color_matrix[8]);
+}
+#endif
+
 /* Submits the request already built in dcp->iomfb_present_request:
  * A407 swap_start, swap id, A408 swap_submit, then arms the D589 latch. */
 static int dcp_iomfb_owner_submit_built(dcp_dev_t *dcp, const u8 *start_input)
@@ -707,6 +741,9 @@ static int dcp_iomfb_owner_submit_built(dcp_dev_t *dcp, const u8 *start_input)
         return -1;
     }
 
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+    dcp_iomfb_owner_send_color(dcp);
+#endif
     if (!dcp_iomfb_owner_call(dcp, "A407", start_input,
                                DCP_IOMFB_V13_5_SWAP_START_SIZE,
                                start_output, sizeof(start_output)) ||
@@ -738,6 +775,26 @@ static int dcp_iomfb_owner_submit_built(dcp_dev_t *dcp, const u8 *start_input)
     return (int)swap_id;
 }
 
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+bool dcp_iomfb_owner_set_backlight(dcp_dev_t *dcp, u32 dac)
+{
+    if (!dcp || (dac && dac < DCP_IOMFB_BACKLIGHT_MIN_DAC))
+        return false;
+    dcp->iomfb_backlight_dac = dac;
+    return true;
+}
+
+/* C1: the built swap carries the owner's backlight (default untouched). */
+static bool dcp_iomfb_owner_apply_backlight(dcp_dev_t *dcp)
+{
+    return !dcp->iomfb_backlight_dac ||
+           dcp_iomfb_present_set_backlight_v13_5(&dcp->iomfb_present_request,
+                                                 dcp->iomfb_backlight_dac);
+}
+#else
+#define dcp_iomfb_owner_apply_backlight(dcp) true
+#endif
+
 int dcp_iomfb_owner_present(dcp_dev_t *dcp, u64 surface_iova, u32 width,
                             u32 height, u32 stride, u32 dcp_format,
                             const struct dcp_iomfb_present_rect *destination)
@@ -751,7 +808,8 @@ int dcp_iomfb_owner_present(dcp_dev_t *dcp, u64 surface_iova, u32 width,
                                         surface_iova, width, height, stride,
                                         dcp_format,
                                         !dcp->iomfb_surfaces_cleared,
-                                        destination))
+                                        destination) ||
+        !dcp_iomfb_owner_apply_backlight(dcp))
         return -1;
     return dcp_iomfb_owner_submit_built(dcp, start_input);
 }
@@ -790,7 +848,8 @@ int dcp_iomfb_owner_present_slots(
         !dcp_iomfb_present_build_slots_v13_5(&dcp->iomfb_present_request,
                                               layers,
                                               !dcp->iomfb_surfaces_cleared,
-                                              remove_mask))
+                                              remove_mask) ||
+        !dcp_iomfb_owner_apply_backlight(dcp))
         return -1;
     return dcp_iomfb_owner_submit_built(dcp, start_input);
 }

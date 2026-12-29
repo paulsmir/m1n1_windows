@@ -1682,3 +1682,27 @@ bool display_scanout_blank_begin(u64 *cookie)
     return true;
 }
 #endif
+
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+bool display_scanout_set_backlight(u32 dac)
+{
+    if (!dac)
+        return !dcp || dcp_iomfb_owner_set_backlight(dcp, 0);
+    if (!dcp || !dcp_iomfb_owner_active(dcp))
+        return false;
+    return dcp_iomfb_owner_set_backlight(dcp, dac);
+}
+
+void display_scanout_set_color(const u64 matrix[9])
+{
+    if (dcp && dcp_iomfb_owner_active(dcp))
+        dcp_iomfb_owner_set_color(dcp, matrix);
+}
+
+u32 display_scanout_color_status(u32 *ret)
+{
+    if (ret)
+        *ret = dcp ? dcp->iomfb_color_return : 0;
+    return dcp ? dcp->iomfb_color_status : 0;
+}
+#endif

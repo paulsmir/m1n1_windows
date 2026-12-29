@@ -168,6 +168,10 @@ take_request(struct hv_agx_scanout_service *service,
 #ifdef AGX_SCANOUT_DISPLAY_POWER
     case HV_AGX_SCANOUT_CMD_DISPLAY_POWER:
 #endif
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+    case HV_AGX_SCANOUT_CMD_SET_BRIGHTNESS:
+    case HV_AGX_SCANOUT_CMD_SET_COLOR_MATRIX:
+#endif
         service->state = HV_AGX_SCANOUT_SERVICE_PRESENT_BEGIN;
         break;
     case HV_AGX_SCANOUT_CMD_RELEASE:
@@ -443,6 +447,31 @@ static bool layers_begin(struct hv_agx_scanout_service *service)
                                               request, &service->async_cookie);
 }
 
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+/* C1: the command whose swap a request sends (SET_BRIGHTNESS and
+ * SET_COLOR_MATRIX replay). */
+static uint32_t swap_command(const struct hv_agx_scanout_request *request)
+{
+    return hv_agx_scanout_is_replay(request->Command)
+               ? request->ReplayCommand
+               : request->Command;
+}
+
+/* C1: a brightness-only swap waits until the previous one is at least
+ * HV_AGX_SCANOUT_BRIGHTNESS_MIN_INTERVAL_MS old.  true = may start now. */
+static bool brightness_spacing_elapsed(struct hv_agx_scanout_service *service,
+                                       uint64_t *now)
+{
+    *now = service->ops->now_ms(service->opaque);
+    return !service->brightness_swap_started ||
+           *now < service->brightness_swap_ms ||
+           *now - service->brightness_swap_ms >=
+               HV_AGX_SCANOUT_BRIGHTNESS_MIN_INTERVAL_MS;
+}
+#else
+#define swap_command(request) ((request)->Command)
+#endif
+
 #ifdef AGX_SCANOUT_DISPLAY_POWER
 /* ---- display-power fail-safe ----
  * Runs from the hypervisor tick, so also when the guest is hung.  A dark panel
@@ -504,6 +533,10 @@ static void relight_begin(struct hv_agx_scanout_service *service,
     bool started;
 
     *request = broker->lit_request;
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+    /* The picture is old, the level is the one set last, also while dark. */
+    hv_agx_scanout_broker_stamp_settings(broker, request);
+#endif
     service->applied_swap_id = 0;
     if (request->Command == HV_AGX_SCANOUT_CMD_COMMIT_LAYERS) {
         request->LayerCount = 1;
@@ -557,6 +590,9 @@ relight_step(struct hv_agx_scanout_service *service,
         return HV_AGX_SCANOUT_SERVICE_WAITING;
     if (latch == HV_AGX_SCANOUT_LATCHED) {
         hv_agx_scanout_broker_relit(broker);
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+        hv_agx_scanout_broker_relit_settings(broker, &service->request);
+#endif
         relight_finish(service, true);
         return HV_AGX_SCANOUT_SERVICE_PROGRESSED;
     }
@@ -650,6 +686,10 @@ emergency_begin(struct hv_agx_scanout_service *service,
         return emergency_finish(service, broker,
                                 HV_AGX_SCANOUT_EMERGENCY_FAILED |
                                     HV_AGX_SCANOUT_EMERGENCY_CAUSE_NO_OPS);
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+    /* The op takes the level from here, as the quiesce ops do. */
+    hv_agx_scanout_broker_stamp_settings(broker, &service->request);
+#endif
     if (!ops->emergency_begin(service->opaque, broker->slot1_latched,
                               &service->async_cookie,
                               &service->emergency_surface,
@@ -858,7 +898,27 @@ hv_agx_scanout_service_step(struct hv_agx_scanout_service *service,
             break;
         }
 #endif
-        if (service->request.Command == HV_AGX_SCANOUT_CMD_COMMIT_LAYERS) {
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+        if (hv_agx_scanout_is_replay(service->request.Command)) {
+            uint64_t now;
+            uint32_t replay = service->request.ReplayCommand;
+
+            if (!service->ops || !service->ops->now_ms ||
+                (replay != HV_AGX_SCANOUT_CMD_PRESENT &&
+                 replay != HV_AGX_SCANOUT_CMD_COMMIT_LAYERS) ||
+                (service->request.Command == HV_AGX_SCANOUT_CMD_SET_BRIGHTNESS
+                     ? service->request.BacklightDac == 0
+                     : !service->request.ColorValid)) {
+                fail_present(service, broker);
+                break;
+            }
+            if (!brightness_spacing_elapsed(service, &now))
+                return HV_AGX_SCANOUT_SERVICE_WAITING;
+            service->brightness_swap_started = true;
+            service->brightness_swap_ms = now;
+        }
+#endif
+        if (swap_command(&service->request) == HV_AGX_SCANOUT_CMD_COMMIT_LAYERS) {
             if (!layers_begin(service)) {
                 fail_present(service, broker);
                 break;
@@ -877,13 +937,21 @@ hv_agx_scanout_service_step(struct hv_agx_scanout_service *service,
             fail_present(service, broker);
             break;
         }
-        if (service->ops->diagnostic_snapshot)
+        if (
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+            !hv_agx_scanout_is_replay(service->request.Command) &&
+#endif
+            service->ops->diagnostic_snapshot)
             service->ops->diagnostic_snapshot(
                 service->opaque,
                 service->pool_pa + service->request.SurfaceOffset,
                 service->pool_iova + service->request.SurfaceOffset,
                 &service->request);
-        if ((service->ops->diagnostic_fill &&
+        if ((
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+             !hv_agx_scanout_is_replay(service->request.Command) &&
+#endif
+             service->ops->diagnostic_fill &&
              !service->ops->diagnostic_fill(
                  service->opaque,
                  service->pool_pa + service->request.SurfaceOffset,

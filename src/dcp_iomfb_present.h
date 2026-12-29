@@ -77,6 +77,24 @@ bool dcp_iomfb_present_build_slots_v13_5(
  * A467/A457/A472 power-off that follows in Asahi is not done here. */
 bool dcp_iomfb_present_build_blank_v13_5(struct dcp_iomfb_present_request *request);
 #endif
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+/* C1: replace the built swap's bl_value with dac.  bl_unk stays 1 and
+ * bl_power stays 0x40: this path never turns the backlight off (only the
+ * display-off swap may).  Refused for a dac below the firmware minimum
+ * (Asahi iomfb_template.h:72) or a request that carries no backlight
+ * update.  Without this call every swap keeps the builder's 0x58f058d0. */
+#define DCP_IOMFB_BACKLIGHT_MIN_DAC 0x10000000u
+bool dcp_iomfb_present_set_backlight_v13_5(
+    struct dcp_iomfb_present_request *request, uint32_t dac);
+/* A422 set_matrix(location, matrix[3][3]) of the 13.5 firmware; layout from
+ * proxyclient/m1n1/fw/dcp/ipc.py (Call set_matrix) and location 9 with a unit
+ * of 1 << 32 from proxyclient/experiments/dcp.py: u32 location, 9 x u64,
+ * u8 matrix_null, 3 bytes of padding; the answer is one u32, 0 = taken. */
+#define DCP_IOMFB_V13_5_SET_MATRIX_SIZE 80u
+#define DCP_IOMFB_COLOR_MATRIX_LOCATION 9u
+void dcp_iomfb_set_matrix_build_v13_5(
+    uint8_t input[DCP_IOMFB_V13_5_SET_MATRIX_SIZE], const uint64_t matrix[9]);
+#endif
 bool dcp_iomfb_present_set_swap_id_v13_5(
     struct dcp_iomfb_present_request *request, uint32_t swap_id);
 bool dcp_iomfb_present_parse_start_v13_5(

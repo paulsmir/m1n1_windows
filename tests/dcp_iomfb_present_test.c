@@ -41,6 +41,50 @@ static void test_one_slot_records_are_the_bench_records(void)
     assert(dcp_iomfb_present_build_v13_5(&r, 0x12340000, 2560, 1600, 10240, DCP_IOMFB_FORMAT_RGBA, false, NULL));
     assert(record_digest(&r) == 0x443e8a06dbd76e1full);
 }
+/* C1: a brightness swap differs from the default swap only in bl_value
+ * (0x2ef..0x2f2); bl_unk and bl_power 0x40 never change, and a value below
+ * the firmware minimum (or 0) is refused, so this path cannot darken the
+ * panel. */
+static void test_backlight_changes_only_bl_value(void)
+{
+    struct dcp_iomfb_present_request base, lit;
+    struct dcp_iomfb_present_layer l[DCP_IOMFB_J313_LAYERS];
+
+    assert(dcp_iomfb_present_build_v13_5(&base, 0x12340000, 2560, 1600, 10240, DCP_IOMFB_FORMAT_BGRA, false, NULL));
+    lit = base;
+    /* Default value through the setter: bytes identical. */
+    assert(dcp_iomfb_present_set_backlight_v13_5(&lit, 0x58f058d0u));
+    assert(memcmp(base.bytes, lit.bytes, sizeof(base.bytes)) == 0);
+    assert(dcp_iomfb_present_set_backlight_v13_5(&lit, 0x7ba70b80u));
+    for (size_t i = 0; i < sizeof(base.bytes); ++i)
+        if (i < 0x2ef || i > 0x2f2)
+            assert(base.bytes[i] == lit.bytes[i]);
+    assert(u32at(lit.bytes + 0x2ef) == 0x7ba70b80u);
+    assert(u64at(lit.bytes + 0x2e7) == 1 && lit.bytes[0x2f3] == 0x40);
+    lit = base;
+    assert(!dcp_iomfb_present_set_backlight_v13_5(&lit, 0));
+    assert(!dcp_iomfb_present_set_backlight_v13_5(&lit, DCP_IOMFB_BACKLIGHT_MIN_DAC - 1u));
+    assert(!dcp_iomfb_present_set_backlight_v13_5(NULL, 0x58f058d0u));
+    assert(memcmp(base.bytes, lit.bytes, sizeof(base.bytes)) == 0);
+    assert(dcp_iomfb_present_set_backlight_v13_5(&lit, DCP_IOMFB_BACKLIGHT_MIN_DAC));
+    assert(lit.bytes[0x2f3] == 0x40);
+    /* A record that carries no backlight update is refused. */
+    memset(&lit, 0, sizeof(lit));
+    assert(!dcp_iomfb_present_set_backlight_v13_5(&lit, 0x58f058d0u));
+    /* Two-slot records: same rule. */
+    memset(l, 0, sizeof(l));
+    l[0] = (struct dcp_iomfb_present_layer){
+        .iova = 0x12340000, .width = 2560, .height = 1600, .stride = 10240,
+        .dcp_format = DCP_IOMFB_FORMAT_BGRA, .source = {0, 0, 2560, 1600},
+        .destination = {0, 0, 2560, 1600}, .surface_id = 3};
+    assert(dcp_iomfb_present_build_slots_v13_5(&base, l, false, 0));
+    lit = base;
+    assert(dcp_iomfb_present_set_backlight_v13_5(&lit, 0x20000000u));
+    for (size_t i = 0; i < sizeof(base.bytes); ++i)
+        if (i < 0x2ef || i > 0x2f2)
+            assert(base.bytes[i] == lit.bytes[i]);
+    assert(u32at(base.bytes + 0x2ef) == 0x58f058d0u);
+}
 int main(void)
 {
     struct dcp_iomfb_present_request req;
@@ -257,6 +301,7 @@ int main(void)
         assert(dcp_iomfb_present_build_layers_v13_5(&two, l, false));
     }
     test_one_slot_records_are_the_bench_records();
+    test_backlight_changes_only_bl_value();
     puts("dcp_iomfb_present_test: ok");
     return 0;
 }
