@@ -45,6 +45,8 @@ dcp_iomfb_latch_test
 dcp_iomfb_mode_select_test
 dcp_iomfb_transport_test
 dcp_iomfb_rpc_test
+dcp_iomfb_rpc_deadline_test
+dcp_iomfb_color_test
 scanout_panel_glue_contract_test
 dcp_iomfb_v13_5_abi_test
 dcp_iomfb_bootstrap_test
@@ -493,6 +495,13 @@ for name in "$@"; do
         dcp_iomfb_rpc_test)
             definitions="-DDCP_IOMFB_RPC_HOST_TEST"
             sources="$sources src/dcp_iomfb_rpc.c"
+            ;;
+        dcp_iomfb_rpc_deadline_test)
+            definitions="-DDCP_IOMFB_RPC_HOST_TEST -DAGX_SCANOUT_PANEL_SETTINGS"
+            sources="$sources src/dcp_iomfb_rpc.c"
+            ;;
+        dcp_iomfb_color_test)
+            definitions="-DDCP_IOMFB_COLOR_HOST_TEST"
             ;;
         dcp_iomfb_v13_5_abi_test)
             definitions="-DDCP_IOMFB_V13_5_ABI_HOST_TEST"

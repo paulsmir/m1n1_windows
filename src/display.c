@@ -1693,7 +1693,7 @@ bool display_scanout_set_backlight(u32 dac)
     return dcp_iomfb_owner_set_backlight(dcp, dac);
 }
 
-void display_scanout_set_color(const u64 matrix[9])
+void display_scanout_set_color(const u64 *matrix)
 {
     if (dcp && dcp_iomfb_owner_active(dcp))
         dcp_iomfb_owner_set_color(dcp, matrix);
@@ -1702,7 +1702,7 @@ void display_scanout_set_color(const u64 matrix[9])
 u32 display_scanout_color_status(u32 *ret)
 {
     if (ret)
-        *ret = dcp ? dcp->iomfb_color_return : 0;
-    return dcp ? dcp->iomfb_color_status : 0;
+        *ret = dcp ? dcp->iomfb_color.ret : 0;
+    return dcp ? dcp->iomfb_color.status : 0;
 }
 #endif

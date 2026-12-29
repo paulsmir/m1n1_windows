@@ -66,9 +66,16 @@ void dcp_iomfb_rpc_init(struct dcp_iomfb_rpc *rpc, void *shmem,
     rpc->max_pumps = DCP_IOMFB_RPC_DEFAULT_MAX_PUMPS;
 }
 
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+static bool dcp_iomfb_rpc_call_limited(struct dcp_iomfb_rpc *rpc, const char tag[4],
+                                       const void *input, dcp_iomfb_rpc_u32 input_size,
+                                       void *output, dcp_iomfb_rpc_u32 output_size,
+                                       dcp_iomfb_rpc_u32 limit_us)
+#else
 bool dcp_iomfb_rpc_call(struct dcp_iomfb_rpc *rpc, const char tag[4],
                         const void *input, dcp_iomfb_rpc_u32 input_size,
                         void *output, dcp_iomfb_rpc_u32 output_size)
+#endif
 {
     struct dcp_iomfb_rpc_frame *frame;
     enum dcp_iomfb_rpc_context context;
@@ -78,6 +85,10 @@ bool dcp_iomfb_rpc_call(struct dcp_iomfb_rpc *rpc, const char tag[4],
     size_t end;
     unsigned int depth;
     unsigned int pumps = 0;
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+    unsigned int given_up_before;
+    dcp_iomfb_rpc_u64 start = 0;
+#endif
 
     if (!rpc || !rpc->shmem || rpc->shmem_size != DCP_IOMFB_RPC_SHMEM_SIZE ||
         !rpc->send || !rpc->pump || !tag || (input_size && !input) ||
@@ -89,6 +100,17 @@ bool dcp_iomfb_rpc_call(struct dcp_iomfb_rpc *rpc, const char tag[4],
 
     depth = rpc->tx_depth;
     offset = depth ? rpc->tx[depth - 1].end : 0;
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+    given_up_before = rpc->given_up;
+    if (depth)
+        limit_us = 0;
+    else if (given_up_before) {
+        offset = rpc->given_up_end;
+        limit_us = DCP_IOMFB_RPC_AFTER_GIVEN_UP_US;
+    }
+    if (limit_us)
+        start = rpc->now_us();
+#endif
     end = offset + dcp_iomfb_rpc_align_packet(packet_size);
     if (end < offset || end > DCP_IOMFB_RPC_CHANNEL_SIZE ||
         end > rpc->shmem_size)
@@ -117,8 +139,22 @@ bool dcp_iomfb_rpc_call(struct dcp_iomfb_rpc *rpc, const char tag[4],
         goto fail;
 
     while (!frame->complete) {
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+        if (++pumps > rpc->max_pumps || rpc->pump(rpc->opaque) < 0 ||
+            (limit_us && !frame->complete && rpc->now_us() - start >= limit_us)) {
+            /* The answer may still come, unless one was dropped during this
+             * call: then that was its own. */
+            if (limit_us && !frame->complete) {
+                if (rpc->given_up == given_up_before)
+                    rpc->given_up++;
+                rpc->given_up_end = frame->end;
+            }
+            goto fail;
+        }
+#else
         if (++pumps > rpc->max_pumps || rpc->pump(rpc->opaque) < 0)
             goto fail;
+#endif
     }
 
     if (output_size)
@@ -133,6 +169,27 @@ fail:
     memset(frame, 0, sizeof(*frame));
     return false;
 }
+
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+bool dcp_iomfb_rpc_call(struct dcp_iomfb_rpc *rpc, const char tag[4],
+                        const void *input, dcp_iomfb_rpc_u32 input_size,
+                        void *output, dcp_iomfb_rpc_u32 output_size)
+{
+    return dcp_iomfb_rpc_call_limited(rpc, tag, input, input_size, output, output_size, 0);
+}
+
+bool dcp_iomfb_rpc_call_within(struct dcp_iomfb_rpc *rpc, const char tag[4],
+                               const void *input, dcp_iomfb_rpc_u32 input_size,
+                               void *output, dcp_iomfb_rpc_u32 output_size,
+                               dcp_iomfb_rpc_u64 (*now_us)(void),
+                               dcp_iomfb_rpc_u32 limit_us)
+{
+    if (!rpc || !now_us || !limit_us || rpc->tx_depth)
+        return false;
+    rpc->now_us = now_us;
+    return dcp_iomfb_rpc_call_limited(rpc, tag, input, input_size, output, output_size, limit_us);
+}
+#endif
 
 static bool dcp_iomfb_rpc_callback_base(unsigned int context, size_t *base)
 {
@@ -173,6 +230,12 @@ enum dcp_iomfb_rpc_rx_result dcp_iomfb_rpc_receive(
     offset = (size_t)((message >> DCP_IOMFB_RPC_OFFSET_SHIFT) & 0xffff);
     length = (size_t)(message >> DCP_IOMFB_RPC_LENGTH_SHIFT);
     if (message & DCP_IOMFB_RPC_ACK) {
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+        if (rpc->given_up && context == DCP_IOMFB_RPC_CONTEXT_CMD && !offset && !length) {
+            rpc->given_up--;
+            return DCP_IOMFB_RPC_RX_ACK;
+        }
+#endif
         if (!rpc->tx_depth ||
             context != rpc->tx[rpc->tx_depth - 1].context || offset != 0 ||
             length != 0)

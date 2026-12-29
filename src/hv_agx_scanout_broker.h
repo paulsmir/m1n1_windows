@@ -88,7 +88,9 @@
 /* REG_COLOR_STATUS */
 #define HV_AGX_SCANOUT_COLOR_NEVER 0u   /* no matrix was sent to DCP */
 #define HV_AGX_SCANOUT_COLOR_APPLIED 1u /* DCP took the last one */
-#define HV_AGX_SCANOUT_COLOR_REFUSED 2u /* the call failed or returned != 0 */
+#define HV_AGX_SCANOUT_COLOR_REFUSED 2u /* DCP answered != 0, see COLOR_RETURN */
+#define HV_AGX_SCANOUT_COLOR_NO_ANSWER 3u /* none within 5 ms */
+/* After 2 or 3 no matrix goes to DCP any more until the next start of m1n1. */
 
 /*
  * Display power (panel dark and back).  Advertised only by a broker built with

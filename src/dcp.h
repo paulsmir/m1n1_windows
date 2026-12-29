@@ -9,6 +9,9 @@
 #include "rtkit.h"
 #include "dcp_iomfb_transport.h"
 #include "dcp_iomfb_rpc.h"
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+#include "dcp_iomfb_color.h"
+#endif
 #include "dcp_iomfb_bootstrap.h"
 #include "dcp_iomfb_mode_select.h"
 #include "dcp_iomfb_properties.h"
@@ -70,10 +73,7 @@ typedef struct dcp_dev {
     /* C1: bl_value of every owner swap; 0 = the builder default. */
     u32 iomfb_backlight_dac;
     /* Colour matrix: what the next swap needs, and whether DCP was told. */
-    u64 iomfb_color_matrix[9];
-    bool iomfb_color_dirty;
-    u32 iomfb_color_status; /* 0 never sent, 1 taken, 2 refused */
-    u32 iomfb_color_return;
+    struct dcp_iomfb_color iomfb_color;
 #endif
     bool iomfb_diag_verbose; /* R13: print D591/D592 while a diagnostic runs */
     u32 die;
@@ -104,7 +104,8 @@ int dcp_iomfb_owner_blank(dcp_dev_t *dcp);
  * otherwise at least DCP_IOMFB_BACKLIGHT_MIN_DAC).  Never changes bl_power. */
 bool dcp_iomfb_owner_set_backlight(dcp_dev_t *dcp, u32 dac);
 /* The matrix of every later owner swap, sent before the next one if changed. */
-void dcp_iomfb_owner_set_color(dcp_dev_t *dcp, const u64 matrix[9]);
+/* matrix: nine entries, or NULL for "send none with the next swap". */
+void dcp_iomfb_owner_set_color(dcp_dev_t *dcp, const u64 *matrix);
 #endif
 /* destination: panel rectangle the source is scaled into; NULL = identity. */
 int dcp_iomfb_owner_present(dcp_dev_t *dcp, u64 surface_iova, u32 width,

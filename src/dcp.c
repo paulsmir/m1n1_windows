@@ -690,40 +690,33 @@ void dcp_iomfb_owner_abandon_swap(dcp_dev_t *dcp, u32 swap_id)
 }
 
 #ifdef AGX_SCANOUT_PANEL_SETTINGS
-void dcp_iomfb_owner_set_color(dcp_dev_t *dcp, const u64 matrix[9])
+void dcp_iomfb_owner_set_color(dcp_dev_t *dcp, const u64 *matrix)
 {
-    if (!dcp)
-        return;
-    if (!matrix) {
-        dcp->iomfb_color_dirty = false;
-        return;
-    }
-    if (dcp->iomfb_color_status &&
-        !memcmp(dcp->iomfb_color_matrix, matrix, sizeof(dcp->iomfb_color_matrix)))
-        return;
-    memcpy(dcp->iomfb_color_matrix, matrix, sizeof(dcp->iomfb_color_matrix));
-    dcp->iomfb_color_dirty = true;
+    if (dcp)
+        dcp_iomfb_color_set(&dcp->iomfb_color, matrix);
 }
 
-/* A422 set_matrix right before the swap that shows it, as Asahi does.  One try
- * per value; a refusal is reported and the swap goes on in the old colours. */
+static u64 dcp_iomfb_now_us(void)
+{
+    return ticks_to_usecs(get_ticks());
+}
+
+/* A422 set_matrix right before the swap that shows it, as Asahi does.  A
+ * refusal or no answer is in the status register, not in the log (this is the
+ * tick that feeds the speaker guard); the swap goes on in the old colours. */
 static void dcp_iomfb_owner_send_color(dcp_dev_t *dcp)
 {
     u8 input[DCP_IOMFB_V13_5_SET_MATRIX_SIZE];
     u32 result = ~0u;
-    bool sent;
+    bool answered;
 
-    if (!dcp->iomfb_color_dirty)
+    if (!dcp_iomfb_color_take(&dcp->iomfb_color))
         return;
-    dcp->iomfb_color_dirty = false;
-    dcp_iomfb_set_matrix_build_v13_5(input, dcp->iomfb_color_matrix);
-    sent = dcp_iomfb_owner_call(dcp, "A422", input, sizeof(input), &result,
-                                sizeof(result));
-    dcp->iomfb_color_return = result;
-    dcp->iomfb_color_status = sent && result == 0 ? 1 : 2;
-    printf("dcp-iomfb: A422 set_matrix sent=%u ret=0x%x diag=%lx,%lx,%lx\n", sent,
-           result, dcp->iomfb_color_matrix[0], dcp->iomfb_color_matrix[4],
-           dcp->iomfb_color_matrix[8]);
+    dcp_iomfb_set_matrix_build_v13_5(input, dcp->iomfb_color.matrix);
+    answered = dcp_iomfb_rpc_call_within(&dcp->iomfb_rpc, "A422", input, sizeof(input),
+                                         &result, sizeof(result), dcp_iomfb_now_us,
+                                         DCP_IOMFB_COLOR_LIMIT_US);
+    dcp_iomfb_color_done(&dcp->iomfb_color, answered, result);
 }
 #endif
 

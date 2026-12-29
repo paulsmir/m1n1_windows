@@ -106,7 +106,7 @@ bool display_guest_surface_info(u64 *pa, u32 *width, u32 *height, u32 *stride);
  * without an active IOMFB owner or for a value below the firmware minimum. */
 bool display_scanout_set_backlight(u32 dac);
 /* The colour matrix of the next owner swaps; no effect without an owner. */
-void display_scanout_set_color(const u64 matrix[9]);
+void display_scanout_set_color(const u64 *matrix);
 /* 0 never sent, 1 taken by DCP, 2 refused; *ret what the call returned. */
 u32 display_scanout_color_status(u32 *ret);
 #endif

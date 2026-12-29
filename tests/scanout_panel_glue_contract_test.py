@@ -4,7 +4,9 @@
 (hv_agx_power_mmio.c, dcp.c, display.c): the level and the colour matrix.
 
 Catches: the bugcheck picture at a level other than the one the service
-stamped, or behind a matrix call; a swap that skips the settings."""
+stamped, or behind a matrix call; a swap that skips the settings; the colour
+call without its clock, or with a print, on the tick that feeds the speaker
+guard."""
 import re
 from pathlib import Path
 
@@ -47,4 +49,15 @@ for f, swap in (("scanout_present_begin", "display_scanout_present_begin("),
 b = body(PM, "scanout_display_blank_begin")
 assert "settings" not in b and "backlight" not in b and "color" not in b
 
+# The colour call: bounded by the clock, silent, and the only one.
+c = body("dcp.c", "dcp_iomfb_owner_send_color")
+assert "printf" not in c, "a print on the tick of the speaker guard"
+assert "dcp_iomfb_owner_call(" not in c and "dcp_iomfb_rpc_call(" not in c, "unbounded call"
+order(c, "dcp_iomfb_color_take(", "dcp_iomfb_rpc_call_within(", "DCP_IOMFB_COLOR_LIMIT_US",
+      "dcp_iomfb_color_done(")
+assert (SRC / "dcp.c").read_text().count('"A422"') == 1
+limit = re.search(r"#define DCP_IOMFB_COLOR_LIMIT_US (\d+)u", (SRC / "dcp_iomfb_color.h").read_text())
+after = re.search(r"#define DCP_IOMFB_RPC_AFTER_GIVEN_UP_US (\d+)u", (SRC / "dcp_iomfb_rpc.h").read_text())
+gap = re.search(r"#define HV_SDZG_TICK_GAP_LONG_MS (\d+)u", (SRC / "hv_apple_audio_guard.h").read_text())
+assert (int(limit[1]) + int(after[1])) * 2 <= int(gap[1]) * 1000, "half the gap the guard logs"
 print("scanout_panel_glue_contract_test: OK")

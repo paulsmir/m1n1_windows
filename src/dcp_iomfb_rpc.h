@@ -67,7 +67,30 @@ struct dcp_iomfb_rpc {
     struct dcp_iomfb_rpc_frame tx[DCP_IOMFB_RPC_MAX_DEPTH];
     unsigned int tx_depth;
     unsigned int max_pumps;
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+    /* Calls given up by the clock whose answer may still come; the packet of
+     * the last one ends at given_up_end. */
+    unsigned int given_up;
+    size_t given_up_end;
+    dcp_iomfb_rpc_u64 (*now_us)(void);
+#endif
 };
+
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+/* Limit of a call made while the answer of a given-up one is outstanding. */
+#define DCP_IOMFB_RPC_AFTER_GIVEN_UP_US 15000u
+/* dcp_iomfb_rpc_call() that also gives up limit_us after the send, by now_us.
+ * Only with no other call open.  Hypothesis, no source for it: DCP answers the
+ * calls of one channel in their order.  So the first answer after a given-up
+ * call is that call's and is dropped, and the next packet lies behind its
+ * packet.  Should DCP never answer the given-up call, the next call loses its
+ * own answer instead, once, and fails within the limit above. */
+bool dcp_iomfb_rpc_call_within(struct dcp_iomfb_rpc *rpc, const char tag[4],
+                               const void *input, dcp_iomfb_rpc_u32 input_size,
+                               void *output, dcp_iomfb_rpc_u32 output_size,
+                               dcp_iomfb_rpc_u64 (*now_us)(void),
+                               dcp_iomfb_rpc_u32 limit_us);
+#endif
 
 void dcp_iomfb_rpc_init(struct dcp_iomfb_rpc *rpc, void *shmem,
                         size_t shmem_size, dcp_iomfb_rpc_send_fn send,
