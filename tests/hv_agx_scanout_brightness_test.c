@@ -572,7 +572,9 @@ static void test_release_carries_target_and_forgets_replay(void)
     command(HV_AGX_SCANOUT_CMD_RELEASE);
     drive();
     assert(fake.quiesce_calls == 1);
-    assert(fake.quiesce_dac == dcp_backlight_mnits_to_dac(77000));
+    /* Nobody can raise the level after it: at least 99 nits. */
+    assert(fake.quiesce_dac == dcp_backlight_mnits_to_dac(99000));
+    assert(r32(HV_AGX_SCANOUT_REG_TARGET_MNITS) == 77000);
     assert(r32(HV_AGX_SCANOUT_REG_STATE) == HV_AGX_SCANOUT_UNREGISTERED);
     /* Unregistered: stored only. */
     set_brightness(88000);

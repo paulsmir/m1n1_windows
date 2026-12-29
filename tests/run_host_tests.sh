@@ -45,6 +45,7 @@ dcp_iomfb_latch_test
 dcp_iomfb_mode_select_test
 dcp_iomfb_transport_test
 dcp_iomfb_rpc_test
+scanout_panel_glue_contract_test
 dcp_iomfb_v13_5_abi_test
 dcp_iomfb_bootstrap_test
 dcp_iomfb_properties_test
@@ -328,6 +329,11 @@ for name in "$@"; do
     if [ "$name" = rtkit_tracekit_contract_test ]; then
         echo "  PYTEST  $name"
         python3 tests/rtkit_tracekit_contract_test.py
+        continue
+    fi
+    if [ "$name" = scanout_panel_glue_contract_test ]; then
+        echo "  PYTEST  $name"
+        python3 tests/scanout_panel_glue_contract_test.py
         continue
     fi
     if [ "$name" = dcp_iomfb_owner_admission_contract_test ]; then

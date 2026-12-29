@@ -175,6 +175,21 @@ static bool brightness_advertised(const struct hv_agx_scanout_broker *broker)
     return (broker->capabilities & HV_AGX_SCANOUT_CAP_BRIGHTNESS) != 0;
 }
 
+/* The picture that stays when no driver is left to change the level: after a
+ * RELEASE (driver stopped or removed) and for the bugcheck picture.  Not below
+ * the level every m1n1 swap had before CAP_BRIGHTNESS, 99 nits: every picture
+ * of this machine without a brightness driver has been read at it, in a lit
+ * room too.  A higher level of the user is kept. */
+#define LEFT_ALONE_MNITS DCP_BACKLIGHT_DEFAULT_MNITS
+
+static void raise_left_alone(struct hv_agx_scanout_request *request)
+{
+    if (!request->BacklightDac || request->BacklightMnits >= LEFT_ALONE_MNITS)
+        return;
+    request->BacklightMnits = LEFT_ALONE_MNITS;
+    request->BacklightDac = dcp_backlight_mnits_to_dac(LEFT_ALONE_MNITS);
+}
+
 /* C1: every swap the broker queues carries the committed target.  Without
  * the capability BacklightDac stays 0 and the builder default is used. */
 static void stamp_backlight(const struct hv_agx_scanout_broker *broker,
@@ -188,6 +203,8 @@ static void stamp_backlight(const struct hv_agx_scanout_broker *broker,
     request->BacklightMnits = broker->brightness_target_mnits;
     request->BacklightDac =
         dcp_backlight_mnits_to_dac(broker->brightness_target_mnits);
+    if (request->Command == HV_AGX_SCANOUT_CMD_RELEASE)
+        raise_left_alone(request);
 }
 
 static bool color_advertised(const struct hv_agx_scanout_broker *broker)
@@ -250,6 +267,14 @@ void hv_agx_scanout_broker_stamp_settings(const struct hv_agx_scanout_broker *br
 {
     stamp_backlight(broker, request);
     stamp_color(broker, request);
+}
+
+void hv_agx_scanout_broker_stamp_emergency(const struct hv_agx_scanout_broker *broker,
+                                           struct hv_agx_scanout_request *request)
+{
+    stamp_backlight(broker, request);
+    raise_left_alone(request);
+    request->ColorValid = false;
 }
 
 /* Dark from the applied blank swap until a picture is applied, so also after
@@ -1377,8 +1402,9 @@ bool hv_agx_scanout_broker_complete_release(struct hv_agx_scanout_broker *broker
         broker->lit_valid = false;
 #endif
 #ifdef AGX_SCANOUT_PANEL_SETTINGS
-        /* C1: the proven quiesce swap carried the target; nothing is left
-         * to replay. */
+        /* C1: the proven quiesce swap carried this level (the target or
+         * LEFT_ALONE_MNITS); the target stays for the next driver.  Nothing
+         * is left to replay. */
         broker->brightness_applied_mnits = broker->pending.BacklightMnits;
         broker->last_applied_valid = false;
         color_identity(broker->color_target);

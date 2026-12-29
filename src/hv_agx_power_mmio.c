@@ -880,8 +880,10 @@ static bool scanout_emergency_begin(void *opaque, bool remove_slot1,
     (void)opaque;
     memset(&chosen, 0, sizeof(chosen));
 #ifdef AGX_SCANOUT_PANEL_SETTINGS
-    /* The service stamped its request.  A level stored while the panel was dark
-     * never reached DCP; the picture is shown whatever DCP says to it. */
+    /* The service stamped its request: a level that can be read.  No matrix
+     * call on this way, also not one a refused swap left behind; the picture is
+     * shown whatever DCP says to the level. */
+    display_scanout_set_color(NULL);
     (void)display_scanout_set_backlight(scanout_service.request.BacklightDac);
 #endif
     ok = display_scanout_emergency_begin(remove_slot1, cookie, &chosen, &kind, &id);

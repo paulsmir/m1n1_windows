@@ -688,7 +688,7 @@ emergency_begin(struct hv_agx_scanout_service *service,
                                     HV_AGX_SCANOUT_EMERGENCY_CAUSE_NO_OPS);
 #ifdef AGX_SCANOUT_PANEL_SETTINGS
     /* The op takes the level from here, as the quiesce ops do. */
-    hv_agx_scanout_broker_stamp_settings(broker, &service->request);
+    hv_agx_scanout_broker_stamp_emergency(broker, &service->request);
 #endif
     if (!ops->emergency_begin(service->opaque, broker->slot1_latched,
                               &service->async_cookie,

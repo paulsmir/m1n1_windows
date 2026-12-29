@@ -692,8 +692,12 @@ void dcp_iomfb_owner_abandon_swap(dcp_dev_t *dcp, u32 swap_id)
 #ifdef AGX_SCANOUT_PANEL_SETTINGS
 void dcp_iomfb_owner_set_color(dcp_dev_t *dcp, const u64 matrix[9])
 {
-    if (!dcp || !matrix)
+    if (!dcp)
         return;
+    if (!matrix) {
+        dcp->iomfb_color_dirty = false;
+        return;
+    }
     if (dcp->iomfb_color_status &&
         !memcmp(dcp->iomfb_color_matrix, matrix, sizeof(dcp->iomfb_color_matrix)))
         return;

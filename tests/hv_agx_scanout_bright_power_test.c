@@ -226,15 +226,32 @@ static void test_lost_replay_is_not_dark(void)
     f.latch = HV_AGX_SCANOUT_LATCH_FAILED; assert(present(0) == 0); settle(); assert(b.panel_dark);
     f.latch = HV_AGX_SCANOUT_LATCHED; assert(level(150000) == 0 && stored());
 }
-/* Release and the bugcheck picture, both from dark, with a level stored there. */
+/* Release and the bugcheck picture, from dark and lit.  Nobody can change the
+ * level after either: never below 99 nits, a higher level is kept. */
+#define LEFT_ALONE_MNITS DCP_BACKLIGHT_DEFAULT_MNITS
+static void other_ways_back(bool dark, uint32_t set, uint32_t expected)
+{
+    boot_all(); lit(0); if (dark) go_dark();
+    assert(level(set) == 0); settle(); assert(matrix(HV_AGX_SCANOUT_COLOR_ONE / 2) == 0); settle();
+    assert(cmd(HV_AGX_SCANOUT_CMD_RELEASE) == 0); steps(4000);
+    assert(f.quiesces == 1 && shown.BacklightDac == dcp_backlight_mnits_to_dac(expected));
+    assert(r32(HV_AGX_SCANOUT_REG_APPLIED_MNITS) == expected);
+    assert(shown.ColorValid && shown.ColorMatrix[0] == HV_AGX_SCANOUT_COLOR_ONE);
+    /* The next driver finds the level of the user. */
+    assert(r32(HV_AGX_SCANOUT_REG_TARGET_MNITS) == dcp_backlight_clamp_mnits(set));
+    boot_all(); lit(0); if (dark) go_dark();
+    assert(level(set) == 0); settle(); assert(matrix(HV_AGX_SCANOUT_COLOR_ONE / 2) == 0); settle();
+    w32(HV_AGX_SCANOUT_REG_EMERGENCY, HV_AGX_SCANOUT_EMERGENCY_MAGIC); settle();
+    assert(f.emergency && shown.BacklightDac == dcp_backlight_mnits_to_dac(expected));
+    assert(!shown.ColorValid); /* no matrix call on this way */
+}
 static void test_other_ways_back(void)
 {
-    boot_all(); lit(0); go_dark(); assert(level(200000) == 0 && stored());
-    assert(cmd(HV_AGX_SCANOUT_CMD_RELEASE) == 0); steps(4000);
-    assert(f.quiesces == 1 && shown.BacklightDac == dcp_backlight_mnits_to_dac(200000));
-    boot_all(); lit(0); go_dark(); assert(level(200000) == 0 && stored());
-    w32(HV_AGX_SCANOUT_REG_EMERGENCY, HV_AGX_SCANOUT_EMERGENCY_MAGIC); settle();
-    assert(f.emergency && shown.BacklightDac == dcp_backlight_mnits_to_dac(200000));
+    static const uint32_t set[] = {1, 4000, 98999, 99000, 200000, 420000};
+
+    for (unsigned i = 0; i < 6; i++)
+        for (unsigned dark = 0; dark < 2; dark++)
+            other_ways_back(dark, set[i], set[i] < LEFT_ALONE_MNITS ? LEFT_ALONE_MNITS : set[i]);
 }
 /* No level, dark or not, makes a lit swap darker than the floor. */
 static void test_floor(void)
