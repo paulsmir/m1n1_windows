@@ -253,6 +253,19 @@ static void test_other_ways_back(void)
         for (unsigned dark = 0; dark < 2; dark++)
             other_ways_back(dark, set[i], set[i] < LEFT_ALONE_MNITS ? LEFT_ALONE_MNITS : set[i]);
 }
+/* ON is taken while the blank swap has no latch; the latch is then lost.  The
+ * panel may be dark, so the fail-safe must run. */
+static void test_on_before_a_lost_blank_latch(void)
+{
+    boot_all(); lit(0x20000); f.latch = HV_AGX_SCANOUT_LATCH_PENDING;
+    assert(power(HV_AGX_SCANOUT_DISPLAY_BLANK) == 0); steps(4);
+    assert(b.panel_dark && b.latched_sequence != b.applied_sequence);
+    assert(power(HV_AGX_SCANOUT_DISPLAY_ON) == 0);
+    f.latch = HV_AGX_SCANOUT_LATCH_FAILED; steps(4);
+    assert(b.state == HV_AGX_SCANOUT_ACTIVE && b.display_power == HV_AGX_SCANOUT_DISPLAY_ON && b.panel_dark);
+    f.latch = HV_AGX_SCANOUT_LATCHED; settle(); f.now += HV_AGX_SCANOUT_ON_LIGHT_MS; settle();
+    assert(f.relit == 1 && !b.panel_dark && f.last_iova == POOL_IOVA + 0x20000);
+}
 /* No level, dark or not, makes a lit swap darker than the floor. */
 static void test_floor(void)
 {
@@ -295,6 +308,7 @@ int main(void)
     test_register_blocks(); test_dark_only_stores(); test_stored_before_the_blank_latched();
     test_relight_carries_the_level(); test_blank_and_replay_are_no_pictures();
     test_level_after_relight_keeps_slot1_empty(); test_lost_replay_is_not_dark(); test_other_ways_back(); test_floor();
+    test_on_before_a_lost_blank_latch();
     puts("hv_agx_scanout_bright_power_test: OK");
     return 0;
 }

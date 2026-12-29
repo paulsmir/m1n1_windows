@@ -1256,6 +1256,13 @@ bool hv_agx_scanout_broker_complete_present(struct hv_agx_scanout_broker *broker
         if (broker->pending.Command == HV_AGX_SCANOUT_CMD_DISPLAY_POWER) {
             broker->display_power = HV_AGX_SCANOUT_DISPLAY_BLANK;
             broker->panel_dark = true;
+#ifdef AGX_SCANOUT_PANEL_SETTINGS
+            /* ON may be taken before this swap latches.  If the latch is then
+             * lost, fail_latch() finds the state ON and takes this value; that
+             * of the last picture (lit) would stop the fail-safe.  The build
+             * without the settings keeps the old value, byte for byte. */
+            broker->latch_rollback_dark = true;
+#endif
             if (broker->slot1_latched)
                 broker->slot1_removal_sequence = sequence;
         } else {
