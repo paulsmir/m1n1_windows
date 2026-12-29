@@ -3,6 +3,8 @@
 
 #ifndef HV_EXT_DISPLAY_HOST_TEST
 #include "adt.h"
+#include "aic.h"
+#include "asc.h"
 #include "hv_irq_routes.h"
 #include "pmgr.h"
 #include "utils.h"
@@ -10,6 +12,7 @@
 
 #define MAX_LINES 3
 #define MAX_POWER 4
+#define MAX_DARTS 2
 
 struct ext_line {
     const char *path;
@@ -21,6 +24,8 @@ struct ext_unit {
     const char *path, *compatible;
     struct ext_line lines[MAX_LINES]; /* an equal number is routed once */
     const char *power[MAX_POWER];
+    /* What must be quiet before the guest sees it. */
+    const char *processor, *darts[MAX_DARTS];
 };
 
 static const struct ext_unit ext_pipes[] = {
@@ -31,6 +36,8 @@ static const struct ext_unit ext_pipes[] = {
         /* mailbox of the coprocessor: message received; then its DARTs */
         .lines = {{"/arm-io/dcpext", 2}, {"/arm-io/dart-dispext0", 0}, {"/arm-io/dart-dcpext", 0}},
         .power = {"/arm-io/dcpext"},
+        .processor = "/arm-io/dcpext",
+        .darts = {"/arm-io/dart-dispext0", "/arm-io/dart-dcpext"},
     },
 };
 
@@ -44,6 +51,23 @@ static const struct ext_unit ext_ports[] = {
         .power = {"/arm-io/atc-phy1", "/arm-io/usb-drd1", "/arm-io/dart-usb1", "/arm-io/i2c0"},
     },
 };
+
+/* No reset here: that is the driver's first step.  A pipe that is not quiet stays hidden. */
+static bool ext_unit_quiet(const struct hv_ext_ops *ops, void *ctx, const struct ext_unit *unit,
+                           const u32 *irq, u32 count)
+{
+    if (!unit->processor)
+        return true;
+    if (!ops->stopped(ctx, unit->processor))
+        return false;
+    for (u32 i = 0; i < MAX_DARTS && unit->darts[i]; i++)
+        if (!ops->no_error(ctx, unit->darts[i]))
+            return false;
+    for (u32 i = 0; i < count; i++)
+        if (!ops->low(ctx, irq[i]))
+            return false;
+    return true;
+}
 
 static bool ext_unit_prepare(const struct hv_ext_ops *ops, void *ctx, const struct ext_unit *unit,
                              u32 *first_line)
@@ -60,6 +84,8 @@ static bool ext_unit_prepare(const struct hv_ext_ops *ops, void *ctx, const stru
     for (u32 i = 0; i < MAX_POWER && unit->power[i]; i++)
         if (!ops->power(ctx, unit->power[i]))
             return false;
+    if (!ext_unit_quiet(ops, ctx, unit, irq, count))
+        return false;
     for (u32 i = 0; i < count; i++)
         if (!ops->route(ctx, irq[i]))
             return false;
@@ -127,6 +153,57 @@ static bool ext_power(void *ctx, const char *path)
     return pmgr_adt_power_enable(path) >= 0;
 }
 
+static bool ext_stopped(void *ctx, const char *path)
+{
+    asc_dev_t *asc = asc_init(path);
+    bool running, mail;
+
+    (void)ctx;
+    if (!asc)
+        return false;
+    running = asc_cpu_running(asc);
+    mail = asc_can_recv(asc);
+    asc_free(asc);
+    printf("HV: %s: processor %s, mailbox %s\n", path, running ? "runs" : "stopped",
+           mail ? "not empty" : "empty");
+    return !running && !mail;
+}
+
+/* As in dart.c; Linux apple-dart.c clears the same bit in its interrupt routine. */
+#define DART_T8020_ERROR      0x40
+#define DART_T8020_ERROR_FLAG BIT(31)
+
+static bool ext_no_error(void *ctx, const char *path)
+{
+    int nodes[8];
+    int node = adt_path_offset_trace(adt, path, nodes);
+    u64 base;
+    u32 error;
+
+    (void)ctx;
+    if (node < 0 || !adt_is_compatible(adt, node, "dart,t8020") ||
+        adt_get_reg(adt, nodes, "reg", 0, &base, NULL) < 0)
+        return false;
+    error = read32(base + DART_T8020_ERROR);
+    printf("HV: %s: error 0x%x\n", path, error);
+    return !(error & DART_T8020_ERROR_FLAG);
+}
+
+/* The block behind MASK_CLR.  Linux irq-apple-aic.c and aic.c name it HW_STATE and leave it out;
+ * that a set bit is a line that is up is inferred from the name.  If it is something else, the pipe
+ * may stay hidden, and the checks above still hold. */
+static bool ext_low(void *ctx, u32 irq)
+{
+    u32 state;
+
+    (void)ctx;
+    if (!aic || irq >= aic->max_irq)
+        return false;
+    state = read32(aic->base + aic->regs.mask_clr + 4 * (aic->max_irq >> 5) + 4 * (irq >> 5));
+    printf("HV: line %d is %s\n", irq, state >> (irq & 31) & 1 ? "up" : "low");
+    return !(state >> (irq & 31) & 1);
+}
+
 static bool ext_route(void *ctx, u32 irq)
 {
     const struct hv_irq_route *route = hv_irq_route_from_hw(irq);
@@ -139,7 +216,8 @@ static bool ext_route(void *ctx, u32 irq)
 
 void hv_ext_display_prepare(void)
 {
-    static const struct hv_ext_ops ops = {ext_compatible, ext_line, ext_power, ext_route};
+    static const struct hv_ext_ops ops = {ext_compatible, ext_line, ext_power, ext_stopped,
+                                          ext_no_error,   ext_low,  ext_route};
 
     ext_mark = hv_ext_display_select(&ops, NULL, HV_EXT_PIPES, HV_EXT_PORTS, &ext_control_line);
     printf("HV: guest-owned display pipes 0x%x USB-C ports 0x%x wanted, owner mark 0x%x\n",

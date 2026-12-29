@@ -20,7 +20,10 @@ static const struct {
 
 struct machine {
     const char *missing; /* a path or a chip this machine does not have */
-    unsigned calls, powered, routed;
+    const char *busy;    /* a processor that runs, a DART with an error */
+    u32 high;            /* a line that is up, 0 = none */
+    bool both;           /* a pipe and a port in one run */
+    unsigned calls, powered, routed, asked;
     char power[256];
 };
 
@@ -40,7 +43,7 @@ static bool compatible(void *ctx, const char *path, const char *name)
 static bool line(void *ctx, const char *path, u32 index, u32 *irq)
 {
     struct machine *m = ctx;
-    assert(!m->powered && !m->routed); /* nothing is changed before all is read */
+    assert(m->both || (!m->powered && !m->routed)); /* nothing is changed before all is read */
     for (unsigned i = 0; i < sizeof(nodes) / sizeof(nodes[0]); i++)
         if (!strcmp(nodes[i].path, path) && index < nodes[i].count && !lacks(m, path)) {
             *irq = nodes[i].irq[index];
@@ -63,6 +66,24 @@ static bool power(void *ctx, const char *path)
     return true;
 }
 
+/* What would hold a line up although nobody has started the pipe.  The registers
+ * have power only now, and Windows sees nothing of the pipe before it. */
+static bool quiet(void *ctx, const char *path)
+{
+    struct machine *m = ctx;
+    assert(m->powered && !m->routed);
+    m->asked++;
+    return !m->busy || strcmp(m->busy, path);
+}
+
+static bool low(void *ctx, u32 irq)
+{
+    struct machine *m = ctx;
+    assert(m->powered && !m->routed);
+    m->asked++;
+    return irq != m->high;
+}
+
 /* As the real one: the static row of the xHCI, else a new one. */
 static bool route(void *ctx, u32 irq)
 {
@@ -74,12 +95,12 @@ static bool route(void *ctx, u32 irq)
     return hv_irq_route_register(irq, irq, true);
 }
 
-static const struct hv_ext_ops ops = {compatible, line, power, route};
+static const struct hv_ext_ops ops = {compatible, line, power, quiet, quiet, low, route};
 
 static u32 run(struct machine *m, u32 pipes, u32 ports, u32 *control)
 {
     hv_irq_routes_reset_dynamic();
-    m->powered = m->routed = 0;
+    m->powered = m->routed = m->asked = 0;
     m->power[0] = 0;
     return hv_ext_display_select(&ops, m, pipes, ports, control);
 }
@@ -103,10 +124,31 @@ int main(void)
     assert(hv_irq_route_dynamic_count() == 2 && routed(469) && routed(481));
     assert(!strcmp(m.power, "dcpext "));
 
+    assert(m.asked == 6); /* its processor, two DARTs, three lines */
+
+    /* it is not quiet: Windows does not get it, for a line that stays up and that
+     * nobody serves would stop a processor for ever */
+    static const char *const busy[] = {"/arm-io/dcpext", "/arm-io/dart-dispext0",
+                                       "/arm-io/dart-dcpext"};
+    for (unsigned i = 0; i < 3; i++) {
+        m.busy = busy[i];
+        assert(run(&m, 1, 0, &control) == 0 && !m.routed);
+        m.both = true;
+        assert(run(&m, 1, 2, &control) == 0x54580002 && control == 190); /* the port stays */
+        m.both = false;
+    }
+    m.busy = NULL;
+    static const u32 high[] = {469, 481};
+    for (unsigned i = 0; i < 2; i++) {
+        m.high = high[i];
+        assert(run(&m, 1, 0, &control) == 0 && !m.routed);
+    }
+    m.high = 0;
+
     /* the port: its pins; the row of the xHCI is there already */
     assert(run(&m, 0, 2, &control) == 0x54580002 && control == 190);
     assert(hv_irq_route_dynamic_count() == 1 && routed(190) && routed(857));
-    assert(!strcmp(m.power, "atc-phy1 usb-drd1 dart-usb1 i2c0 "));
+    assert(!strcmp(m.power, "atc-phy1 usb-drd1 dart-usb1 i2c0 ") && !m.asked);
 
     /* numbers without a row in the table */
     assert(run(&m, 2, 1, &control) == 0 && run(&m, 0x80, 0x80, &control) == 0);

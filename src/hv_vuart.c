@@ -138,7 +138,7 @@ static bool handle_vuart(struct exc_info *ctx, u64 addr, u64 *val, bool write, i
                 break;
 #ifdef HV_EXT_DISPLAY
             case HV_EXT_MARK_OFFSET:
-                *val = hv_ext_display_mark();
+                *val = width == 2 ? hv_ext_display_mark() : 0;
                 break;
 #endif
             default:

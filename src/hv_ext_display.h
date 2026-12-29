@@ -6,6 +6,9 @@
  * m1n1 powers their domains, routes their interrupt lines and answers the owner mark, a 32-bit read
  * at HV_EXT_MARK_OFFSET of the emulated UART page:
  *     0x5458ppPP, bit n of PP: USB-C port n, bit n of pp: external pipe n (dispext<n>)
+ * A pipe must also be quiet: Windows connects its lines as soon as it sees them, and a line that is
+ * up and that no driver serves would keep a processor in the interrupt for ever.
+ *
  * It then leaves the hardware alone: no xHCI hand-off and no USB DART set-up.  A bit is set only when
  * everything for that port or pipe succeeded, so a failure leaves the owner of today.  Mu and the
  * drivers (public_windows docs/drivers/tb-extdisplay/E7_FIRMWARE.md) read the same mark.
@@ -32,6 +35,10 @@ struct hv_ext_ops {
     bool (*compatible)(void *ctx, const char *path, const char *name);
     bool (*line)(void *ctx, const char *path, u32 index, u32 *irq);
     bool (*power)(void *ctx, const char *path);
+    /* With the power on; false also when it cannot be read. */
+    bool (*stopped)(void *ctx, const char *path); /* a coprocessor, with an empty mailbox */
+    bool (*no_error)(void *ctx, const char *path); /* a DART */
+    bool (*low)(void *ctx, u32 irq);
     bool (*route)(void *ctx, u32 irq); /* level, same number; true if it is routed already */
 };
 

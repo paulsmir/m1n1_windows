@@ -40,4 +40,12 @@ for call in re.finditer(r"hv_prepare_j313_xhci_(?:darts|handoff)\(\)|hv_trace_j3
 assert re.search(r"if \(hv_ext_port_control_line\(route->hw_irq\)\) \{\s*hv_mark_guest_runtime_ready\(\);", vgic)
 vuart = (ROOT / "src/hv_vuart.c").read_text()
 assert vuart.count("hv_ext_display_mark()") == 1
+# The mark is a 32-bit word; another access reads 0, as from every unknown register.
+assert "*val = width == 2 ? hv_ext_display_mark() : 0;" in vuart
+# What the pipe check reads: the names and offsets of the other files.
+code = (ROOT / "src/hv_ext_display.c").read_text()
+dart = (ROOT / "src/dart.c").read_text()
+for name in ("DART_T8020_ERROR", "DART_T8020_ERROR_FLAG"):
+    want = re.search(r"#define %s\s+(\S+)" % name, dart)[1]
+    assert re.search(r"#define %s\s+(\S+)" % name, code)[1] == want, name
 print("hv_ext_display_contract_test: PASS")
